@@ -5,17 +5,53 @@ const { Server } = require('socket.io');
 const { Game, eval5, cmp } = require('./engine');
 
 const fs = require('fs');
+const { WindowLimiter, TokenBucket, Counter } = require('./src/security/rateLimit');
+const { isValidToken, newToken, cleanName, cleanColor, escapeHtml, clientIp, originAllowed } = require('./src/security/guards');
+
+// ---------- 보안 설정 (환경 변수로 조절) ----------
+const envInt = (k, d) => { const v = parseInt(process.env[k], 10); return Number.isFinite(v) && v > 0 ? v : d; };
+// 다른 주소의 화면(앞으로 만들 앱 등)에서 접속을 허용할 출처. 쉼표로 구분, '*'이면 출처 확인 끔
+const ALLOWED_ORIGINS = String(process.env.HN_ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+// 앞단 프록시가 붙여 준 실제 IP를 믿을지: 기본은 루프백·사설망에서 온 연결만(cloudflared, Render). 1=항상, 0=안 믿음
+const TRUST_PROXY = process.env.HN_TRUST_PROXY === '1' ? true : process.env.HN_TRUST_PROXY === '0' ? false : 'auto';
+const LIM = {
+  rooms: envInt('HN_MAX_ROOMS', 300),          // 서버 전체 방 개수
+  conns: envInt('HN_MAX_CONNS', 1000),         // 서버 전체 동시 접속
+  connsPerIp: envInt('HN_MAX_CONNS_PER_IP', 40), // IP 하나의 동시 접속 (한 집 와이파이로 여럿이 들어와도 충분)
+  pending: 20,                                  // 방 하나의 입장 대기 인원
+};
+const connRate = new WindowLimiter(60, 60000);   // IP당 새 접속 1분 60회
+const createRate = new WindowLimiter(10, 600000); // IP당 방 만들기 10분 10회
+const knockRate = new WindowLimiter(10, 60000);  // IP당 입장 요청 1분 10회
+const missRate = new WindowLimiter(30, 60000);   // IP당 없는 방 코드 조회 1분 30회 (방 코드 훑기 방지)
+const connsByIp = new Counter();
+let connsTotal = 0;
+setInterval(() => { for (const l of [connRate, createRate, knockRate, missRate]) l.sweep(); }, 60000).unref();
+
 const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', true);
+// 기본 보안 헤더: 다른 사이트가 게임 화면을 iframe으로 씌워 방장을 속이는 것(클릭재킹) 방지 등
+app.use((req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Content-Security-Policy': "frame-ancestors 'none'",
+    'Referrer-Policy': 'same-origin',
+  });
+  next();
+});
 // 카톡 등에 링크를 붙였을 때 미리보기(OG 태그) + 방 주소 /r/ABCD
 const INDEX = fs.readFileSync(path.join(__dirname, 'public/index.html'), 'utf8');
 function page(req, res) {
   const code = (req.params.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
-  const base = `${req.protocol}://${req.get('host')}`;
+  // Host 헤더·주소는 요청자가 마음대로 넣을 수 있어서 HTML에 넣기 전에 걸러냄 (예전: 주소 뒤 ?문자열이 그대로 태그 속성에 들어감)
+  const host = String(req.get('host') || '').replace(/[^A-Za-z0-9.:\-\[\]]/g, '');
+  const base = escapeHtml(`${req.protocol === 'https' ? 'https' : 'http'}://${host}`);
   const title = code ? `홀덤 나잇 · 방 ${code}` : '홀덤 나잇 · Hold\u2019em Night';
   const desc = code ? '링크를 누르고 원하는 자리에 앉으세요' : '친구들끼리 하는 3D 홀덤 테이블';
   const og = `<meta property="og:title" content="${title}"><meta property="og:description" content="${desc}">` +
-    `<meta property="og:image" content="${base}/og.png"><meta property="og:url" content="${base}${req.originalUrl}"><meta property="og:type" content="website">`;
+    `<meta property="og:image" content="${base}/og.png"><meta property="og:url" content="${base}${code ? '/r/' + code : '/'}"><meta property="og:type" content="website">`;
   res.type('html').send(INDEX.replace('<!--OG-->', og));
 }
 app.get('/', page);
@@ -23,12 +59,28 @@ app.get('/r/:code', page);
 app.use(express.static(path.join(__dirname, 'public'), { index: false }));
 app.use('/vendor/three', express.static(path.join(__dirname, 'node_modules/three')));
 const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: '*' } });
+// 예전: cors origin '*' (아무 사이트에서나 접속 가능). 이제 같은 사이트 또는 HN_ALLOWED_ORIGINS만 허용.
+// 웹소켓은 CORS 대상이 아니라서 연결 요청마다 Origin을 직접 확인함
+const io = new Server(server, {
+  cors: ALLOWED_ORIGINS.length && !ALLOWED_ORIGINS.includes('*') ? { origin: ALLOWED_ORIGINS } : ALLOWED_ORIGINS.includes('*') ? { origin: '*' } : undefined,
+  allowRequest: (req, cb) => cb(null, originAllowed(req.headers, ALLOWED_ORIGINS)),
+  maxHttpBufferSize: 16 * 1024, // 메시지 하나 16KB (예전 기본 1MB). 가장 큰 클라이언트 메시지도 1KB 미만
+});
+// 접속 제한: 서버 전체·IP별 동시 접속 수, IP별 새 접속 빈도
+io.use((socket, next) => {
+  const ip = clientIp(socket.handshake.address, socket.handshake.headers, TRUST_PROXY);
+  if (connsTotal >= LIM.conns || connsByIp.get(ip) >= LIM.connsPerIp || !connRate.take(ip)) return next(new Error('busy'));
+  socket.data.ip = ip;
+  connsTotal++; connsByIp.inc(ip);
+  socket.once('disconnect', () => { connsTotal--; connsByIp.dec(ip); });
+  next();
+});
 
 const TURN_MS = +process.env.TURN_MS || 30000;
 const NEXT_HAND_MS = 9000; // 쇼다운으로 끝난 판: 결과·팟 전달·카드 수거까지
 const NEXT_FOLD_MS = 7000;
 const OPEN_ROOMS = process.env.HN_OPEN === '1'; // 테스트용: 입장 허가 생략 (봇 자동 테스트)  // 다 폴드해서 끝난 판
+if (OPEN_ROOMS) console.warn('주의: HN_OPEN=1 이라 방장 허락 없이 누구나 입장해요. 테스트할 때만 쓰세요');
 const HOLD_MS = 1600;    // 마지막 베팅 칩이 앞에 놓이는 걸 보여주는 시간
 const COLLECT_MS = 2100; // 딜러가 칩을 팟으로 모으는 연출 시간 (끝난 뒤 다음 카드)
 const dealMs = n => 1300 + n * 2 * 340 + 600; // 클라이언트 딜링 연출 시간과 맞춤
@@ -109,9 +161,12 @@ function sendReqs(room) {
   for (const [sid, c] of room.sockets) if (c.token === room.hostToken) io.to(sid).emit('joinReqs', list);
 }
 function hostSeatOf(room) { const s = room.tokens.get(room.hostToken); return s == null ? -1 : s; }
+// 소켓이 앉은 자리는 항상 토큰으로 다시 확인 (예전: 같은 토큰의 다른 탭이 예전 자리 번호를 들고 있어서,
+// 그 자리에 새로 앉은 사람의 홀카드를 받거나 대신 액션할 수 있었음)
+function seatOfToken(room, token) { return room.tokens.has(token) ? room.tokens.get(token) : -1; }
 function broadcast(room) {
   for (const [sid, c] of room.sockets) {
-    const st = publicState(room, c.seat);
+    const st = publicState(room, seatOfToken(room, c.token));
     st.isHost = c.token === room.hostToken;
     io.to(sid).emit('state', st);
   }
@@ -326,7 +381,7 @@ function histEnd(room) {
   });
   room.hist = room.hist || []; room.hist.push(c); if (room.hist.length > HIST_MAX) room.hist.shift();
   // 통계 (플레이어 토큰 기준, 이름은 최신으로)
-  room.stats = room.stats || {};
+  room.stats = room.stats || Object.create(null); // 키가 토큰이라 일반 객체면 '__proto__' 같은 토큰이 서버 전체 객체를 오염시킴
   const won = new Set(c.results.pots.flatMap(p => p.winners));
   const sawSD = new Set(Object.keys(c.results.reveal).map(Number));
   // 레이즈 판정: 낼 금액(콜)보다 더 넣었을 때만 (예전: 남은 칩이 모자라 '콜 올인'한 것도 레이즈·3벳·공격으로 셈)
@@ -397,20 +452,39 @@ function doAction(room, seat, type, amount, auto) {
 
 io.on('connection', socket => {
   let room = null, seat = -1;
+  const ip = socket.data.ip || 'unknown';
+  // 이벤트 빈도 제한: 소켓마다 몰아서 60개, 초당 30개 (시선 0.1초·제스처를 다 합쳐도 넉넉함). 넘치면 버림
+  const bucket = new TokenBucket(60, 30);
+  const BUCKETS = { gesture: new TokenBucket(20, 10), history: new TokenBucket(5, 1) };
+  let dropped = 0;
   // 이상한 입력(null·숫자 등)이나 핸들러 예외로 서버 전체가 죽지 않게: 인자는 항상 객체, 예외는 기록만
   const on0 = socket.on.bind(socket);
   socket.on = (ev, fn) => on0(ev, (arg, ...rest) => {
-    try { fn(ev === 'disconnect' ? arg : (arg && typeof arg === 'object' ? arg : {}), ...rest); } catch (e) { console.error('handler error', ev, e); }
+    if (ev !== 'disconnect') {
+      if (!bucket.take() || (BUCKETS[ev] && !BUCKETS[ev].take())) { if (++dropped === 1) console.warn('rate limited', ev, ip); return; }
+      if (room) seat = seatOfToken(room, token); // 자리는 매번 토큰 기준으로 확인
+    } else if (room) seat = seatOfToken(room, token);
+    try { fn(ev === 'disconnect' ? arg : (arg && typeof arg === 'object' && !Array.isArray(arg) ? arg : {}), ...rest); } catch (e) { console.error('handler error', ev, e); }
   });
 
   let token = '';
+  // 플레이어 토큰 확인: 형식이 맞지 않거나 없으면 서버가 안전한 난수로 새로 만들어 알려 줌 (브라우저가 저장)
+  // (예전: 빈 토큰도 받아서, 빈 토큰으로 만든 방은 빈 토큰을 보낸 누구나 방장이 될 수 있었음)
+  function useToken(tok) {
+    if (isValidToken(tok)) return tok;
+    const t = newToken();
+    socket.emit('token', t);
+    return t;
+  }
   // 방 입장(관전 상태로). 이미 앉아 있던 사람이면 자리 복귀
   function watch(r, tok) {
-    token = String(tok || '').slice(0, 64);
+    token = useToken(tok);
+    for (const o of rooms.values()) if (o !== r && o.pending.delete(socket.id)) sendReqs(o); // 다른 방에 걸어 둔 입장 대기는 정리
     // 허가제: 방장·이미 허락받은 사람·앉아 있던 사람만 바로 입장, 나머지는 방장에게 입장 요청
     if (!OPEN_ROOMS && r.hostToken && token !== r.hostToken && !r.approved.has(token) && !r.tokens.has(token)) {
       const until = r.deniedUntil.get(token) || 0;
       if (until > Date.now()) { socket.emit('denied', { wait: Math.ceil((until - Date.now()) / 1000) }); return; } // 거절당한 사람은 1분간 다시 요청 못 함
+      if (!r.pending.has(socket.id) && r.pending.size >= LIM.pending) return socket.emit('err', '입장 요청이 너무 많아요. 잠시 후 다시 시도해 주세요');
       r.pending.set(socket.id, { token, name: '', admit: () => { r.pending.delete(socket.id); r.approved.add(token); watch(r, token); } });
       socket.emit('needKnock', { code: r.code });
       return;
@@ -433,13 +507,16 @@ io.on('connection', socket => {
 
   socket.on('create', ({ token: tok, sb, bb, chips, mode, lvlMin } = {}) => {
     if (room) return;
+    if (rooms.size >= LIM.rooms) return socket.emit('err', '지금은 방을 더 만들 수 없어요. 잠시 후 다시 시도해 주세요');
+    if (!createRate.take(ip)) return socket.emit('err', '방을 너무 자주 만들었어요. 잠시 후 다시 시도해 주세요');
+    tok = useToken(tok);
     const tour = mode === 'tourney';
     if (tour) { sb = 100; bb = 200; }
     const bbv = clampInt(bb, 2, 1000000, 200);
     const r = {
       code: code4(),
       game: new Game({ sb: (() => { const v = clampInt(sb, 1, bbv, Math.floor(bbv / 2)); return v >= bbv ? Math.max(1, Math.floor(bbv / 2)) : v; })(), bb: bbv, startChips: clampInt(chips, bbv * 10, 100000000, 10000) }),
-      sockets: new Map(), tokens: new Map(), hostToken: String(tok || '').slice(0, 64), approved: new Set(), pending: new Map(), deniedUntil: new Map(),
+      sockets: new Map(), tokens: new Map(), hostToken: tok, approved: new Set(), pending: new Map(), deniedUntil: new Map(),
       tourney: tour ? { min: clampInt(lvlMin, 1, 120, 10), elapsed: 0, since: null, started: false } : null,
     };
     r.game.dealAway = tour; // 토너먼트: 자리 비운 사람도 블라인드를 내며 자동 체크/폴드 (안 그러면 칩이 묶여 우승자가 안 나오고 멈춤)
@@ -451,7 +528,8 @@ io.on('connection', socket => {
   socket.on('knock', ({ code, name } = {}) => {
     const r = rooms.get(String(code || '').toUpperCase()); if (!r) return socket.emit('noroom');
     const q = r.pending.get(socket.id); if (!q) return;
-    q.name = String(name || '손님').slice(0, 12); q.at = Date.now();
+    if (!q.name && !knockRate.take(ip)) return socket.emit('err', '입장 요청을 너무 자주 보냈어요. 잠시 후 다시 시도해 주세요');
+    q.name = cleanName(name, '손님'); q.at = Date.now();
     (r.names ||= new Map()).set(q.token, q.name);
     sendReqs(r);
   });
@@ -465,8 +543,8 @@ io.on('connection', socket => {
 
   socket.on('watch', ({ code, token: tok } = {}) => {
     if (room) return;
-    const r = rooms.get(String(code || '').toUpperCase());
-    if (!r) return socket.emit('noroom');
+    const r = rooms.get(String(code || '').slice(0, 8).toUpperCase());
+    if (!r) { if (!missRate.take(ip)) return socket.emit('err', '잠시 후 다시 시도해 주세요'); return socket.emit('noroom'); }
     watch(r, tok);
   });
 
@@ -478,8 +556,8 @@ io.on('connection', socket => {
     if (want < 0) return socket.emit('err', '잘못된 자리');
     if (want < 0 || g.seats[want]) return socket.emit('err', '이미 누가 앉은 자리예요');
     if (room.tourney && room.tourney.started) return socket.emit('err', '토너먼트가 이미 시작돼서 관전만 할 수 있어요');
-    seat = g.addPlayer(socket.id, String(name || '플레이어').slice(0, 12), want);
-    g.seats[seat].color = String(color || '').slice(0, 9);
+    seat = g.addPlayer(socket.id, cleanName(name, '플레이어'), want);
+    g.seats[seat].color = cleanColor(color);
     g.seats[seat].avatar = /^[A-Za-z0-9_]{1,24}$/.test(avatar || '') ? avatar : '';
     g.seats[seat].chips = room.tourney ? g.startChips : clampInt(chips, g.bb * 10, 100000000, g.startChips); // 입장 칩 (토너먼트는 모두 같은 시작 칩)
     ledgerOf(room, token, g.seats[seat].name).buyin += g.seats[seat].chips;
@@ -676,4 +754,5 @@ io.on('connection', socket => {
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`홀덤 서버: http://localhost:${PORT}`));
+const HOST = process.env.HOST || undefined; // 예: 127.0.0.1 (터널로만 내보낼 때). 비우면 예전처럼 모든 주소
+server.listen(PORT, HOST, () => console.log(`홀덤 서버: http://localhost:${PORT}`));

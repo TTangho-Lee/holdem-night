@@ -12,8 +12,21 @@ PokerNow처럼 방 코드로 친구끼리 하는 웹 홀덤입니다. 1인칭 3D
 ```bash
 npm install
 npm start          # http://localhost:3000
-npm test           # 규칙 엔진 랜덤 시뮬레이션 (칩 보존·진행 검증)
+npm test           # 규칙 엔진 랜덤 시뮬레이션 + 서버 보안 테스트
+npm run test:security  # 서버 보안 테스트만 (임시 포트에 서버를 띄워 검사)
 ```
+
+### 서버 보안 설정 (환경 변수, 모두 선택)
+| 변수 | 기본값 | 설명 |
+|---|---|---|
+| `HN_ALLOWED_ORIGINS` | 비움 | 다른 주소의 화면(앞으로 만들 앱 등)에서 접속을 허용할 출처. 쉼표로 구분 (예: `capacitor://localhost,https://localhost`). 비우면 같은 사이트에서만 접속 가능, `*`이면 출처 확인 끔 |
+| `HN_TRUST_PROXY` | 자동 | 앞단 프록시가 붙여 준 실제 IP(`CF-Connecting-IP`, `X-Forwarded-For`)를 믿을지. 자동: 루프백·사설망에서 온 연결만(cloudflared, Render). `1` 항상, `0` 안 믿음 |
+| `HN_MAX_ROOMS` | 300 | 서버 전체 방 개수 |
+| `HN_MAX_CONNS` / `HN_MAX_CONNS_PER_IP` | 1000 / 40 | 서버 전체·IP 하나의 동시 접속 수 |
+| `HOST` | 모든 주소 | 예: `127.0.0.1`이면 이 PC와 터널로만 접속 가능 |
+
+그 밖에 고정된 제한: IP당 방 만들기 10분 10개, 입장 요청 1분 10번, 없는 방 코드 조회 1분 30번, 새 접속 1분 60번, 방 하나의 입장 대기 20명, 소켓 하나의 이벤트 초당 30개(몰아서 60개).
+`HN_OPEN=1`은 방장 허락을 건너뛰는 테스트용 설정이라 실제로 열어 둘 때는 쓰지 마세요.
 같은 와이파이 친구는 `http://<내 PC IP>:3000`으로 접속하면 됩니다.
 외부 친구와 하려면 둘 중 하나를 쓰세요.
 - 임시: `cloudflared tunnel --url http://localhost:3000` (나오는 https 주소 공유)

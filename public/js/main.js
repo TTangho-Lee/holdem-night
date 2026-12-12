@@ -46,7 +46,9 @@ function checkFps(now) {
 // ---------- 로비 ----------
 const COLORS = ['#3a6ea5', '#b3302a', '#2f7d4a', '#7a3fa0', '#c98a1a', '#2a2a2e', '#d0d0d0', '#1f8a8a'];
 let token = localStorage.getItem('hn_token');
-if (!token) { token = Math.random().toString(36).slice(2) + Date.now().toString(36); localStorage.setItem('hn_token', token); }
+if (!token) { const b = new Uint8Array(18); crypto.getRandomValues(b); token = Array.from(b, x => x.toString(16).padStart(2, '0')).join(''); localStorage.setItem('hn_token', token); } // 안전한 난수 (예전: Math.random)
+// 서버가 토큰을 새로 발급하면(형식이 맞지 않는 예전 값 등) 그 값으로 바꿔 저장
+socket.on('token', t => { if (typeof t === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(t)) { token = t; try { localStorage.setItem('hn_token', t); } catch (e) {} } });
 let color = localStorage.getItem('hn_color') || COLORS[Math.floor(Math.random() * COLORS.length)];
 $('#name').value = localStorage.getItem('hn_name') || '';
 COLORS.forEach(c => {
