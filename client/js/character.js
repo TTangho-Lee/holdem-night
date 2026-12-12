@@ -244,7 +244,7 @@ export class Character {
       lH: this.rest.l.clone().add(v3(-sway, Math.max(0, Math.sin(t * 0.31 + this.seed * 1.7)) * 0.012, Math.sin(t * 0.41 + this.seed * 2) * 0.01)),
       rPitch: 0, lPitch: this.dealer ? -0.15 : 0, rRoll: 0, lRoll: this.dealer ? (this.deckRoll ?? 2.4) : 0, // 딜러 왼손: 손바닥을 위로 돌려 덱을 받치고 손가락이 덱 옆을 감쌈 // 딜러 왼손은 덱을 쥐도록 손바닥을 안쪽·위로
       rCurl: 0.35 + 0.12 * fid, lCurl: this.dealer ? (this.deckCurl ?? 0.45) : 0.35 - 0.12 * fid, thumb: this.dealer ? 0.3 + 0.3 * Math.max(0, Math.sin(t * 1.1)) : 0, // 딜러는 엄지로 덱 모서리를 만지작
-      cardLift: 0, mugHeld: 0, stand: 0, fwd: 0, shiftZ: 0, shuffle: 0, rShuf: 0, lShuf: 0, rGrip: 0, lGrip: 0, rGuard: 0, lGuard: 0, tap: 0, push: 0, cardPush: 0, cardHide: 0, shiftX: 0, lThumb: 0,
+      cardLift: 0, mugHeld: 0, stand: 0, fwd: 0, shiftZ: 0, shuffle: 0, rShuf: 0, lShuf: 0, rGrip: 0, lGrip: 0, rGuard: 0, lGuard: 0, tap: 0, push: 0, cardPush: 0, cardHide: 0, shiftX: 0, lThumb: 0, rFwd: 0, lFwd: 0,
     };
   }
 
@@ -482,7 +482,7 @@ export class Character {
         const a = easeIO(seg(u, 0, 0.2)), c = easeIO(seg(u, 0.85, 1)), k = a * (1 - c);
         const gap = 0.03 + Math.abs(Math.sin(u * Math.PI * 7)) * 0.09;
         P.rH = lerpV(restR, v3(-gap, 1.02, 0.3), k); P.lH = lerpV(restL, v3(gap, 1.02, 0.3), k);
-        P.rRoll = -1.4 * k; P.lRoll = 1.4 * k; P.rCurl = 0.1; P.lCurl = 0.1;
+        P.rRoll = -1.5 * k; P.lRoll = 1.5 * k; P.rCurl = 0.1; P.lCurl = 0.1; P.rFwd = P.lFwd = 0.85 * k; // 손바닥끼리 마주 보고 손가락은 앞으로
         P.lean = 0.05; P.headPitch -= 0.15 * k;
         break;
       }
@@ -613,7 +613,7 @@ export class Character {
       const A = this.arms[k];
       const S = A.shoulderLocal.clone().applyMatrix4(this.spine.matrix);
       const T = C[k + 'H'].clone();
-      this.solveArm(A, S, T, C[k + 'Pitch'], C[k + 'Roll'], C[k + 'Curl'], k === 'r' ? C.tap : 0, t, k === 'r' ? C.thumb : (C.lThumb || 0));
+      this.solveArm(A, S, T, C[k + 'Pitch'], C[k + 'Roll'], C[k + 'Curl'], k === 'r' ? C.tap : 0, t, k === 'r' ? C.thumb : (C.lThumb || 0), C[k + 'Fwd'] || 0);
     }
     if (this.body) this.body.drive(this, C, t, dt);
   }
@@ -625,7 +625,7 @@ export class Character {
     this.root.add(body.model);
   }
 
-  solveArm(A, S, T, pitch, roll, curl, tap, t, thumb = 0) {
+  solveArm(A, S, T, pitch, roll, curl, tap, t, thumb = 0, fwd = 0) {
     const d = T.clone().sub(S);
     let dist = d.length();
     const max = UA + FA - 0.002;
@@ -646,6 +646,7 @@ export class Character {
     A.cuff.quaternion.setFromUnitVectors(v3(0, 1, 0), fdir);
     // 손 방향
     const f = fdir.clone(); f.y *= 0.25; f.normalize();
+    if (fwd > 0) f.lerp(v3(0, f.y, 1), fwd).normalize(); // 손가락을 팔뚝 방향 대신 앞으로 (박수: 두 손 손가락이 서로 파고들지 않게)
     const z = f, xA = v3(0, 1, 0).cross(z).normalize(), y = z.clone().cross(xA);
     const m = new THREE.Matrix4().makeBasis(xA, y, z);
     const hq = new THREE.Quaternion().setFromRotationMatrix(m);
