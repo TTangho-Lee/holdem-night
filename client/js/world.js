@@ -21,8 +21,8 @@ const CHIP_R = 0.024, CHIP_H = 0.0075;
 const DENOMS = [[5000, '#e0761c', '#fbe2b0', '5000'], [1000, '#1c1c1c', '#d6bc98', '1000'], [500, '#2f6fe0', '#a9e6a1', '500'],
   [250, '#57ad5b', '#c8efc4', '250'], [100, '#3cb2ea', '#f1e8d0', '100'], [10, '#eef1f2', '#8fa3ad', '10']];
 // 고액은 네모난 플라크: [금액, 바탕, 테두리, 표기, 글자색]
-const PLAQUES = [[100000, '#151515', '#e2b93b', '100K', '#f3d27a'], [50000, '#d9662b', '#fff0c8', '50K', '#2a1200'], [25000, '#2e8a57', '#e8f5d0', '25K', '#ffffff'], [10000, '#e2b93b', '#6b4a00', '10000', '#2a1a00'], [5000, '#5b2a86', '#e8d9a8', '5000', '#fff4d6'], [2500, '#a3262a', '#f0d79a', '2500', '#fff4d6']];
-const PL_W = 0.095, PL_D = 0.065, PL_H = 0.006;
+const PLAQUES = [[10000000, '#ece6d6', '#b8912e', '10M', '#5a3f00'], [5000000, '#7b1e3a', '#e2b93b', '5M', '#fbe7b0'], [1000000, '#1e3f8a', '#dfe6ee', '1M', '#ffffff'], [500000, '#127a7a', '#f3d27a', '500K', '#ffffff'], [250000, '#c2477a', '#fbe2ef', '250K', '#ffffff'], [100000, '#151515', '#e2b93b', '100K', '#f3d27a'], [50000, '#d9662b', '#fff0c8', '50K', '#2a1200'], [25000, '#2e8a57', '#e8f5d0', '25K', '#ffffff'], [10000, '#e2b93b', '#6b4a00', '10000', '#2a1a00'], [5000, '#5b2a86', '#e8d9a8', '5000', '#fff4d6'], [2500, '#a3262a', '#f0d79a', '2500', '#fff4d6']];
+const PL_W = 0.095, PL_D = 0.065, PL_H = 0.006, PL_CAP = 14;
 const plaqueGeo = new THREE.BoxGeometry(PL_W, PL_H, PL_D);
 const plaqueMats = {};
 function plaqueMat(v) {
@@ -198,13 +198,16 @@ function makePile(amount, { cap = 18, maxCols = 8, row = false } = {}) {
     im.castShadow = true; im.receiveShadow = true;
     g.add(im);
   });
-  // 플라크는 칩 옆에 따로 겹쳐 쌓음
+  // 플라크는 칩 옆에 따로 겹쳐 쌓음. 한 줄에 PL_CAP장까지, 넘치면 옆·안쪽으로 줄을 더 놓고 (예전엔 큰 판돈에서 한 줄로 천장까지 솟음)
   let py = 0;
   plaques.forEach(pl => {
-    const im = new THREE.InstancedMesh(plaqueGeo, plaqueMat(pl.d), pl.n);
-    for (let j = 0; j < pl.n; j++) {
+    const n = Math.max(0, Math.min(pl.n, PL_CAP * 4 - py));
+    if (!n) return;
+    const im = new THREE.InstancedMesh(plaqueGeo, plaqueMat(pl.d), n);
+    for (let j = 0; j < n; j++) {
+      const c = Math.floor(py / PL_CAP), lv = py % PL_CAP;
       _e.set(0, Math.PI + (Math.random() - 0.5) * 0.12, 0); _q.setFromEuler(_e); // 글씨가 칩 주인(플레이어 쪽)에서 바로 읽히게 (예전엔 내 스택 '1000'이 '0001'로 거꾸로)
-      _m.compose(v3(-CHIP_R * 2.2 - PL_W / 2 + (Math.random() - 0.5) * 0.004, PL_H / 2 + py * PL_H, (Math.random() - 0.5) * 0.004), _q, v3(1, 1, 1));
+      _m.compose(v3(-CHIP_R * 2.2 - PL_W / 2 - (c % 2) * (PL_W + 0.008) + (Math.random() - 0.5) * 0.004, PL_H / 2 + lv * PL_H, Math.floor(c / 2) * (PL_D + 0.008) + (Math.random() - 0.5) * 0.004), _q, v3(1, 1, 1));
       im.setMatrixAt(j, _m); py++;
     }
     im.castShadow = true; im.receiveShadow = true;
