@@ -406,22 +406,36 @@ class SeatView {
     return { pos: p, yaw: this.yaw + ph + (i ? 0.13 : -0.13) }; // 들린 쪽에서 볼 때 왼쪽 카드는 왼쪽, 오른쪽 카드는 오른쪽으로 기울어 보임
   }
 
-  setPlayer(p, isSelf) {
+  // anim: 빈자리에 새로 앉거나(일어나 떠나는) 순간이면 앉는/일어서는 동작을 보여줌 (처음 화면을 열 때는 그냥 앉아 있음)
+  setPlayer(p, isSelf, anim = false) {
     const key = p ? `${p.name}|${p.color}|${p.avatar}|${isSelf}` : '';
     if (key === this.playerKey) return;
     this.playerKey = key;
-    if (this.char) { this.group.remove(this.char.root); this.char = null; }
+    if (this.leaving) { this.group.remove(this.leaving.root); this.leaving = null; }
+    if (this.char) {
+      const old = this.char; this.char = null;
+      if (anim && !p && !this.isSelf) { this.leaving = old; old.startEnter(-1, () => { if (this.leaving === old) { this.group.remove(old.root); this.leaving = null; this.mug.visible = !!this.char; } }); }
+      else this.group.remove(old.root);
+    }
     if (p) {
       const ch = this.char = new Character({ color: p.color || '#3a6ea5', seed: hash(p.name) + this.idx, isSelf });
       ch.mugPos = this.mugLocal.clone(); ch.stackPos = this.stackLocal.clone();
       this.group.add(ch.root);
+      const enter = anim && !isSelf;
+      let go = null;
+      if (enter) {
+        // 실사 아바타를 받는 동안엔 숨겨 두었다가(도형 몸이 잠깐 보이는 것 방지) 받으면 그 몸으로 앉음
+        ch.root.visible = false;
+        go = () => { if (go && this.char === ch) { go = null; ch.startEnter(1); } };
+        if (avatarsEnabled) later(6, () => go?.()); else go();
+      }
       if (avatarsEnabled) {
         const name = PLAYER_AVATARS.includes(p.avatar) ? p.avatar : PLAYER_AVATARS[hash(p.name) % PLAYER_AVATARS.length];
-        loadAvatar(name).then(src => { if (this.char === ch) ch.attachBody(new AvatarBody(src, { firstPerson: isSelf })); }).catch(e => console.warn('avatar', e));
+        loadAvatar(name).then(src => { if (this.char === ch) { ch.attachBody(new AvatarBody(src, { firstPerson: isSelf })); go?.(); } }).catch(e => { console.warn('avatar', e); go?.(); });
       }
     }
     this.isSelf = isSelf;
-    this.mug.visible = !!p;
+    this.mug.visible = !!p || !!this.leaving; // 일어나 떠나는 동안엔 잔도 그대로
   }
 
   updateLabel(p, active, progress) {
@@ -459,6 +473,7 @@ class SeatView {
   update(dt, t) {
     const ch = this.char;
     if (ch) ch.update(dt, t);
+    this.leaving?.update(dt, t);
     const bf = this.betFollow;
     if (bf) {
       const os = ch?.oneShot;
@@ -1004,7 +1019,7 @@ export class World {
     let collected = false, nCol = 0;
     st.seats.forEach((p, seat) => {
       const sv = this.viewOf(seat);
-      sv.setPlayer(p, seat === st.you);
+      sv.setPlayer(p, seat === st.you, !!prev && !prev.seats[seat] !== !p);
       const pp = prev ? prev.seats[seat] : null;
       const chips = p ? p.chips : 0, bet = p ? p.bet : 0;
       const winning = st.stage === 'showdown' && st.results && pp && chips > pp.chips;

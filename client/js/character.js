@@ -360,6 +360,21 @@ export class Character {
         P.rH = P.rH.clone().add(v3(0, 0.05 * k, -0.04 * k)); P.lH = P.lH.clone().add(v3(0, 0.05 * k, -0.04 * k)); // 손도 몸 쪽으로 움찔
       }
     }
+    // 자리에 앉기·일어나 떠나기: 의자 앞에 선 채로 나타나 앉음 / 일어선 뒤 사라짐 (갑자기 튀어나오거나 사라지지 않게)
+    const EN = this.enter;
+    if (EN) {
+      EN.t += dt;
+      const u = Math.min(1, EN.t / EN.dur);
+      const k = EN.dir > 0 ? 1 - easeIO(seg(u, 0.22, 0.85)) : easeIO(seg(u, 0.0, 0.5)); // 일어선 정도
+      const vis = EN.dir > 0 ? easeIO(seg(u, 0, 0.3)) : 1 - easeIO(seg(u, 0.62, 1));
+      P.stand = Math.max(P.stand || 0, k); P.fwd = Math.max(P.fwd || 0, 0.18 * k); // 의자와 테이블 사이에 섬 (응징 때와 같은 자리)
+      P.rH = lerpV(P.rH, v3(-0.22, 0.42, 0.02), k); P.lH = lerpV(P.lH, v3(0.22, 0.42, 0.02), k); // 서 있을 땐 팔을 옆으로 내림
+      P.rCurl += (0.3 - P.rCurl) * k; P.lCurl += (0.3 - P.lCurl) * k; P.rPitch *= 1 - k; P.lPitch *= 1 - k; P.rRoll *= 1 - k; P.lRoll *= 1 - k;
+      P.lean = P.lean * (1 - k) + 0.04 * k;
+      if (!EN.started) { EN.started = true; this.cur = this.clonePose(P); this.trans = {}; this.prevT = {}; } // 첫 프레임은 바로 선 자세로
+      this.setFade(vis);
+      if (u >= 1) { this.enter = null; this.setFade(1); EN.done?.(); }
+    }
     // 동작이 바뀌는 순간(시작·중단·전환) 목표 위치가 뚝 바뀌면, 이전 목표에서 0.35초에 걸쳐 이어 감
     // → 손이 순간이동하지 않고, 이동 중엔 살짝 들어 올려 카드·칩 위를 넘어감
     const sig = (os ? os.name + (os.extra === undefined ? '' : '*') : '') + (H.tap ? 't' : '') + (H.shuffle ? 's' : '') + (H.peek ? 'p' : '') + (H.board ? 'b' : '');
@@ -607,6 +622,17 @@ export class Character {
       // 일어섬: 골반이 올라가고 테이블 쪽으로 다가감 (좌석 기준 +z가 테이블 방향)
       this.root.position.y = this.basePos.y + (C.stand || 0) * 0.38;
       this.root.position.z = this.basePos.z + (C.fwd || 0);
+      // 도형 몸(화질 낮음): 일어서면 허벅지를 세워 다리를 펴고, 정강이는 무릎 아래로 (앉은 다리 그대로 떠올라 레일을 뚫지 않게)
+      const sa = Math.min(1, C.stand || 0) * Math.PI / 2;
+      if (this.legs && sa !== this.legA) {
+        this.legA = sa;
+        for (let i = 0; i < this.legs.length; i += 2) {
+          const th = this.legs[i], sh = this.legs[i + 1], x = th.position.x;
+          const ky = 0.52 - Math.sin(sa) * 0.42, kz = -0.09 + Math.cos(sa) * 0.42;
+          th.rotation.x = Math.PI / 2 + sa; th.position.set(x, 0.52 - Math.sin(sa) * 0.21, -0.09 + Math.cos(sa) * 0.21);
+          sh.position.set(x, ky - 0.24, kz - 0.03);
+        }
+      }
     }
     this.spine.rotation.x = C.lean;
     this.head.rotation.set(C.headPitch, C.headYaw, C.headRoll, 'YXZ');
@@ -627,10 +653,40 @@ export class Character {
   }
 
   // 실사 아바타 장착: 기존 도형 몸은 숨기고(포즈 계산용으로만 유지) 아바타 뼈대를 움직임
+  // dir 1: 나타나 앉음, -1: 일어나 사라짐
+  startEnter(dir = 1, done) {
+    this.root.visible = true;
+    this.oneShot = null; this.punish = null;
+    this.enter = { t: 0, dur: dir > 0 ? 1.5 : 1.3, dir, done };
+    if (dir > 0) this.setFade(0);
+  }
+
+  // 몸 전체 투명도 (등장·퇴장 때만 반투명; 재질은 이 캐릭터 것만 바뀌게 처음 한 번 복제)
+  setFade(a) {
+    if (this.fadeA === a) return;
+    this.fadeA = a;
+    if (!this.fadeBase) { this.fadeBase = new Map(); this.fadePrep(this.root); }
+    for (const [x, b] of this.fadeBase) {
+      const on = a < 0.999;
+      if (x.transparent !== (on || b.t)) { x.transparent = on || b.t; x.needsUpdate = true; }
+      x.opacity = b.o * a;
+    }
+    this.root.visible = a > 0.002;
+  }
+
+  fadePrep(obj) {
+    obj.traverse(m => {
+      if (!m.isMesh) return;
+      m.material = Array.isArray(m.material) ? m.material.map(x => x.clone()) : m.material.clone();
+      [m.material].flat().forEach(x => this.fadeBase.set(x, { t: x.transparent, o: x.opacity }));
+    });
+  }
+
   attachBody(body) {
     this.root.traverse(m => { if (m.isMesh) m.visible = false; });
     this.body = body;
     this.root.add(body.model);
+    if (this.fadeBase) { this.fadePrep(body.model); const a = this.fadeA; this.fadeA = null; this.setFade(a); } // 등장 중에 몸이 바뀌면 새 몸도 같이 투명하게
   }
 
   solveArm(A, S, T, pitch, roll, curl, tap, t, thumb = 0, fwd = 0) {
