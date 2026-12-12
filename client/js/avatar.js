@@ -72,6 +72,8 @@ const _e = new THREE.Euler();
 const SCALE = 0.0105;
 const ARM_BONES = /Forearm|_Hand|Finger/; // 1인칭: 아래팔·손만 (위팔까지 보이면 화면을 크게 가림)
 
+const _p1 = new THREE.Vector3(), _p2 = new THREE.Vector3(), _p3 = new THREE.Vector3();
+const TBL_Y = 0.78, TBL_A = 0.75, TBL_RF = 0.69; // 테이블 면 높이·직선 반길이·펠트 끝 반지름 (world.js와 같은 값)
 function setWorldQuat(bone, qW) {
   bone.parent.getWorldQuaternion(_pq);
   bone.quaternion.copy(_pq.invert().multiply(qW));
@@ -196,6 +198,29 @@ export class AvatarBody {
     return ch.root.worldToLocal(pb.clone().add(pb.sub(pa)));
   }
 
+  armBones(S) {
+    const m = this._armB || (this._armB = {});
+    if (!m[S]) { m[S] = []; (this.B[`${S}_Clavicle`] || this.B[`${S}_UpperArm`]).traverse(o => { if (o.isBone && this.rest.has(o)) m[S].push(o); }); }
+    return m[S];
+  }
+
+  // 손가락 관절·끝이 테이블 면 아래로 들어간 깊이 (펠트 / 한 단 낮은 음료 칸, 레일 위는 제외)
+  fingerDip(S) {
+    const B = this.B; let dip = 0;
+    B[`${S}_Hand`].updateMatrixWorld(true);
+    for (let f = 0; f <= 4; f++) {
+      const a = B[`${S}_Finger${f}1`], b = B[`${S}_Finger${f}2`]; if (!a || !b) continue;
+      const pa = a.getWorldPosition(_p1), pb = b.getWorldPosition(_p2);
+      const tip = _p3.copy(pb).sub(pa).multiplyScalar(0.85).add(pb);
+      for (const p of [pa, pb, tip]) {
+        const d = Math.abs(p.x) <= TBL_A ? Math.abs(p.z) : Math.hypot(Math.abs(p.x) - TBL_A, p.z);
+        const floor = d < TBL_RF ? TBL_Y + 0.007 : d < TBL_RF + 0.13 ? TBL_Y - 0.012 + 0.007 : -1;
+        if (floor > 0 && p.y < floor) dip = Math.max(dip, floor - p.y);
+      }
+    }
+    return Math.min(dip, 0.08);
+  }
+
   drive(ch, C, t, dt) {
     const B = this.B, root = ch.root;
     for (const [b, q] of this.rest) b.quaternion.copy(q);
@@ -237,10 +262,12 @@ export class AvatarBody {
     let deficit = 0;
     for (const [k, S, sx] of [['r', 'R', -1], ['l', 'L', 1]]) {
       const up = B[`${S}_UpperArm`], fore = B[`${S}_Forearm`], hand = B[`${S}_Hand`];
+      const solve = raiseY => {
       let Sp = up.getWorldPosition(new THREE.Vector3());
       // 실제 손은 도형 손보다 길어서 손목을 손 길이 차이만큼 뒤로 (손끝 위치를 맞춤)
       const canonW = ch.arms[k].hand.group.getWorldQuaternion(new THREE.Quaternion());
       let T = root.localToWorld(C[k + 'H'].clone()).addScaledVector(v3(0, 0, 1).applyQuaternion(canonW), -0.055);
+      T.y += raiseY;
       let d = T.clone().sub(Sp), dist = d.length();
       const max = (L.ua + L.fa) * 0.995;
       // 팔이 모자라면 어깨(쇄골)를 목표 쪽으로 내밀어 조금 더 뻗음 (사람이 멀리 있는 걸 잡을 때처럼, 최대 약 25°)
@@ -314,6 +341,15 @@ export class AvatarBody {
       rotateWorld(B[`${S}_Finger01`], az, -sx * (curl * 0.5 + opp * 0.3));
       rotateWorld(B[`${S}_Finger02`], az, -sx * (curl * 0.4 + opp * 0.35));
       if (th) rotateWorld(B[`${S}_Finger0`], ax, -th * 0.5);
+      };
+      solve(0);
+      // 손가락이 펠트·음료 칸을 뚫고 들어가면(탕 치기·칩 끌어오기 등에서 손을 바닥 가까이 내릴 때) 그만큼 손을 올려 다시 맞춤
+      const pen = this.fingerDip(S);
+      if (pen > 0) {
+        for (const b of this.armBones(S)) b.quaternion.copy(this.rest.get(b));
+        (B[`${S}_Clavicle`] || up).updateMatrixWorld(true);
+        solve(pen);
+      }
     }
     const want = Math.min(0.45, deficit * 4);
     this.extraLean += (want - this.extraLean) * (1 - Math.exp(-dt * (want > this.extraLean ? 12 : 5)));
