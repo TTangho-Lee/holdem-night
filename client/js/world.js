@@ -1546,7 +1546,7 @@ export class World {
     const big = this.spec ? 0.14 : this.camera.aspect < 1 ? 0.42 : 0.3; // 화면 대비 크기 (세로 화면은 더 크게, 관전 탑뷰는 작게 — 1인칭 크기 그대로면 테이블·자리 버튼을 덮음)
     sp.scale.set(big, big / 4, 1); sp.renderOrder = 20;
     sp.position.copy(sv.local(v3(0, 1.74, -0.02)));
-    if (sv.isSelf) sp.position.copy(sv.local(v3(0, 1.0, 0.75)));
+    if (sv.isSelf) sp.position.copy(sv.local(v3(0, 0.86, 0.72))); // 내 것은 내 카드 바로 위 (보드 카드를 가리지 않게)
     this.scene.add(sp);
     const y0 = sp.position.y;
     anim(3.0, 0.15, u => { sp.position.y = y0 + u * 0.04; sp.material.opacity = u < 0.75 ? 1 : 1 - (u - 0.75) / 0.25; },
