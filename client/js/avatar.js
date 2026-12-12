@@ -155,8 +155,17 @@ export class AvatarBody {
       arms.bind(m.skeleton, m.bindMatrix); arms.frustumCulled = false; arms.castShadow = false;
       m.parent.add(arms);
       const hide = mm => { const c = mm.clone(); c.colorWrite = false; c.depthWrite = false; return c; };
+      const orig = m.material;
       m.material = Array.isArray(m.material) ? m.material.map(hide) : hide(m.material);
+      (this.fpParts ||= []).push({ m, arms, orig, hidden: m.material });
     }
+  }
+
+  // 1인칭에서 잠깐 내 몸 전체를 보여 줌 (응징처럼 카메라가 몸 밖으로 빠지는 장면)
+  showWholeBody(on) {
+    if (!this.fpParts || this.fpWhole === on) return;
+    this.fpWhole = on;
+    for (const p of this.fpParts) { p.m.material = on ? p.orig : p.hidden; p.arms.visible = !on; }
   }
 
   // 머리 기준 점 (도형 머리 좌표계의 오프셋을 실사 머리에 맞춰 변환)

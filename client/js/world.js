@@ -1889,6 +1889,37 @@ export class World {
           const upL = cam.parent.worldToLocal(cam.parent.localToWorld(cam.position.clone()).add(v3(0, (this.camera.aspect < 1 ? (this.peekUp ?? 0.12) : (this.peekUpL ?? 0.08)) * Math.min(1, k), 0)));
           cam.position.copy(upL);
         }
+        // 응징(1인칭): 몸을 깊이 숙이면 눈이 펠트에 닿아 화면이 카드·손으로 꽉 차고, 팔만 그려진 1인칭이라 잘린 소매 단면이 보임
+        // → 그동안만 내 몸 전체를 보여 주고 어깨 너머 뒤에서 찍는 장면으로 바로 전환 (끝나면 다시 1인칭)
+        const pu = ch.punish, tp = !!(pu && pu.st > 0.08 && ch.body?.B?.Head);
+        ch.body?.showWholeBody?.(tp); if (!tp) ch._puSide = 0;
+        if (tp) {
+          const sv = this.viewOf(this.mySeat);
+          ch.root.updateWorldMatrix(true, false); sv.group.updateWorldMatrix(true, false);
+          const Sw = ch.root.localToWorld(pu.Sr.clone()), seatW = sv.group.getWorldPosition(v3());
+          const B = ch.body.B, back = seatW.clone().sub(Sw).setY(0).normalize();
+          const side = B.R_UpperArm.getWorldPosition(v3()).sub(B.L_UpperArm.getWorldPosition(v3())).setY(0).normalize(); // 잡는 왼팔 쪽 어깨 너머에서 (치켜든 오른팔이 화면을 가리지 않고, 찍는 자리가 몸 옆으로 보이게)
+          const hd = B.Head.getWorldPosition(v3());
+          // 찍는 자리가 몸 옆쪽에 있으면 그쪽에서 찍음 (반대쪽에서 보면 몸에 가림). 장면 도중엔 바꾸지 않음
+          if (!ch._puSide) { const lat = Sw.clone().sub(hd).dot(side); ch._puSide = lat > 0.12 ? 1 : -1; }
+          const P = hd.clone().addScaledVector(back, 0.55).addScaledVector(side, 0.75 * ch._puSide); P.y = Math.max(hd.y, TABLE_Y + 0.6) + 0.62;
+          const at = hd.clone().lerp(Sw, 0.75); at.y = Math.min(at.y, TABLE_Y + 0.2);
+          _qa.setFromRotationMatrix(new THREE.Matrix4().lookAt(P, at, v3(0, 1, 0)));
+          cam.parent.updateWorldMatrix(true, false);
+          const pq = new THREE.Quaternion(); cam.parent.matrixWorld.decompose(v3(), pq, v3());
+          _qa.premultiply(pq.invert());
+          cam.position.copy(cam.parent.worldToLocal(P)); cam.quaternion.copy(_qa);
+        } else if (pu && pu.st > 0.01) {
+          // 실사 아바타가 없을 때(저사양): 눈높이가 펠트까지 내려가지 않게만 잡고 찍는 자리를 봄
+          const w = pu.st * pu.st * (3 - 2 * pu.st);
+          cam.parent.updateWorldMatrix(true, false); ch.root.updateWorldMatrix(true, false);
+          const Sw = ch.root.localToWorld(pu.Sr.clone()), P = cam.parent.localToWorld(cam.position.clone());
+          P.addScaledVector(P.clone().sub(Sw).setY(0).normalize(), 0.22); P.y = Math.max(P.y, TABLE_Y + 0.62); // 조금 뒤·위에서 (치켜든 팔이 화면을 덮지 않게)
+          _qa.setFromRotationMatrix(new THREE.Matrix4().lookAt(P, Sw, v3(0, 1, 0)));
+          const pq = new THREE.Quaternion(); cam.parent.matrixWorld.decompose(v3(), pq, v3());
+          _qa.premultiply(pq.invert());
+          cam.position.lerp(cam.parent.worldToLocal(P), w); cam.quaternion.slerp(_qa, w);
+        }
       }
       if (Math.abs(this.camera.fov - target) > 0.05) { this.camera.fov += (target - this.camera.fov) * (1 - Math.exp(-dt * 5)); this.camera.updateProjectionMatrix(); }
     }

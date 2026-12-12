@@ -553,7 +553,7 @@ export class Character {
         const hi = v3(-0.14, TABLE_Y + 0.66 + L * 0.35 + 0.12 * wind, Math.max(0.3, M.z * 0.45) - 0.12 * wind);
         const hit = S.clone().add(v3(-0.02, 0.06 + L * 0.55, -L * 0.6));
         P.rH = lerpV(lerpV(restR, hi, raise), hit, strike); P.rCurl = 0.9 * raise; P.rGrip = raise; P.rRoll = -0.9; P.rPitch = 0.3 * strike - 0.4 * (1 - strike) * raise;
-        this.punish = { raise, strike, M: M0, L, weapon: E.weapon };
+        this.punish = { raise, strike, M: M0, L, weapon: E.weapon, st, Sr: S.clone() };
         P.headPitch += 0.35 * reach - 0.95 * Math.max(0, P.lean - 0.5); P.headYaw += Math.atan2(M.x, Math.max(0.2, M.z)) * 0.5 * reach; // 깊이 숙여도 고개는 들어 손을 봄
         if (T >= os.dur - 0.05) this.punish = null;
         break;
