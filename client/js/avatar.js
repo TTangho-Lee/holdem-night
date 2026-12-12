@@ -351,7 +351,9 @@ export class AvatarBody {
         solve(pen);
       }
     }
+    // 팔이 닿지 않는 만큼 몸을 더 숙임. 목표가 한 프레임에 확 바뀌어도(손 목표가 팔 길이를 막 넘을 때) 숙임이 툭 시작되지 않게 두 번 걸러 따라감
     const want = Math.min(0.45, deficit * 4);
-    this.extraLean += (want - this.extraLean) * (1 - Math.exp(-dt * (want > this.extraLean ? 12 : 5)));
+    this.wantLean = (this.wantLean ?? want) + (want - (this.wantLean ?? want)) * (1 - Math.exp(-dt * 15));
+    this.extraLean += (this.wantLean - this.extraLean) * (1 - Math.exp(-dt * (this.wantLean > this.extraLean ? 12 : 5)));
   }
 }
