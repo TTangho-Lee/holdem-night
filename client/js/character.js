@@ -511,7 +511,7 @@ export class Character {
       case 'slap': { // 테이블 탕
         const a = easeIO(seg(u, 0, 0.3)), b = seg(u, 0.3, 0.4), c = easeIO(seg(u, 0.7, 1));
         const up = v3(-0.12, TABLE_Y + 0.28, 0.5), hit = v3(-0.1, TABLE_Y + 0.02, 0.55);
-        P.rH = lerpV(lerpV(lerpV(restR, up, a), hit, b), restR, c); P.rCurl = 0.05;
+        P.rH = lerpV(lerpV(lerpV(restR, up, a), hit, b), restR, c); P.rCurl = 0.05; P.rPitch = -0.15 * b * (1 - c); P.thumb = b * (1 - c); // 손바닥을 눕히고 엄지를 붙여 손바닥으로 탕 (손가락 끝이 펠트를 찌르지 않게)
         P.lean = 0.15 + 0.15 * b * (1 - c);
         break;
       }
