@@ -1914,18 +1914,20 @@ export class World {
         }
         // 응징(1인칭): 몸을 깊이 숙이면 눈이 펠트에 닿아 화면이 카드·손으로 꽉 차고, 팔만 그려진 1인칭이라 잘린 소매 단면이 보임
         // → 그동안만 내 몸 전체를 보여 주고 어깨 너머 뒤에서 찍는 장면으로 바로 전환 (끝나면 다시 1인칭)
-        const pu = ch.punish, tp = !!(pu && pu.st > 0.08 && ch.body?.B?.Head);
-        ch.body?.showWholeBody?.(tp); if (!tp) ch._puSide = 0;
+        const pu = ch.punish, tp = !!(pu && pu.st > 0.08 && (ch.body ? ch.body.B?.Head : ch.head));
+        if (ch.body) ch.body.showWholeBody?.(tp); else ch.showWholeBody(tp); // 화질 낮음(도형 몸)도 같은 장면으로 (팔만 떠 있는 막대처럼 보이지 않게)
+        if (!tp) ch._puSide = 0;
         if (tp) {
           const sv = this.viewOf(this.mySeat);
           ch.root.updateWorldMatrix(true, false); sv.group.updateWorldMatrix(true, false);
           const Sw = ch.root.localToWorld(pu.Sr.clone()), seatW = sv.group.getWorldPosition(v3());
-          const B = ch.body.B, back = seatW.clone().sub(Sw).setY(0).normalize();
-          const side = B.R_UpperArm.getWorldPosition(v3()).sub(B.L_UpperArm.getWorldPosition(v3())).setY(0).normalize(); // 잡는 왼팔 쪽 어깨 너머에서 (치켜든 오른팔이 화면을 가리지 않고, 찍는 자리가 몸 옆으로 보이게)
-          const hd = B.Head.getWorldPosition(v3());
+          const B = ch.body?.B, back = seatW.clone().sub(Sw).setY(0).normalize();
+          // 잡는 왼팔 쪽 어깨 너머에서 (치켜든 오른팔이 화면을 가리지 않고, 찍는 자리가 몸 옆으로 보이게). 도형 몸은 오른쪽이 -x
+          const side = (B ? B.R_UpperArm.getWorldPosition(v3()).sub(B.L_UpperArm.getWorldPosition(v3())) : v3(-1, 0, 0).transformDirection(ch.root.matrixWorld)).setY(0).normalize();
+          const hd = B ? B.Head.getWorldPosition(v3()) : ch.head.localToWorld(v3(0, 0.12, 0));
           // 찍는 자리가 몸 옆쪽에 있으면 그쪽에서 찍음 (반대쪽에서 보면 몸에 가림). 장면 도중엔 바꾸지 않음
           if (!ch._puSide) { const lat = Sw.clone().sub(hd).dot(side); ch._puSide = lat > 0.12 ? 1 : -1; }
-          const P = hd.clone().addScaledVector(back, 0.55).addScaledVector(side, 0.75 * ch._puSide); P.y = Math.max(hd.y, TABLE_Y + 0.6) + 0.62;
+          const P = hd.clone().addScaledVector(back, 0.55).addScaledVector(side, (B ? 0.75 : 0.95) * ch._puSide); P.y = Math.max(hd.y, TABLE_Y + 0.6) + (B ? 0.62 : 0.7); // 도형 머리는 커서 조금 더 옆·위에서
           const at = hd.clone().lerp(Sw, 0.75); at.y = Math.min(at.y, TABLE_Y + 0.2);
           _qa.setFromRotationMatrix(new THREE.Matrix4().lookAt(P, at, v3(0, 1, 0)));
           cam.parent.updateWorldMatrix(true, false);

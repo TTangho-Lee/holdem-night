@@ -156,7 +156,8 @@ export class Character {
     setShadow(this.root);
     if (isSelf) {
       // 1인칭: 머리/몸통은 숨기고(그림자는 유지) 팔만 보이게
-      const hide = o => { o.traverse(m => { if (m.isMesh) { m.material = m.material.clone(); m.material.colorWrite = false; m.material.depthWrite = false; } }); };
+      this.fpHidden = [];
+      const hide = o => { o.traverse(m => { if (m.isMesh) { const orig = m.material; m.material = m.material.clone(); m.material.colorWrite = false; m.material.depthWrite = false; this.fpHidden.push({ m, orig, hid: m.material }); } }); };
       hide(this.headParts);
       this.spine.children.forEach(c => { if (c !== this.head) hide(c); });
       Object.values(this.arms).forEach(a => hide(a.shoulderBall));
@@ -655,6 +656,13 @@ export class Character {
   }
 
   // 실사 아바타 장착: 기존 도형 몸은 숨기고(포즈 계산용으로만 유지) 아바타 뼈대를 움직임
+  // 1인칭 도형 몸(화질 낮음): 응징처럼 카메라가 몸 밖으로 빠지는 동안 숨긴 머리·몸통·다리를 보여 줌
+  showWholeBody(on) {
+    if (!this.fpHidden || this.fpWhole === on) return;
+    this.fpWhole = on;
+    for (const h of this.fpHidden) h.m.material = on ? h.orig : h.hid;
+  }
+
   // dir 1: 서서 나타나 앉음, -1: 일어나 사라짐, 0: 앉은 채로 스르르 나타남
   startEnter(dir = 1, done) {
     this.root.visible = true;
