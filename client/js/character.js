@@ -30,6 +30,9 @@ function setShadow(o) { o.traverse(m => { if (m.isMesh) { m.castShadow = true; m
 const easeIO = u => (u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2);
 const seg = (u, a, b) => Math.min(1, Math.max(0, (u - a) / (b - a)));
 const lerpV = (a, b, t) => a.clone().lerp(b, t);
+const TAIL_SKIP = new Set(['cardHide', 'cardPush', 'cardLift']); // 카드 숨김·밀기 상태는 즉시 바뀌어야 함
+// 자세 목표 중 숫자 값만 (손 위치는 따로 이어 붙이는 장치가 있음)
+const poseSnap = P => { const o = {}; for (const k in P) if (typeof P[k] === 'number' && !TAIL_SKIP.has(k)) o[k] = P[k]; return o; };
 
 export class Character {
   constructor({ color = '#3a6ea5', seed = 0, isSelf = false, dealer = false } = {}) {
@@ -258,7 +261,7 @@ export class Character {
   }
 
   play(name, extra) {
-    if (name === 'path') { this.oneShot = { name, t: 0, dur: extra.dur, extra }; return; }
+    if (name === 'path') { this.blendFromLast(); this.oneShot = { name, t: 0, dur: extra.dur, extra }; return; }
     // 새 동작을 하면 이전 동작(칩 셔플·손가락 톡톡·보드 보기)은 멈춤
     this.held.shuffle = false; this.held.tap = false; this.held.board = false;
     if (name === 'arms') name = 'win';
@@ -270,7 +273,14 @@ export class Character {
       o.t = o.t / o.dur * dur; o.dur = dur; o.name = name; o.extra = extra; return;
     }
     if (o && o.name === name && o.t < o.dur * 0.3) return; // 같은 동작 중복 호출
+    this.blendFromLast();
     this.oneShot = { name, t: 0, dur, extra };
+  }
+
+  // 진행 중인 동작(또는 끝난 뒤 넘어가는 중)을 새 동작이 끊으면, 지금 목표 자세에서 0.25초에 걸쳐 새 동작으로 이어 감
+  // (예전엔 몸 숙임·고개 방향 목표가 한 프레임에 바뀌어 딜러가 카드를 던질 때마다 고개가 툭툭 움찔함)
+  blendFromLast() {
+    this.osTail = (this.oneShot || this.osTail) && this.lastP ? { P: this.lastP, t: 0, dur: 0.25 } : null;
   }
 
   headPoint(off) {
@@ -332,8 +342,24 @@ export class Character {
         P.headYaw += (yaw - P.headYaw) * w;
         P.headPitch += (pitch * 0.9 - P.headPitch) * w;
       }
-      if (os.t >= os.dur) this.oneShot = null;
+      if (os.t >= os.dur) {
+        this.oneShot = null;
+        // 동작 마지막 자세(몸 숙임·손가락 말림 등)가 평소 자세와 달라 끝나는 순간 목표가 툭 바뀌면 고개·손이 한 번 '움찔'함
+        // → 마지막 자세를 기억해 두었다가 0.4초에 걸쳐 평소 자세로 부드럽게 넘김
+        if (os.name !== 'path') this.osTail = { P: poseSnap(P), t: 0, dur: 0.4 };
+      }
     }
+    // 동작이 끝난 뒤, 또는 진행 중인 동작을 새 동작이 끊었을 때(딜러가 카드를 연달아 던질 때 등) 이전 목표 자세에서 이어 감
+    if (this.osTail) {
+      const T = this.osTail; T.t += dt;
+      const x = Math.min(1, T.t / T.dur), k = 1 - x * x * (3 - 2 * x);
+      for (const key of Object.keys(T.P)) {
+        const v = T.P[key], cur = typeof P[key] === 'number' ? P[key] : 0;
+        P[key] = cur + (v - cur) * k;
+      }
+      if (x >= 1) this.osTail = null;
+    }
+    this.lastP = poseSnap(P);
     // 손목이 잡힘 (딜러): 오른손이 잡힌 자리로 끌려가고 몸이 앞으로 쏠림, 맞을 때마다 움찔
     if (this.grabbed) {
       const G = this.grabbed; G.t += dt;
@@ -668,7 +694,7 @@ export class Character {
   // dir 1: 서서 나타나 앉음, -1: 일어나 사라짐, 0: 앉은 채로 스르르 나타남
   startEnter(dir = 1, done) {
     this.root.visible = true;
-    if (dir) { this.oneShot = null; this.punish = null; }
+    if (dir) { this.oneShot = null; this.osTail = null; this.punish = null; }
     this.enter = { t: 0, dur: dir > 0 ? 1.5 : dir < 0 ? 1.3 : 0.5, dir, done };
     if (dir >= 0) this.setFade(0);
   }
