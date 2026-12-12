@@ -5,6 +5,7 @@ import { sfx } from './sound.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { loadAvatar, AvatarBody, PLAYER_AVATARS, DEALER_AVATAR, avatarsEnabled, QUALITY, setAnisotropy } from './avatar.js';
 
+const softKnee = x => x - 0.04 * (1 - Math.exp(-x / 0.04)); // 0에서 기울기 0으로 시작해 점점 x-0.04에 가까워짐
 const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
 // 실제 홀덤펍 테이블 구조 (스타디움형, 9인 + 딜러)
 // 바깥부터: 원목 레일(높음) → 음료 칸(한 단 낮음, 컵홀더) → 플레이어 칸(펠트) → 베팅 라인 → 플레이 영역
@@ -1875,8 +1876,9 @@ export class World {
         cam.quaternion.identity();
         // 칩 밀기 등으로 몸을 크게 숙일 때 1인칭 화면이 쏠리지 않게: 기본보다 더 숙인 만큼의 70%를 카메라에서 되돌림 (몸은 그대로 숙임)
         // 기본보다 덜 숙일 때(몸을 젖힐 때)도 똑같이 되돌림 — 레이즈 뒤 몸이 돌아오며 기본 자세를 지나쳐 화면이 위로 튀던 것 완화
-        const ln = ch.cur.lean || 0, ex = ln > 0.16 ? ln - 0.16 : ln < 0.08 ? Math.max(-0.12, ln - 0.08) : 0; // 평소 자세(0.08~0.16)는 그대로
-        if (Math.abs(ex) > 0.005 && k <= 0.01 && !board && !ch.oneShot?.name?.startsWith('drink')) {
+        // (예전엔 0.005보다 작으면 건너뛰고 경계에서 되돌리는 비율이 0↔70%로 꺾여서, 몸을 펼 때 화면이 한 번 툭 움직였음 → 부드러운 무릎 곡선)
+        const ln = ch.cur.lean || 0, ex = ln > 0.16 ? softKnee(ln - 0.16) : ln < 0.08 ? Math.max(-0.12, -softKnee(0.08 - ln)) : 0; // 평소 자세(0.08~0.16)는 그대로
+        if (ex !== 0 && k <= 0.01 && !board && !ch.oneShot?.name?.startsWith('drink')) {
           const sp = ch.spine; sp.updateWorldMatrix(true, false);
           const piv = sp.getWorldPosition(v3()), ax = v3(1, 0, 0).transformDirection(sp.parent.matrixWorld);
           const rq = new THREE.Quaternion().setFromAxisAngle(ax, -0.7 * ex);
