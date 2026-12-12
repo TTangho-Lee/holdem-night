@@ -42,7 +42,9 @@ app.use((req, res, next) => {
   next();
 });
 // 카톡 등에 링크를 붙였을 때 미리보기(OG 태그) + 방 주소 /r/ABCD
-const INDEX = fs.readFileSync(path.join(__dirname, 'public/index.html'), 'utf8');
+// 게임 화면(client/)은 서버와 따로 앱에 넣을 수도 있게 분리됨. 웹으로 할 때는 이 서버가 그대로 보내 줌
+const CLIENT_DIR = path.join(__dirname, 'client');
+const INDEX = fs.readFileSync(path.join(CLIENT_DIR, 'index.html'), 'utf8');
 function page(req, res) {
   const code = (req.params.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
   // Host 헤더·주소는 요청자가 마음대로 넣을 수 있어서 HTML에 넣기 전에 걸러냄 (예전: 주소 뒤 ?문자열이 그대로 태그 속성에 들어감)
@@ -52,12 +54,14 @@ function page(req, res) {
   const desc = code ? '링크를 누르고 원하는 자리에 앉으세요' : '친구들끼리 하는 3D 홀덤 테이블';
   const og = `<meta property="og:title" content="${title}"><meta property="og:description" content="${desc}">` +
     `<meta property="og:image" content="${base}/og.png"><meta property="og:url" content="${base}${code ? '/r/' + code : '/'}"><meta property="og:type" content="website">`;
-  res.type('html').send(INDEX.replace('<!--OG-->', og));
+  // 화면 속 파일 경로는 상대 경로(앱에서도 열리게)라서, /r/ABCD 에서도 사이트 맨 위 기준으로 읽도록 <base> 지정
+  res.type('html').send(INDEX.replace('<!--OG-->', '<base href="/">' + og));
 }
 app.get('/', page);
 app.get('/r/:code', page);
-app.use(express.static(path.join(__dirname, 'public'), { index: false }));
+app.use(express.static(CLIENT_DIR, { index: false }));
 app.use('/vendor/three', express.static(path.join(__dirname, 'node_modules/three')));
+app.use('/vendor/socket.io', express.static(path.join(__dirname, 'node_modules/socket.io/client-dist')));
 const server = http.createServer(app);
 // 예전: cors origin '*' (아무 사이트에서나 접속 가능). 이제 같은 사이트 또는 HN_ALLOWED_ORIGINS만 허용.
 // 웹소켓은 CORS 대상이 아니라서 연결 요청마다 Origin을 직접 확인함

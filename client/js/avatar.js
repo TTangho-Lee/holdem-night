@@ -31,7 +31,7 @@ function tex(url, srgb) {
 
 export function loadAvatar(name) {
   if (cache[name]) return cache[name];
-  const base = `/avatars/${name}/`;
+  const base = `avatars/${name}/`;
   const loader = new FBXLoader(new THREE.LoadingManager()); // 기본 매니저를 건드리면 다른 텍스처까지 막힘
   // FBX 안의 원본 텍스처 경로(.tga)는 무시하고 변환해 둔 파일을 씀
   loader.manager.setURLModifier(u => (/\.(tga|png|jpe?g|dds|tif|bmp)$/i.test(u) ? 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' : u));

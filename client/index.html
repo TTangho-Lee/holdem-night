@@ -7,8 +7,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Hold'em Night</title>
 <!--OG-->
-<link rel="stylesheet" href="/style.css">
-<script type="importmap">{ "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }</script>
+<link rel="stylesheet" href="./style.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/examples/jsm/" } }</script>
 </head>
 <body>
 <canvas id="c"></canvas>
@@ -153,7 +153,8 @@
   <div id="gazeTip" class="hidden"></div>
 </div>
 
-<script src="/socket.io/socket.io.js"></script>
-<script type="module" src="/js/main.js"></script>
+<script src="./server-config.js"></script>
+<script src="./vendor/socket.io/socket.io.min.js"></script>
+<script type="module" src="./js/main.js"></script>
 </body>
 </html>

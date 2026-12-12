@@ -2,6 +2,7 @@ import { World } from './world.js';
 import { sfx, unlockAudio } from './sound.js';
 import { PLAYER_AVATARS, avatarsEnabled, QUALITY } from './avatar.js';
 import { handLabel, cardChip } from './handeval.js';
+import { connect, inviteUrl, roomFromLocation, goToRoom, showRoom, showLobby } from './net.js';
 
 const $ = s => document.querySelector(s);
 const world = new World($('#c'));
@@ -14,7 +15,7 @@ $('#qualityBtn').onclick = () => {
   const u = new URL(location.href); u.searchParams.delete('q'); location.replace(u.toString());
 };
 window.__world = world;
-const socket = io();
+const socket = connect();
 if (new URLSearchParams(location.search).has('rec')) window.__socket = socket; // 검수 녹화용(이벤트를 월드 시간에 맞춰 전달)
 let stateAt = 0, state = null, mySeat = -1, pendingDeal = false, muted = false;
 
@@ -62,15 +63,14 @@ COLORS.forEach(c => {
 let avatar = localStorage.getItem('hn_avatar') || PLAYER_AVATARS[Math.floor(Math.random() * PLAYER_AVATARS.length)];
 PLAYER_AVATARS.forEach((a, i) => {
   const b = document.createElement('button');
-  b.style.backgroundImage = `url(/avatars/${a}/thumb.jpg)`;
+  b.style.backgroundImage = `url(avatars/${a}/thumb.jpg)`;
   b.classList.toggle('on', a === avatar);
   b.onclick = () => { avatar = a; color = COLORS[i % COLORS.length]; localStorage.setItem('hn_avatar', a); document.querySelectorAll('#avatars button').forEach(x => x.classList.toggle('on', x === b)); };
   $('#avatars').append(b);
 });
 if (!avatarsEnabled) { $('#avatars').classList.add('hidden'); $('#avatars').previousElementSibling.textContent = '옷 색깔'; $('#colors').classList.remove('hidden'); }
-// 주소: /r/ABCD (예전 ?room= 도 지원)
-const pathRoom = (location.pathname.match(/^\/r\/([A-Za-z0-9]{4})/) || [])[1] || new URLSearchParams(location.search).get('room');
-let roomCode = pathRoom ? pathRoom.toUpperCase() : null;
+// 주소: /r/ABCD (예전 ?room= 도 지원, 앱에서는 ?room=)
+let roomCode = roomFromLocation();
 const quality = (location.search.match(/[?&]q=(low|mid|high)/) || [''])[0].replace('&', '?');
 if (!roomCode) $('#lobby').classList.remove('hidden');
 
@@ -82,12 +82,12 @@ const setMode = m => {
 };
 $('#modeCash').onclick = () => setMode('cash'); $('#modeTour').onclick = () => setMode('tourney');
 $('#createBtn').onclick = () => { unlockAudio(); justCreated = true; socket.emit('create', { token, sb: +$('#sb').value, bb: +$('#bb').value, chips: +$('#chips').value, mode, lvlMin: +$('#lvlMin').value }); };
-$('#joinBtn').onclick = () => { const c = $('#code').value.trim().toUpperCase(); if (c.length === 4) location.href = '/r/' + c + quality; };
+$('#joinBtn').onclick = () => { const c = $('#code').value.trim().toUpperCase(); if (c.length === 4) goToRoom(c, quality); };
 socket.on('connect', () => { if (roomCode) socket.emit('watch', { code: roomCode, token }); });
 socket.on('noroom', () => {
   $('#hud').classList.add('hidden'); $('#seatLayer').classList.add('hidden');
   $('#lobby').classList.remove('hidden'); $('#lobbyErr').textContent = `방 ${roomCode}을(를) 찾을 수 없어요 (닫혔거나 서버가 재시작됨)`;
-  roomCode = null; history.replaceState(null, '', '/' + quality);
+  roomCode = null; showLobby(quality);
 });
 // 허가제 입장
 let knockedName = null; // 입장 요청을 이미 보냈으면 재연결(앱 전환 등) 때 자동으로 다시 보냄
@@ -138,7 +138,7 @@ socket.on('err', m => { if (!state) $('#lobbyErr').textContent = m; else toast(m
 socket.on('joined', ({ code, seat }) => {
   try { sessionStorage.removeItem('hn_knock'); } catch (e) {}
   mySeat = seat; roomCode = code;
-  if (location.pathname !== '/r/' + code) history.replaceState(null, '', '/r/' + code + quality);
+  showRoom(code, quality);
   $('#lobby').classList.add('hidden');
   $('#hud').classList.remove('hidden');
   $('#sitModal').classList.add('hidden'); $('#knockModal').classList.add('hidden');
@@ -281,7 +281,7 @@ function toast(msg, big) {
 }
 
 $('#roomCode').onclick = async () => {
-  const url = location.origin + '/r/' + state.code;
+  const url = inviteUrl(state.code);
   // 휴대폰: 공유 창(카카오톡 선택 가능) / PC: 링크 복사
   if (navigator.share && matchMedia('(pointer: coarse)').matches) {
     try { await navigator.share({ title: `홀덤 나잇 · 방 ${state.code}`, text: '같이 홀덤 치자! 링크 누르고 자리에 앉아줘', url }); return; } catch (e) { if (e.name === 'AbortError') return; }

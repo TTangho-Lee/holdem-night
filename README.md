@@ -12,9 +12,20 @@ PokerNow처럼 방 코드로 친구끼리 하는 웹 홀덤입니다. 1인칭 3D
 ```bash
 npm install
 npm start          # http://localhost:3000
-npm test           # 규칙 엔진 랜덤 시뮬레이션 + 서버 보안 테스트
+npm test           # 규칙 엔진 랜덤 시뮬레이션 + 서버 보안 테스트 + 화면 분리 테스트
 npm run test:security  # 서버 보안 테스트만 (임시 포트에 서버를 띄워 검사)
+npm run test:client    # 화면 분리 테스트만 (웹 화면 파일, 앱 출처 접속, 앱용 묶음)
 ```
+
+### 화면(client/)과 서버의 분리
+게임 화면은 `client/` 폴더에 서버와 따로 있습니다.
+- **웹으로 할 때 (지금과 같음)**: 빌드 없이 `npm start` → 서버가 `client/`를 그대로 보내 주고, 화면은 같은 주소의 서버에 접속합니다. three.js와 socket.io 클라이언트는 서버가 `node_modules`에서 `/vendor/...`로 보내 줍니다.
+- **앱에 화면을 넣을 때 (Electron·Capacitor)**: `npm run build:client` → `dist/client/`에 서버 없이 열리는 화면 묶음이 생깁니다 (three.js는 실제로 쓰는 파일만, socket.io 클라이언트 포함, 모든 경로는 상대 경로).
+  - 접속할 방장 서버 주소는 둘 중 하나로 정합니다.
+    - 빌드할 때: `npm run build:client -- --server https://방장주소` (`dist/client/server-config.js`에 들어감)
+    - 앱이 실행 중에: 화면을 열기 전에 `window.HN_SERVER_URL = 'https://방장주소'`를 정함 (Electron preload, Capacitor 등)
+  - 앱 안에서는 방 주소가 `/r/ABCD` 대신 `index.html?room=ABCD`이고, 초대 링크는 방장 서버의 웹 주소(`https://방장주소/r/ABCD`)로 만들어져 앱이 없는 친구도 브라우저로 들어올 수 있습니다.
+  - 방장 서버에는 앱의 출처를 `HN_ALLOWED_ORIGINS`로 허용해 둬야 접속됩니다. 예: Capacitor iOS `capacitor://localhost`, Android `https://localhost`, Electron은 사용자 지정 프로토콜(예: `app://holdem`)로 화면을 여는 것을 권장 (`file://`로 열면 출처가 `null`이라 허용 목록에 넣지 않는 게 안전)
 
 ### 서버 보안 설정 (환경 변수, 모두 선택)
 | 변수 | 기본값 | 설명 |
@@ -61,8 +72,10 @@ npm run test:security  # 서버 보안 테스트만 (임시 포트에 서버를 
 ## 구조
 - `engine.js` 홀덤 규칙 (블라인드, 헤즈업, 최소 레이즈, 사이드팟, 스플릿, 족보)
 - `server.js` 방/재접속/턴 타이머(30초)/동작 중계 (Socket.io). 상대 홀카드는 쇼다운 전까지 서버 밖으로 안 나감
-- `public/js/character.js` 캐릭터 + 2본 IK 팔 + 동작 레이어 (들춰보기, 셔플, 톡톡, 폴드, 레이즈, 올인, 승리 등)
-- `public/js/world.js` 테이블·조명·칩·카드·딜링 연출
+- `client/` 게임 화면 (서버와 분리, 앱에 그대로 넣을 수 있음). `client/js/net.js` 서버 주소·방 주소 처리, `client/server-config.js` 접속할 서버 주소
+- `client/js/character.js` 캐릭터 + 2본 IK 팔 + 동작 레이어 (들춰보기, 셔플, 톡톡, 폴드, 레이즈, 올인, 승리 등)
+- `client/js/world.js` 테이블·조명·칩·카드·딜링 연출
+- `scripts/build-client.js` 앱용 화면 묶음 만들기 (`npm run build:client`)
 - `?q=low` 를 주소 뒤에 붙이면 그림자 끄고 저사양 모드
 - 환경변수 `TURN_MS`로 턴 시간 변경 (기본 30000)
 
