@@ -96,7 +96,49 @@ function tableShape(r, ShapeCls = THREE.Shape, notchR = null) {
   s.absarc(0, NOTCH_CY, rad, Math.atan2(r - NOTCH_CY, xn), Math.atan2(r - NOTCH_CY, -xn), true);
   s.lineTo(-A, r);
   s.absarc(-A, 0, r, Math.PI / 2, Math.PI * 1.5, false);
-  return s;
+  // 직선과 호가 만나는 곳에 (부동소수 오차로) 거의 같은 점이 두 번 생기면 압출 모서리(베벨)가 그 자리에서 꺾여 계단처럼 보임 → 겹친 점 제거
+  const pts = [];
+  for (const p of s.getPoints(40)) if (!pts.length || pts[pts.length - 1].distanceTo(p) > 1e-6) pts.push(p);
+  if (pts.length > 1 && pts[0].distanceTo(pts[pts.length - 1]) <= 1e-6) pts.pop();
+  return new ShapeCls(pts);
+}
+
+// 레일·음료 칸·앞판(스타디움 고리)용: 나뭇결이 테이블을 따라 돌게 UV를 둘레 길이로 다시 잡고,
+// 곡면이 각져 보이거나 직선·곡선 이음부에서 하이라이트가 끊기지 않게 옆면 법선을 매끄럽게 계산
+const RING_P = 4 * A + 2 * Math.PI * RO; // 둘레 (기준 반지름)
+function ringParam(x, y) {
+  if (x >= -A && x <= A) return y < 0 ? x + A : 2 * A + Math.PI * RO + (A - x);
+  if (x > A) return 2 * A + RO * (Math.atan2(y, x - A) + Math.PI / 2);
+  const f = Math.atan2(y, x + A);
+  return 4 * A + Math.PI * RO + RO * (f > 0 ? f - Math.PI / 2 : f + Math.PI * 1.5);
+}
+function ringFinish(g, rep) {
+  const pos = g.attributes.position, nor = g.attributes.normal, uv = g.attributes.uv;
+  const N = Math.max(1, Math.round(RING_P * rep)); // 정수 번 반복 → 한 바퀴 돌아온 곳에서도 결이 이어짐
+  const tmp = new THREE.Vector2(), cand = new THREE.Vector2();
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const cx = Math.max(-A, Math.min(A, x));
+    tmp.set(x - cx, y); const d = tmp.length();
+    let sp = ringParam(x, y);
+    // 둘레 끝(0 ↔ 한 바퀴)에서 한 삼각형 안에 두 값이 섞이지 않게: 삼각형 단위로 아래에서 보정
+    uv.setXY(i, sp / RING_P * N, (d + z) * rep);
+    // 법선: 수평 성분 방향만 해석적으로 (위·아래 성분은 원래 면 그대로)
+    const nx = nor.getX(i), ny = nor.getY(i), nz = nor.getZ(i), h = Math.hypot(nx, ny);
+    if (h < 1e-3) continue;
+    const dir = d > 1e-6 ? tmp.clone().divideScalar(d) : new THREE.Vector2(0, Math.sign(y) || 1);
+    cand.set(x, y - NOTCH_CY); const nd = cand.length(); if (nd > 1e-6) cand.divideScalar(nd);
+    const dotA = dir.x * nx + dir.y * ny, dotB = y > 0 && Math.abs(x) < NOTCH_W + 0.2 ? cand.x * nx + cand.y * ny : 0;
+    const use = Math.abs(dotB) > Math.abs(dotA) ? cand : dir, sg = Math.sign(use === cand ? dotB : dotA) || 1;
+    if (Math.abs(use === cand ? dotB : dotA) / h < 0.6) continue; // 해석 방향과 많이 다르면(옆 끝면 등) 그대로
+    nor.setXYZ(i, use.x * sg * h, use.y * sg * h, nz);
+  }
+  // 둘레 시작점(왼쪽 앞 모서리)을 가로지르는 삼각형: u가 0과 N으로 갈라지면 작은 쪽을 N만큼 올림
+  for (let t = 0; t < pos.count; t += 3) {
+    const us = [uv.getX(t), uv.getX(t + 1), uv.getX(t + 2)];
+    if (Math.max(...us) - Math.min(...us) > N / 2) for (let k = 0; k < 3; k++) if (us[k] < N / 2) uv.setX(t + k, us[k] + N);
+  }
+  uv.needsUpdate = true; nor.needsUpdate = true;
 }
 
 // ---------- 칩 ----------
@@ -655,9 +697,10 @@ export class World {
 
   buildTable() {
     const s = this.scene;
-    const ext = (outer, hole, depth, mat, y, bevel = 0) => {
+    const ext = (outer, hole, depth, mat, y, bevel = 0, rep = 1) => {
       const sh = outer; sh.holes.push(hole);
       const g = new THREE.ExtrudeGeometry(sh, { depth, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 4, curveSegments: 40 });
+      ringFinish(g, rep); if (mat.map) mat.map.repeat.set(1, 1);
       const m = new THREE.Mesh(g, mat);
       m.rotation.x = -Math.PI / 2; m.position.y = y; m.castShadow = true; m.receiveShadow = true;
       s.add(m); return m;
@@ -679,13 +722,13 @@ export class World {
     // 음료 칸 (한 단 낮은 원목 선반)
     const ledgeWood = TX.woodTexture('#6b3d1f', 'rgba(30,12,4,0.3)'); ledgeWood.repeat.set(3, 3);
     const ledgeM = new THREE.MeshStandardMaterial({ map: ledgeWood, roughness: 0.4, metalness: 0.05 });
-    ext(tableShape(RO - RAIL_W), tableShape(RF, THREE.Path, railInnerR), 0.03, ledgeM, LEDGE_Y - 0.03);
+    ext(tableShape(RO - RAIL_W), tableShape(RF, THREE.Path, railInnerR), 0.03, ledgeM, LEDGE_Y - 0.03, 0, 3);
     // 원목 레일 (가장 바깥, 가장 높음)
     const railWood = TX.woodTexture('#3a1d0e', 'rgba(10,4,1,0.4)'); railWood.repeat.set(6, 6);
     const railM = new THREE.MeshPhysicalMaterial({ map: railWood, roughness: 0.3, clearcoat: 0.6, clearcoatRoughness: 0.25 });
-    ext(tableShape(RO - 0.02), tableShape(RO - RAIL_W + 0.02, THREE.Path), RAIL_Y - LEDGE_Y - 0.04, railM, LEDGE_Y + 0.02, 0.02);
+    ext(tableShape(RO - 0.02), tableShape(RO - RAIL_W + 0.02, THREE.Path), RAIL_Y - LEDGE_Y - 0.04, railM, LEDGE_Y + 0.02, 0.02, 6);
     // 앞판(에이프런)과 다리
-    ext(tableShape(RO), tableShape(RO - 0.06, THREE.Path), 0.14, new THREE.MeshStandardMaterial({ map: TX.woodTexture(), roughness: 0.6 }), LEDGE_Y - 0.17);
+    ext(tableShape(RO), tableShape(RO - 0.06, THREE.Path), 0.14, new THREE.MeshStandardMaterial({ map: TX.woodTexture(), roughness: 0.6 }), LEDGE_Y - 0.17, 0, 2);
     for (const x of [-A * 0.8, A * 0.8]) {
       const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.38, LEDGE_Y - 0.17, 20), new THREE.MeshStandardMaterial({ color: '#1e0f08', roughness: 0.6 }));
       ped.position.set(x, (LEDGE_Y - 0.17) / 2, 0); s.add(ped);

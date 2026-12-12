@@ -132,12 +132,21 @@ export function feltTexture() {
 export function woodTexture(base = '#4a2a17', grain = 'rgba(20,8,2,0.35)', w = 512, h = 512) {
   const [c, g] = canvas(w, h);
   g.fillStyle = base; g.fillRect(0, 0, w, h);
+  // 결이 가로·세로 모두 이어지게 (타일 경계에서 결이 끊겨 세로 줄이 보이지 않도록 주기를 캔버스 폭에 맞춤)
+  const TAU = Math.PI * 2;
   for (let i = 0; i < 160; i++) {
     g.strokeStyle = grain; g.lineWidth = Math.random() * 2 + 0.5;
-    const y = Math.random() * h;
-    g.beginPath(); g.moveTo(0, y);
-    for (let x = 0; x <= w; x += 32) g.lineTo(x, y + Math.sin(x * 0.02 + i) * 4 + (Math.random() - 0.5) * 2);
-    g.stroke();
+    const y = Math.random() * h, k1 = 1 + (i % 3), k2 = 4 + (i % 5), p1 = Math.random() * TAU, p2 = Math.random() * TAU;
+    const a2 = Math.random() * 1.2;
+    for (const dy of [-h, 0, h]) {
+      if (y + dy < -12 || y + dy > h + 12) continue;
+      g.beginPath();
+      for (let x = 0; x <= w; x += 16) {
+        const yy = y + dy + Math.sin(TAU * k1 * x / w + p1) * 4 + Math.sin(TAU * k2 * x / w + p2) * a2;
+        x ? g.lineTo(x, yy) : g.moveTo(x, yy);
+      }
+      g.stroke();
+    }
   }
   const t = tex(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
