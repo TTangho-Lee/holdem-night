@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0a0605">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Hold'em Night</title>
+<!--OG-->
+<link rel="stylesheet" href="/style.css">
+<script type="importmap">{ "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="vignette"></div>
+
+<div id="lobby" class="hidden">
+  <div class="panel">
+    <h1>Hold'em <span>Night</span></h1>
+    <p class="sub">방을 만들고 링크를 친구들에게 보내세요</p>
+    <div class="modeRow"><button id="modeCash" class="on">일반</button><button id="modeTour">토너먼트</button></div>
+    <div class="row" id="tourRow" style="display:none">
+      <label>블라인드 상승 간격(분)<input id="lvlMin" type="number" value="10" min="1" max="120"></label>
+    </div>
+    <p class="sub hidden" id="tourNote">블라인드 100/200부터 간격마다 100/200씩 올라 1000/2000까지 · 리바인 없음</p>
+    <div class="row">
+      <label class="cashOnly">SB<input id="sb" type="number" value="100" min="1"></label>
+      <label class="cashOnly">BB<input id="bb" type="number" value="200" min="2"></label>
+      <label>시작 칩<input id="chips" type="number" value="10000" min="1000"></label>
+    </div>
+    <button id="createBtn" class="primary">방 만들기</button>
+    <div class="joinRow"><input id="code" maxlength="4" placeholder="방 코드" style="text-transform:uppercase"><button id="joinBtn">들어가기</button></div>
+    <div id="lobbyErr" class="err"></div>
+  </div>
+</div>
+
+<div id="seatLayer" class="hidden"></div>
+<div id="knockModal" class="hidden">
+  <div class="panel">
+    <h2>입장 요청</h2>
+    <p class="sub" id="knockSub">방장이 허락하면 들어갈 수 있어요</p>
+    <label id="knockNameL">닉네임<input id="knockName" maxlength="12" placeholder="이름"></label>
+    <button id="knockGo" class="primary">입장 요청 보내기</button>
+  </div>
+</div>
+<div id="foldAsk" class="hidden">
+  <div class="panel">
+    <h2>체크할 수 있어요</h2>
+    <p class="sub">칩을 안 내고 넘어갈 수 있는데 폴드할까요?</p>
+    <div class="askRow"><button id="askCheck" class="primary">체크</button><button id="askFold" class="danger">폴드</button></div>
+    <button id="askCancel" class="ghost">취소</button>
+  </div>
+</div>
+<div id="joinReqs"></div>
+<div id="seatBar" class="hidden"></div>
+<div id="sitModal" class="hidden">
+  <div class="panel">
+    <h2 id="sitTitle">자리에 앉기</h2>
+    <div class="label">자리 <small>(1·9번 딜러 옆 · 5번 딜러 맞은편)</small></div>
+    <div id="seatPick"></div>
+    <label>닉네임<input id="name" maxlength="12" placeholder="이름"></label>
+    <div class="label">캐릭터</div>
+    <div id="avatars"></div>
+    <div id="colors" class="hidden"></div>
+    <label>가져갈 칩<input id="buyin" type="number" inputmode="numeric" min="10"></label>
+    <button id="sitGo" class="primary">앉기</button>
+    <button id="sitCancel" class="ghost">취소</button>
+  </div>
+</div>
+
+<div id="hud" class="hidden">
+  <div id="topbar">
+    <button id="roomCode" title="초대 링크 보내기">방 <b></b> 🔗</button>
+    <span id="blinds"></span>
+    <button id="histBtn" title="핸드 기록·통계">📜</button>
+    <button id="chatBtn" title="채팅">💬<i id="chatBadge" class="hidden"></i></button>
+    <button id="menuBtn" title="메뉴">☰</button>
+  </div>
+  <div id="menu" class="hidden">
+    <button id="soundBtn">🔊 소리 켜짐</button>
+    <button id="qualityBtn">🎨 화질</button>
+    <button id="awayBtn">☕ 자리비움</button>
+    <button id="standBtn" class="hidden">🚶 일어나기</button>
+    <button id="pauseBtn" class="hidden">⏸ 일시정지</button>
+    <button id="settleBtn" class="hidden">💰 정산</button>
+  </div>
+  <div id="tableInfo"><div id="lvlTxt" class="hidden"></div><div id="potTxt" class="hidden"></div><div id="turnTxt" class="hidden"></div></div>
+  <div id="toast"></div>
+  <div id="chatPanel" class="hidden">
+    <div id="chatLog"></div>
+    <form id="chatForm" autocomplete="off"><input id="chatIn" maxlength="120" placeholder="메시지 입력"><button class="primary">보내기</button></form>
+  </div>
+  <div id="chatPeek"></div>
+  <div id="histPanel" class="hidden">
+    <div class="hpHead"><button data-tab="hands" class="on">핸드 기록</button><button data-tab="stats">통계</button><button id="histClose">✕</button></div>
+    <div id="histBody"></div>
+  </div>
+  <div id="showPanel" class="hidden"></div>
+  <div id="rebuyBox" class="hidden">
+    <b id="rebuyTitle">리바인 하시겠습니까?</b>
+    <span id="rebuyTimer"></span>
+    <div class="rbRow"><input id="rebuyAmt" type="number" inputmode="numeric"><button id="rebuyGo" class="primary">리바인</button><button id="rebuyNo">이번엔 안 함</button></div>
+  </div>
+  <div id="settleModal" class="hidden"><div class="panel"><h2>정산</h2><p class="sub" id="settleNote"></p><table id="settleTable"></table><button id="settleClose" class="primary">닫기</button></div></div>
+  <div id="pauseOverlay" class="hidden"><b>⏸ 일시정지</b><span>방장이 다시 시작하면 이어서 진행돼요</span></div>
+  <div id="center">
+    <button id="startBtn" class="primary hidden">게임 시작</button>
+    <div id="waitMsg" class="hidden"></div>
+    <button id="backBtn" class="hidden">☕ 자리비움 중 · 돌아오기</button>
+    <button id="inviteBtn" class="hidden">🔗 친구 초대하기</button>
+    <div id="specMsg" class="hidden">원하는 자리의 <b>앉기</b>를 눌러 주세요</div>
+  </div>
+  <div id="gestures">
+    <button data-g="shuffle" data-toggle="1" title="칩 만지작거리기">🪙<span>칩</span></button>
+    <button data-g="tap" data-toggle="1" title="손가락 두드리기">☝️<span>톡톡</span></button>
+    <button data-g="think" title="고민하기">🤔<span>고민</span></button>
+    <button data-g="nod" title="끄덕">🙂<span>끄덕</span></button>
+    <button data-g="shake" title="절레절레">😑<span>절레</span></button>
+    <button data-g="drink" title="한 모금">🍺<span>한잔</span></button>
+    <button data-g="throw" title="딜러에게 쓰레기 던지기">🗑️<span>투척</span></button>
+  </div>
+  <div id="afterHand" class="hidden">
+    <div id="cerRow" class="hidden"><span>🏆 이겼어요! 세리머니</span><button data-c="arms">🙌 만세</button><button data-c="fist">💪 주먹</button><button data-c="clap">👏 박수</button><button data-c="slap">✋ 탕</button><button data-c="cool">😎 덤덤</button><button data-c="rake">🫳 끌어오기</button></div>
+    <div id="showRow"><span>카드 공개</span><button data-s="0"></button><button data-s="1"></button><button data-s="both">둘 다</button></div>
+  </div>
+  <div id="bottom">
+    <button id="peekBtn"><span>카드 보기</span><small>Space</small></button>
+    <button id="boardBtn"><span>보드 보기</span><small>B</small></button>
+    <div id="myInfo" class="hidden"></div>
+    <button id="rebuyBtn" class="hidden">리바이</button>
+    <div id="actionPanel" class="hidden">
+      <div id="raisePanel" class="hidden">
+        <div class="presets">
+          <button data-p="min">최소</button><button data-p="half">½ 팟</button><button data-p="tq">¾ 팟</button><button data-p="pot">팟</button><button data-p="allin">올인</button>
+        </div>
+        <div class="raiseRow"><input id="raiseSlider" type="range"><input id="raiseAmt" type="number" inputmode="numeric"></div>
+        <div class="raiseBtns"><button id="raiseBack">뒤로</button><button id="raiseGo">레이즈</button></div>
+      </div>
+      <div id="myTimer" class="hidden"><i></i></div>
+      <div id="preRow">
+        <button id="cofBtn" class="pre" data-p="cof">체크 or 폴드</button>
+        <button id="preCallBtn" class="pre" data-p="call">콜</button>
+        <button id="anyCallBtn" class="pre" data-p="any">아무거나 콜</button>
+      </div>
+      <div class="btns">
+        <button id="raiseBtn" class="act raise">레이즈</button>
+        <button id="callBtn" class="act call">체크</button>
+        <button id="foldBtn" class="act fold">폴드</button>
+      </div>
+    </div>
+  </div>
+  <div id="reticle"></div>
+  <div id="gazeTip" class="hidden"></div>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script type="module" src="/js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,1832 @@
+import * as THREE from 'three';
+import { Character, SEAT, TABLE_Y, RAIL_Y, LEDGE_Y } from './character.js';
+import * as TX from './textures.js';
+import { sfx } from './sound.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { loadAvatar, AvatarBody, PLAYER_AVATARS, DEALER_AVATAR, avatarsEnabled, QUALITY, setAnisotropy } from './avatar.js';
+
+const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
+// 실제 홀덤펍 테이블 구조 (스타디움형, 9인 + 딜러)
+// 바깥부터: 원목 레일(높음) → 음료 칸(한 단 낮음, 컵홀더) → 플레이어 칸(펠트) → 베팅 라인 → 플레이 영역
+const A = 0.75, RO = 0.95, NSEAT = 9;
+const RAIL_W = 0.12, LEDGE_W = 0.14, ZONE_W = 0.27;
+const RF = RO - RAIL_W - LEDGE_W, RB = RF - ZONE_W; // 펠트 끝, 베팅 라인
+const NOTCH_W = 0.42, NOTCH_D = 0.2, NOTCH_CY = RO + NOTCH_D, NOTCH_R0 = Math.hypot(NOTCH_W, NOTCH_D); // 딜러 자리 파임
+const RS = RO + 0.22; // 좌석(몸통) 라인
+const HOME_SLOT = 4; // 딜러 정반대편 자리
+const CW = 0.095, CL = 0.133, CH = 0.0016; // 카드 (실물 약 1.5배)
+const CHIP_R = 0.024, CHIP_H = 0.0075;
+// [금액, 링 색, 무늬 색, 표기] — 1·10·25·50·100 칩은 사진의 칩 그대로
+// 칩 단위는 기본 블라인드 100/200에 맞춰 10배 (10·100·250·500·1000, 플라크 2500·5000·10000)
+const DENOMS = [[5000, '#e0761c', '#fbe2b0', '5000'], [1000, '#1c1c1c', '#d6bc98', '1000'], [500, '#2f6fe0', '#a9e6a1', '500'],
+  [250, '#57ad5b', '#c8efc4', '250'], [100, '#3cb2ea', '#f1e8d0', '100'], [10, '#eef1f2', '#8fa3ad', '10']];
+// 고액은 네모난 플라크: [금액, 바탕, 테두리, 표기, 글자색]
+const PLAQUES = [[100000, '#151515', '#e2b93b', '100K', '#f3d27a'], [50000, '#d9662b', '#fff0c8', '50K', '#2a1200'], [25000, '#2e8a57', '#e8f5d0', '25K', '#ffffff'], [10000, '#e2b93b', '#6b4a00', '10000', '#2a1a00'], [5000, '#5b2a86', '#e8d9a8', '5000', '#fff4d6'], [2500, '#a3262a', '#f0d79a', '2500', '#fff4d6']];
+const PL_W = 0.095, PL_D = 0.065, PL_H = 0.006;
+const plaqueGeo = new THREE.BoxGeometry(PL_W, PL_H, PL_D);
+const plaqueMats = {};
+function plaqueMat(v) {
+  if (!plaqueMats[v]) {
+    const [, c, trim, l, ink] = PLAQUES.find(p => p[0] === v);
+    const side = new THREE.MeshStandardMaterial({ color: c, roughness: 0.35, metalness: 0.1 });
+    const top = new THREE.MeshStandardMaterial({ map: TX.plaqueTexture(c, trim, l, ink), roughness: 0.3, metalness: 0.1 });
+    plaqueMats[v] = [side, side, top, top, side, side];
+  }
+  return plaqueMats[v];
+}
+const DENOM_BY = Object.fromEntries(DENOMS.map(d => [d[0], d]));
+const CAM_OFF = new THREE.Vector3(0, 0.2, 0.32); // 눈 위치에서 조금 뒤·위 (뒤에서 보는 느낌)
+const BOARD_S = 1.8, BOARD_Z = -0.06;
+const POT_POS = v3(0, TABLE_Y, -0.3);
+const BURN_POS = v3(-0.17, TABLE_Y, -0.24); // 딜러 오른손 쪽 (덱 든 왼팔 위로 팔이 교차하지 않게)
+const MUCK_POS = v3(-0.3, TABLE_Y, -0.33);
+const notchBulge = r => NOTCH_CY - (NOTCH_R0 + RO - r); // 해당 층의 딜러 쪽 가장 안쪽 (shape y)
+const DEALER_POS = v3(0, 0, -notchBulge(RO) - 0.12);
+export const TURN_MS = 30000;
+
+function stadium(s, R = RS) {
+  const P = 4 * A + 2 * Math.PI * R;
+  s = ((s % P) + P) % P;
+  if (s < A) return { p: v3(s, 0, -R), n: v3(0, 0, -1) };
+  s -= A;
+  if (s < Math.PI * R) { const a = -Math.PI / 2 + s / R; return { p: v3(A + R * Math.cos(a), 0, R * Math.sin(a)), n: v3(Math.cos(a), 0, Math.sin(a)) }; }
+  s -= Math.PI * R;
+  if (s < 2 * A) return { p: v3(A - s, 0, R), n: v3(0, 0, 1) };
+  s -= 2 * A;
+  if (s < Math.PI * R) { const a = Math.PI / 2 + s / R; return { p: v3(-A + R * Math.cos(a), 0, R * Math.sin(a)), n: v3(Math.cos(a), 0, Math.sin(a)) }; }
+  s -= Math.PI * R;
+  return { p: v3(-A + s, 0, -R), n: v3(0, 0, -1) };
+}
+const PERIM = 4 * A + 2 * Math.PI * RS, GAP = 1.05; // 딜러 양옆 자리를 띄워서 1·9번 사람이 딜러와 겹치지 않게
+const DEAL_GAP = 0.34, PITCH_T = 0.48; // 딜링 간격, 딜러 손 한 번 던지는 동작 시간
+function seatParam(i) { return GAP + i * (PERIM - 2 * GAP) / (NSEAT - 1); }
+function seatXform(i) {
+  const { p, n } = stadium(seatParam(i));
+  const pos = p.clone();
+  const f = v3(0, 0, -0.2).sub(pos).setY(0).normalize().lerp(n.clone().negate(), 0.8).normalize();
+  return { pos, yaw: Math.atan2(f.x, f.z), n };
+}
+// 컵홀더 위치: 좌석 기준 자리에서 테이블 곡률을 따라 음료칸 한가운데로 맞춤 (자리마다 레일에 박히지 않게)
+function mugWorld(i) {
+  const c = seatToWorld(seatXform(i), SEAT.mug);
+  const ax = Math.max(-A, Math.min(A, c.x)), dx = c.x - ax, dz = c.z, d = Math.hypot(dx, dz) || 1;
+  const want = (RF + RO - RAIL_W) / 2; // 음료칸 중앙
+  return v3(ax + dx / d * want, c.y, dz / d * want);
+}
+// 칩 스택: 테이블 곡률 때문에 음료칸(컵홀더)에 걸치지 않도록 펠트 안쪽으로
+function stackWorld(i) {
+  const c = seatToWorld(seatXform(i), SEAT.stack);
+  const ax = Math.max(-A, Math.min(A, c.x)), dx = c.x - ax, dz = c.z, d = Math.hypot(dx, dz) || 1;
+  const lim = RF - 0.05; // 가장 넓은 더미 반경 + 여유
+  return d > lim ? v3(ax + dx / d * lim, c.y, dz / d * lim) : c;
+}
+function seatToWorld(xf, l) {
+  const c = Math.cos(xf.yaw), s = Math.sin(xf.yaw);
+  return v3(xf.pos.x + l.x * c + l.z * s, l.y, xf.pos.z - l.x * s + l.z * c);
+}
+
+// shape 좌표 (x, y=-z). notchExtra: 딜러 쪽 파임을 더 깊게(펠트를 레일까지)
+function tableShape(r, ShapeCls = THREE.Shape, notchR = null) {
+  const s = new ShapeCls();
+  const rad = notchR ?? (NOTCH_R0 + RO - r);
+  const xn = Math.sqrt(Math.max(0.0001, rad * rad - (NOTCH_CY - r) ** 2));
+  s.moveTo(-A, -r); s.lineTo(A, -r);
+  s.absarc(A, 0, r, -Math.PI / 2, Math.PI / 2, false);
+  s.lineTo(xn, r);
+  s.absarc(0, NOTCH_CY, rad, Math.atan2(r - NOTCH_CY, xn), Math.atan2(r - NOTCH_CY, -xn), true);
+  s.lineTo(-A, r);
+  s.absarc(-A, 0, r, Math.PI / 2, Math.PI * 1.5, false);
+  return s;
+}
+
+// ---------- 칩 ----------
+const chipGeo = new THREE.CylinderGeometry(CHIP_R, CHIP_R, CHIP_H, 40);
+const chipMats = {};
+function chipMat(denom) {
+  if (!chipMats[denom]) {
+    const [, c, sp, l] = DENOM_BY[denom];
+    const side = new THREE.MeshStandardMaterial({ map: TX.chipSideTexture(c, sp), roughness: 0.6 });
+    const top = new THREE.MeshStandardMaterial({ map: TX.chipTopTexture(c, sp, l), roughness: 0.55 });
+    chipMats[denom] = [side, top, top];
+  }
+  return chipMats[denom];
+}
+let MAX_DENOM = 100;
+function setChipScale(bb) { MAX_DENOM = Math.max(1, bb * 25); } // 100/200이면 5000칩까지
+function breakdown(amount) {
+  const out = [];
+  // 큰 금액은 칩 1000어치는 남기고 나머지를 플라크로
+  if (MAX_DENOM >= 1000 && amount > 20000) {
+    let pa = Math.floor((amount - 10000) / 2500) * 2500; // 1만어치는 칩으로 남기고 나머지는 큰 플라크부터
+    for (const [v] of PLAQUES) { const n = Math.floor(pa / v); if (n > 0) { out.push({ n, d: v, plaque: true }); pa -= n * v; amount -= n * v; } }
+  }
+  for (const [v] of DENOMS) {
+    if (v > MAX_DENOM) continue;
+    const n = Math.floor(amount / v);
+    if (n > 0) { out.push({ n, d: v }); amount -= n * v; }
+  }
+  return out;
+}
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _qa = new THREE.Quaternion();
+function makePile(amount, { cap = 18, maxCols = 8, row = false } = {}) {
+  const g = new THREE.Group();
+  if (amount <= 0) return g;
+  let cols = [];
+  const parts = breakdown(amount);
+  const plaques = parts.filter(p => p.plaque);
+  for (const p of parts.filter(p => !p.plaque)) {
+    let n = p.n;
+    while (n > 0) { const k = Math.min(cap, n); cols.push({ d: p.d, k }); n -= k; }
+  }
+  if (cols.length > maxCols) {
+    const merged = {};
+    for (const c of cols) { merged[c.d] = merged[c.d] || { ...c, k: 0 }; merged[c.d].k += c.k; }
+    cols = Object.values(merged).map(c => ({ ...c, k: Math.min(c.k, 40) })).slice(0, maxCols);
+  }
+  const offs = [[0, 0], [1, 0], [0.5, 0.87], [-0.5, 0.87], [-1, 0], [-0.5, -0.87], [0.5, -0.87], [1.5, 0.87]];
+  cols.forEach((col, i) => {
+    const im = new THREE.InstancedMesh(chipGeo, chipMat(col.d), col.k);
+    let [ox, oz] = offs[i % offs.length];
+    if (row) { const per = Math.min(cols.length, 4); ox = (per - 1) / 2 - (i % 4); oz = Math.floor(i / 4) * 1.05; } // 4줄씩, 넘치면 테이블 안쪽으로 (펠트 밖으로 안 나가게)
+    for (let j = 0; j < col.k; j++) {
+      _e.set(0, Math.random() * 6.28, 0); _q.setFromEuler(_e);
+      _m.compose(v3(ox * CHIP_R * 2.1 + (Math.random() - 0.5) * 0.002, CHIP_H / 2 + j * CHIP_H, oz * CHIP_R * 2.1 + (Math.random() - 0.5) * 0.002), _q, v3(1, 1, 1));
+      im.setMatrixAt(j, _m);
+    }
+    im.castShadow = true; im.receiveShadow = true;
+    g.add(im);
+  });
+  // 플라크는 칩 옆에 따로 겹쳐 쌓음
+  let py = 0;
+  plaques.forEach(pl => {
+    const im = new THREE.InstancedMesh(plaqueGeo, plaqueMat(pl.d), pl.n);
+    for (let j = 0; j < pl.n; j++) {
+      _e.set(0, Math.PI + (Math.random() - 0.5) * 0.12, 0); _q.setFromEuler(_e); // 글씨가 칩 주인(플레이어 쪽)에서 바로 읽히게 (예전엔 내 스택 '1000'이 '0001'로 거꾸로)
+      _m.compose(v3(-CHIP_R * 2.2 - PL_W / 2 + (Math.random() - 0.5) * 0.004, PL_H / 2 + py * PL_H, (Math.random() - 0.5) * 0.004), _q, v3(1, 1, 1));
+      im.setMatrixAt(j, _m); py++;
+    }
+    im.castShadow = true; im.receiveShadow = true;
+    g.add(im);
+  });
+  return g;
+}
+function disposePile(g) { if (!g) return; g.parent?.remove(g); g.traverse(o => o.isInstancedMesh && o.dispose()); }
+
+// ---------- 휘어지는 카드 ----------
+const backMat = new THREE.MeshStandardMaterial({ map: TX.cardBack(), roughness: 0.4, side: THREE.FrontSide, alphaTest: 0.5 });
+class Card3D {
+  constructor(scene) {
+    const g = new THREE.PlaneGeometry(CW, CL, 10, 14);
+    g.rotateX(-Math.PI / 2);
+    this.topGeo = g;
+    this.botGeo = g.clone();
+    const idx = this.botGeo.index.array;
+    for (let i = 0; i < idx.length; i += 3) { const t = idx[i + 1]; idx[i + 1] = idx[i + 2]; idx[i + 2] = t; }
+    const uv = this.botGeo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setX(i, 1 - uv.getX(i));
+    this.base = Float32Array.from(g.attributes.position.array);
+    // 앞면은 조명·톤매핑 영향을 받지 않게 해서 인쇄된 색 그대로 선명하게
+    this.faceMat = new THREE.MeshBasicMaterial({ map: TX.cardBack(), color: '#f4f4f4', toneMapped: false, alphaTest: 0.5 });
+    this.top = new THREE.Mesh(this.topGeo, backMat);
+    this.bot = new THREE.Mesh(this.botGeo, this.faceMat);
+    this.top.castShadow = true; this.bot.castShadow = true; this.top.receiveShadow = true;
+    this.group = new THREE.Group();
+    this.group.rotation.order = 'YXZ';
+    this.group.add(this.top, this.bot);
+    this.group.visible = false;
+    scene.add(this.group);
+    this.setPeelDir(0);
+    this.pos = v3(0, TABLE_Y, 0); this.yaw = 0; this.flip = 0; this.card = null;
+    this.bendV = -1;
+    this.setBend(0);
+    this.busy = false;
+  }
+  // 휘는 방향: 카드가 좌석 기준으로 a만큼 돌아가 있어도 항상 '내 쪽'으로 들리게 (두 장이 같은 축으로 휘어 겹치지 않음)
+  setPeelDir(a) {
+    this.peel = new THREE.Vector2(Math.sin(a), -Math.cos(a));
+    let dmax = 0;
+    for (let i = 0; i < this.base.length; i += 3) dmax = Math.max(dmax, this.base[i] * this.peel.x + this.base[i + 2] * this.peel.y);
+    this.hinge = -dmax * 0.3; // 카드 절반 넘게 들어 올림
+    this.bendV = -1;
+  }
+  setFace(card) {
+    if (this.card === card) return;
+    this.card = card;
+    this.faceMat.map = card ? TX.cardFace(card) : TX.cardBack();
+    this.faceMat.needsUpdate = true;
+  }
+  setBend(s, tight = 1) {
+    s = Math.max(0, Math.min(1, s));
+    const key = s * 10 + tight;
+    if (Math.abs(key - this.bendV) < 0.002) return;
+    this.bendV = key;
+    const r = s > 0.001 ? 0.11 / (s * tight) : 1e9; // 모서리를 3cm쯤만 들춤 (예전엔 카드 절반이 말려 올라가 손이 카드를 뚫었음)
+    this.bendS = s; this.bendR = r;
+    const PL = this.peel, tp = this.topGeo.attributes.position, bp = this.botGeo.attributes.position, b = this.base;
+    for (let i = 0, v = 0; i < b.length; i += 3, v++) {
+      const x = b[i], z = b[i + 2];
+      const d = x * PL.x + z * PL.y - this.hinge;
+      if (d > 0 && s > 0.001) {
+        const th = d / r, al = r * Math.sin(th), up = r * (1 - Math.cos(th));
+        const nx = x - PL.x * d + PL.x * al, nz = z - PL.y * d + PL.y * al;
+        const sn = Math.sin(th), cs = Math.cos(th);
+        tp.setXYZ(v, nx, up + CH, nz);
+        bp.setXYZ(v, nx + PL.x * sn * CH, up + CH - cs * CH, nz + PL.y * sn * CH);
+      } else {
+        tp.setXYZ(v, x, CH, z);
+        bp.setXYZ(v, x, 0, z);
+      }
+    }
+    tp.needsUpdate = bp.needsUpdate = true;
+    this.topGeo.computeVertexNormals(); this.botGeo.computeVertexNormals();
+  }
+  apply() {
+    this.group.position.set(this.pos.x, this.pos.y + Math.sin(this.flip * Math.PI) * 0.05 * this.group.scale.x, this.pos.z);
+    if (this.near) this.group.position.add(this.near); // 카드 볼 때 내 쪽으로 당김 (보이는 위치만)
+    this.group.rotation.set(0, this.yaw, this.flip * Math.PI);
+  }
+  hide() { this.group.visible = false; this.busy = false; this.setBend(0); }
+}
+
+// ---------- 애니메이션 ----------
+const anims = [];
+function anim(dur, delay, fn, done) { anims.push({ t: -delay, dur, fn, done, started: false }); }
+let wclock = 0;
+function updateAnims(dt) {
+  wclock += dt;
+  // 등록 순서대로 처리 (프레임이 길게 끊겨도 먼저 시작한 동작이 먼저 끝나야 결과가 맞음)
+  const list = anims.splice(0);
+  const keep = [];
+  for (const a of list) {
+    a.t += dt;
+    if (a.t < 0) { keep.push(a); continue; }
+    const u = Math.min(1, a.t / a.dur);
+    a.fn(u, !a.started); a.started = true;
+    if (u >= 1) a.done && a.done(); else keep.push(a);
+  }
+  anims.unshift(...keep); // done 안에서 새로 등록된 동작은 뒤에 그대로
+}
+// 게임 시계 기준으로 나중에 실행 (setTimeout은 실제 시간이라 프레임이 끊기면 카드·칩 애니메이션과 어긋남)
+function later(sec, fn) { const a = { t: -Math.max(0, sec), dur: 0.0001, started: false, cancel: false, fn: (u, f) => { if (f && !a.cancel) fn(); } }; anims.push(a); return a; }
+const ease = u => 1 - Math.pow(1 - u, 3);
+function moveCard(card, to, { yaw, flip, dur = 0.4, delay = 0, arc = 0.02, spin = 0, from = null, done } = {}) {
+  let p0, y0, f0;
+  card.busy = true;
+  const gen = card.gen; // 새 핸드로 카드를 다시 쓰기 시작하면(gen 변경) 지난 동작은 멈춤
+  anim(dur, delay, (u, first) => {
+    if (card.gen !== gen) return;
+    if (first) {
+      p0 = (typeof from === 'function' ? from() : from) || card.pos.clone();
+      y0 = card.yaw; f0 = card.flip;
+      card.group.visible = true;
+    }
+    const e = ease(u);
+    card.pos.lerpVectors(p0, to, e);
+    card.pos.y += Math.sin(u * Math.PI) * arc;
+    if (yaw != null) card.yaw = y0 + (yaw - y0) * e + (1 - e) * spin;
+    if (flip != null) card.flip = f0 + (flip - f0) * e;
+    card.apply();
+  }, () => { if (card.gen !== gen) return; card.busy = false; done && done(); });
+}
+function movePile(obj, to, dur, delay, arc = 0.03, done) {
+  let p0;
+  anim(dur, delay, (u, first) => {
+    if (first) p0 = obj.position.clone();
+    obj.position.lerpVectors(p0, to, ease(u));
+    obj.position.y += Math.sin(u * Math.PI) * arc;
+  }, done);
+}
+
+function hash(s) { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h % 997; }
+
+// ---------- 좌석 ----------
+class SeatView {
+  constructor(world, idx) {
+    this.world = world; this.idx = idx;
+    const xf = seatXform(idx);
+    this.group = new THREE.Group();
+    this.group.position.copy(xf.pos);
+    this.yaw = xf.yaw;
+    this.group.rotation.y = this.yaw;
+    world.scene.add(this.group);
+    this.group.add(world.makeChair());
+    this.group.updateMatrixWorld(true);
+    this.char = null;
+    this.cards = [new Card3D(world.scene), new Card3D(world.scene)];
+    this.cards[0].setPeelDir(-0.13); this.cards[1].setPeelDir(0.13);
+    this.mugLocal = this.group.worldToLocal(mugWorld(idx)); this.mugLocal.y = SEAT.mug.y;
+    this.stackLocal = this.group.worldToLocal(stackWorld(idx)); this.stackLocal.y = SEAT.stack.y;
+    this.mug = world.makeMug(); this.mug.position.copy(this.mugLocal); this.mug.visible = false;
+    this.group.add(this.mug);
+    this.stackPile = null; this.betPile = null;
+    this.shown = { chips: -1, bet: 0 };
+    const [cv, g] = TX.labelCanvas();
+    this.labelG = g;
+    this.labelTex = new THREE.CanvasTexture(cv); this.labelTex.colorSpace = THREE.SRGBColorSpace;
+    this.label = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.labelTex, depthTest: false, transparent: true, sizeAttenuation: false }));
+    this.label.scale.set(0.2, 0.075, 1);
+    this.label.position.set(0, 1.56, -0.04); // 머리 위 (얼굴·몸을 가리지 않게)
+    this.label.renderOrder = 10; this.label.visible = false;
+    this.group.add(this.label);
+    this.labelKey = '';
+    this.glow = new THREE.Mesh(new THREE.PlaneGeometry(0.7, 0.32), world.glowMat.clone());
+    this.glow.rotation.x = -Math.PI / 2; this.glow.position.set(0, TABLE_Y + 0.003, 0.615); this.glow.visible = false;
+    this.group.add(this.glow);
+    this.shuffleChips = new THREE.Group();
+    // 두 색 칩 더미 (5개씩) — 사진처럼 50(파랑)·100(검정)이 기본, 내 칩 구성에 맞춰 바뀜
+    for (let i = 0; i < 8; i++) { const m = new THREE.Mesh(chipGeo, chipMat(i < 4 ? 500 : 1000)); m.castShadow = true; this.shuffleChips.add(m); }
+    this.shuffleChips.position.copy(SEAT.shuffle); this.shuffleChips.visible = false;
+    this.group.add(this.shuffleChips);
+    // 시선 판정용 (보이지 않음)
+    const hm = new THREE.MeshBasicMaterial({ visible: false });
+    this.stackHit = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.22, 10), hm);
+    this.stackHit.position.copy(this.stackLocal).add(v3(0, 0.08, 0));
+    this.betHit = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.12, 10), hm);
+    this.betHit.position.copy(SEAT.bet).add(v3(0, 0.04, 0));
+    this.group.add(this.stackHit, this.betHit);
+    this.stackHit.userData = { kind: 'stack', sv: this }; this.betHit.userData = { kind: 'bet', sv: this };
+    this.inMuck = false;
+  }
+
+  local(v) { return this.group.localToWorld(v.clone()); }
+  stackWorld() { return this.local(this.stackLocal); }
+  betWorld() { return this.local(SEAT.bet); }
+  buttonWorld() { return this.local(SEAT.button).add(v3(0, 0.006, 0)); }
+  cardSpot(i) {
+    // 두 장을 살짝 어긋나게 겹쳐 둠 (위 카드가 왼쪽·바깥쪽으로)
+    const ph = SEAT.cardYaw, ox = i ? -0.034 : 0, oz = i ? -0.003 : 0; // 위 카드는 오른쪽으로 1/3쯤 어긋나게
+    const x = ox * Math.cos(ph) + oz * Math.sin(ph), z = -ox * Math.sin(ph) + oz * Math.cos(ph);
+    const p = this.local(SEAT.cards.clone().add(v3(x, 0.0012 + i * 0.0045, z))); // 두 장 높이 차이를 둬서 깜빡임(겹침) 방지
+    // 왼쪽 카드는 왼쪽으로, 오른쪽 카드는 오른쪽으로 살짝 벌려서 두 장의 무늬가 다 보이게
+    return { pos: p, yaw: this.yaw + ph + (i ? 0.13 : -0.13) }; // 들린 쪽에서 볼 때 왼쪽 카드는 왼쪽, 오른쪽 카드는 오른쪽으로 기울어 보임
+  }
+
+  setPlayer(p, isSelf) {
+    const key = p ? `${p.name}|${p.color}|${p.avatar}|${isSelf}` : '';
+    if (key === this.playerKey) return;
+    this.playerKey = key;
+    if (this.char) { this.group.remove(this.char.root); this.char = null; }
+    if (p) {
+      const ch = this.char = new Character({ color: p.color || '#3a6ea5', seed: hash(p.name) + this.idx, isSelf });
+      ch.mugPos = this.mugLocal.clone(); ch.stackPos = this.stackLocal.clone();
+      this.group.add(ch.root);
+      if (avatarsEnabled) {
+        const name = PLAYER_AVATARS.includes(p.avatar) ? p.avatar : PLAYER_AVATARS[hash(p.name) % PLAYER_AVATARS.length];
+        loadAvatar(name).then(src => { if (this.char === ch) ch.attachBody(new AvatarBody(src, { firstPerson: isSelf })); }).catch(e => console.warn('avatar', e));
+      }
+    }
+    this.isSelf = isSelf;
+    this.mug.visible = !!p;
+  }
+
+  updateLabel(p, active, progress) {
+    if (!p || this.isSelf) { this.label.visible = false; return; }
+    this.label.visible = true;
+    const key = [p.name, p.handName || p.lastAction, active, progress != null ? Math.round(progress * 40) : '', p.connected, p.sitOut].join('|');
+    if (key === this.labelKey) return;
+    this.labelKey = key;
+    TX.drawLabel(this.labelG, { name: p.name, action: p.handName || p.lastAction, active, progress, color: p.color, away: !p.connected || p.sitOut });
+    this.labelTex.needsUpdate = true;
+  }
+
+  placeCardsInstant(show) {
+    this.cards.forEach((c, i) => {
+      if (!show) { c.hide(); return; }
+      const s = this.cardSpot(i);
+      c.pos.copy(s.pos); c.yaw = s.yaw; c.flip = 0; c.apply(); c.group.visible = true;
+    });
+  }
+
+  // 손 위치 (월드): 실사 아바타면 손바닥, 아니면 포즈 목표점
+  tipWorld(k) {
+    const ch = this.char;
+    if (ch.body) return this.group.localToWorld(ch.body.fingertip(ch, k));
+    return this.group.localToWorld(ch.cur[k + 'H'].clone());
+  }
+  handWorld(k) {
+    const ch = this.char;
+    if (ch.body) return this.group.localToWorld(ch.body.palm(ch, k).p);
+    return this.group.localToWorld(ch.cur[k + 'H'].clone());
+  }
+
+  update(dt, t) {
+    const ch = this.char;
+    if (ch) ch.update(dt, t);
+    const bf = this.betFollow;
+    if (bf) {
+      const os = ch?.oneShot;
+      if (!ch || os !== bf.os) { bf.pile.position.copy(bf.to); this.betFollow = null; }
+      else {
+        bf.both = os.name === 'allin';
+        const u = os.t / os.dur, [g0, g1] = bf.both ? [0.27, 0.66] : [0.3, 0.7];
+        // 칩은 항상 테이블 위에서, 손가락 끝 바로 앞에 붙어 밀려감 (위에서 봐도 손 앞에 칩이 보이게, 공중으로 들리지 않게)
+        const tip = bf.both ? this.tipWorld('l').lerp(this.tipWorld('r'), 0.5) : this.tipWorld('l');
+        const dir = bf.to.clone().sub(bf.from).setY(0).normalize();
+        const tgt = v3(tip.x, TABLE_Y, tip.z).addScaledVector(dir, 0.026);
+        const lc = this.group.worldToLocal(tgt.clone()); if (lc.z < 0.47) { lc.z = 0.47; tgt.copy(this.group.localToWorld(lc)); } // 펠트 밖(레일)으로 안 나가게
+        // 손가락이 칩 뒤에 닿는 순간부터 같이 움직임 (그 전엔 스택 옆 제자리)
+        if (!bf.grab && u >= g0 - 0.06 && (tgt.distanceTo(bf.from) < 0.03 || u >= g0 + 0.06)) bf.grab = true;
+        if (!bf.grab) bf.pile.position.copy(bf.from);
+        else if (u < g1) {
+          bf.pile.position.lerp(tgt, Math.min(1, dt * 20));
+        } else {
+          // 손을 뗀 자리에 그대로 내려놓음 (칩이 혼자 미끄러져 가지 않게)
+          // 손을 떼면 밀던 힘으로 베팅 라인 너머(내 칸 밖)까지 미끄러져 멈춤
+          if (!bf.released) {
+            bf.released = true; const lc = this.group.worldToLocal(bf.pile.position.clone().setY(TABLE_Y));
+            lc.z = Math.max(lc.z, SEAT.bet.z); bf.to = this.group.localToWorld(lc);
+          }
+          bf.pile.position.lerp(bf.to, Math.min(1, dt * 9));
+        }
+      }
+    }
+    const C = ch?.cur;
+    // 카드 들춰보기: 엄지로 들어 올리면 카드가 휨
+    const lift = C && !this.inMuck ? C.cardLift : 0;
+    const pull = ch && ch.isSelf ? (this.world.peekPull ?? 0.03) * lift : 0; // 내 카드는 들출 때 손보다 내 쪽으로
+    this.cards.forEach((c, i) => {
+      if (c.busy || !c.group.visible || c.flip > 0.01) { if (c.near) { c.near = null; c.apply(); } return; }
+      if (pull > 0.0005) { c.near = this.group.localToWorld(v3(0, pull * 0.12, -pull)).sub(this.group.localToWorld(v3(0, 0, 0))); c.apply(); }
+      else if (c.near) { c.near = null; c.apply(); }
+      c.setBend(lift * (i ? 1 : 0.95), (i ? 1 : 1.12) * (ch && ch.isSelf ? (this.world.selfTight ?? 4.5) : 1)); // 내 카드는 숫자가 보이게 더 들춤
+    });
+    const mw = C ? Math.min(1, Math.max(0, C.mugHeld)) : 0;
+    // 잔을 잡으러 가는/내려놓는 동안: 손 안의 잔 자리가 컵홀더의 잔과 정확히 겹치도록 손 위치를 보정 → 잔이 손가락 사이로 미끄러지지 않음
+    if (ch && ch.body && ch.oneShot && ch.oneShot.name === 'drink') {
+      const { p, n } = ch.body.palm(ch, 'l');
+      const hp0 = p.clone().addScaledVector(n, this.world.mugN ?? 0.065); hp0.y -= this.world.mugY ?? 0.065;
+      const err = this.mugLocal.clone().sub(hp0);
+      ch.mugCorr ||= v3(0, 0, 0);
+      const uu = ch.oneShot.t / ch.oneShot.dur;
+      if (err.length() < 0.12 && (uu < 0.2 || (uu > 0.74 && uu < 0.84))) ch.mugCorr.addScaledVector(err, Math.min(1, dt * 8)); // 잡기 직전·내려놓기 직전에만 보정
+    } else if (ch && ch.mugCorr) ch.mugCorr.multiplyScalar(0.9);
+    if (mw > 0.001) {
+      // 잡는 순간 순간이동하지 않게: 컵홀더 위치 ↔ 손 안 위치를 잡는 정도(mw)로 섞음
+      const hp = new THREE.Vector3(); let tilt = 0;
+      if (ch.body) {
+        const { p, n } = ch.body.palm(ch, 'l');
+        tilt = Math.max(0, Math.min(1, (p.y - 0.95) / 0.25)); // 입 높이에 가까울수록 잔을 기울임
+        hp.copy(p).addScaledVector(n, this.world.mugN ?? 0.065); hp.y -= this.world.mugY ?? 0.065;
+      } else { const h = C.lH; hp.set(h.x - 0.02, h.y - 0.07, h.z + 0.03); tilt = Math.max(0, Math.min(1, (h.y - 0.95) / 0.25)); }
+      this.mug.position.copy(this.mugLocal).lerp(hp, mw);
+      this.mug.rotation.set(-1.0 * tilt * mw, 0, 0);
+      this.mugLast = hp.clone();
+      this.mugMw = mw;
+    } else {
+      // 내려놓는 순간: 손이 놓은 자리에 그대로 둠 (컵홀더 중심에서 3cm 이내) → 잔이 손가락 쪽으로 튀지 않게
+      if (this.mugMw > 0 && this.mugLast) {
+        this.mugHome ||= this.mugLocal.clone();
+        const d = this.mugLast.clone().setY(this.mugHome.y).sub(this.mugHome); if (d.length() > 0.03) d.setLength(0.03);
+        this.mugLocal.copy(this.mugHome).add(d);
+        if (ch) ch.mugPos = this.mugLocal.clone();
+      }
+      this.mugMw = 0;
+      this.mug.position.copy(this.mugLocal);
+      this.mug.rotation.set(0, 0, 0);
+    }
+    const sh = C && C.shuffle > 0.5;
+    this.shuffleChips.visible = !!sh;
+    if (sh && ch.body) { // 칩이 손 안에 오도록 손바닥 바로 아래에 둠
+      const { p } = ch.body.palm(ch, 'r'), tip = ch.body.fingertip(ch, 'r');
+      const fw = tip.clone().sub(p).setY(0); if (fw.lengthSq() < 1e-6) fw.set(0, 0, 1); fw.normalize();
+      const sd = v3(fw.z, 0, -fw.x);
+      const F = this.world.shufF ?? -0.005, S = this.world.shufS ?? 0.03; // 손바닥 아래(엄지 쪽으로 약간): 엄지와 새끼로 두 더미를 감싸고 엄지·검지 사이로 칩이 보이게
+      const q = v3(p.x + fw.x * F + sd.x * S, TABLE_Y, p.z + fw.z * F + sd.z * S), h = SEAT.shuffle; // 좌석 기준 좌표
+      // 손이 셔플 자리로 오는 중에도 칩은 셔플 자리 근처(펠트 위)에만 — 음료칸·레일로 끌려가지 않게
+      q.x = h.x + Math.max(-0.07, Math.min(0.07, q.x - h.x)); q.z = h.z + Math.max(-0.05, Math.min(0.05, q.z - h.z));
+      this.shuffleChips.position.set(q.x, TABLE_Y, q.z);
+    } else this.shuffleChips.position.copy(SEAT.shuffle);
+    if (sh) {
+      // 칩 리플 셔플 (4+4): 나란히 둔 두 더미를 번갈아 끼워 한 더미로 → 위 절반을 옆으로 나눔 → 반복
+      // 순서 변화: 색 분리 → 1개씩 번갈아 → 2개씩 번갈아 → 다시 색 분리 (3번마다 원래대로)
+      const T = 2.4, cyc = Math.floor(t / T), p = (t / T) % 1, H = CHIP_H, D = CHIP_R * 1.02;
+      let L = [0, 1, 2, 3], R = [4, 5, 6, 7]; // 아래→위 순서의 칩 번호
+      for (let c = 0; c < cyc % 3; c++) { const m = []; for (let i = 0; i < 4; i++) m.push(L[i], R[i]); L = m.slice(0, 4); R = m.slice(4); }
+      const merged = []; for (let i = 0; i < 4; i++) merged.push(L[i], R[i]);
+      const posA = {}, posB = {}, posC = {};
+      L.forEach((id, i) => (posA[id] = [D, i]));
+      R.forEach((id, i) => (posA[id] = [-D, i]));
+      merged.forEach((id, j) => { posB[id] = [0, j]; posC[id] = j < 4 ? [D, j] : [-D, j - 4]; });
+      const sm = k => k * k * (3 - 2 * k);
+      this.shuffleChips.children.forEach((m, id) => {
+        let x, y, tilt = 0;
+        if (p < 0.2) { [x, y] = posA[id]; }
+        else if (p < 0.5) { const k = sm((p - 0.2) / 0.3); const [x0, y0] = posA[id], [x1, y1] = posB[id]; x = x0 + (x1 - x0) * k; y = y0 + (y1 - y0) * k; tilt = Math.sin(k * Math.PI) * (x0 > 0 ? 1 : -1); }
+        else if (p < 0.62) { [x, y] = posB[id]; }
+        else { // 위 절반을 들어서 옆으로
+          const k = sm((p - 0.62) / 0.38); const [x0, y0] = posB[id], [x1, y1] = posC[id];
+          const lifted = y0 >= 4;
+          x = x0 + (x1 - x0) * k; y = y0 + (y1 - y0) * k + (lifted ? Math.sin(k * Math.PI) * 1.5 : 0);
+        }
+        m.position.set(x, H / 2 + y * H, 0);
+        m.rotation.set(0, 0, 0.3 * tilt);
+      });
+      const ph = Math.floor((t / T) * 2);
+      if (ph !== this._shT) { this._shT = ph; if (ph % 2) sfx.chips(5); }
+    }
+    if (C && C.tap > 0.5) {
+      const k = Math.floor(t * 16 / (Math.PI * 2) * 4);
+      if (k !== this._tapK) { this._tapK = k; sfx.tap(); }
+    }
+    if (this.glow.visible) this.glow.material.opacity = 0.45 + Math.sin(t * 4) * 0.2;
+  }
+}
+
+// ---------- 월드 ----------
+export class World {
+  constructor(canvas) {
+    const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    // 품질: high(PC) / mid(휴대폰) / low(?q=low) — 배경은 항상 가볍게, 사람·카드·칩에만 비용을 씀
+    this.q = QUALITY; this.low = QUALITY === 'low';
+    r.setPixelRatio(Math.min(window.devicePixelRatio, { high: 2, mid: 1.5, low: 1 }[QUALITY]));
+    r.shadowMap.enabled = !this.low;
+    this.maxAniso = r.capabilities.getMaxAnisotropy(); setAnisotropy(this.maxAniso);
+    r.shadowMap.type = THREE.PCFShadowMap;
+    r.toneMapping = THREE.ACESFilmicToneMapping;
+    r.toneMappingExposure = 1.0;
+    r.outputColorSpace = THREE.SRGBColorSpace;
+    const s = this.scene = new THREE.Scene();
+    s.background = new THREE.Color('#2a2018');
+    s.fog = new THREE.FogExp2('#2a2018', 0.035);
+    this.camera = new THREE.PerspectiveCamera(62, 1, 0.03, 60);
+    this.baseFov = 62;
+    this.orbit = true;
+    this.lastT = performance.now();
+    this.time = 0;
+    this.mySeat = -1;
+    this.glowMat = this.makeGlowMat();
+    // 주변 반사광 (실사 재질용, 한 번만 계산)
+    if (!this.low) {
+      const pm = new THREE.PMREMGenerator(r);
+      s.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture; s.environmentIntensity = 0.35; pm.dispose();
+    }
+    this.buildRoom();
+    this.buildTable();
+    this.seats = Array.from({ length: NSEAT }, (_, i) => new SeatView(this, i));
+    this.board = Array.from({ length: 5 }, () => { const c = new Card3D(s); c.group.scale.setScalar(BOARD_S); c.faceMat.emissiveIntensity = 0.05; return c; });
+    this.burns = Array.from({ length: 3 }, () => new Card3D(s));
+    this.shownBoard = 0;
+    this.potPile = null; this.shownPot = 0;
+    this.buildDealer();
+    this.dealerBtn = this.makeDealerButton();
+    const hm = new THREE.MeshBasicMaterial({ visible: false });
+    this.potHit = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.14, 12), hm);
+    this.potHit.position.copy(POT_POS).add(v3(0, 0.05, 0));
+    this.potHit.userData = { kind: 'pot' };
+    s.add(this.potHit);
+    this.raycaster = new THREE.Raycaster();
+    this.state = null;
+    this.turnEnd = 0;
+    window.addEventListener('resize', () => this.resize());
+    this.resize();
+  }
+
+  makeGlowMat() {
+    const c = document.createElement('canvas'); c.width = c.height = 128;
+    const x = c.getContext('2d');
+    const rg = x.createRadialGradient(64, 64, 4, 64, 64, 64);
+    rg.addColorStop(0, 'rgba(255,200,90,0.9)'); rg.addColorStop(1, 'rgba(255,200,90,0)');
+    x.fillStyle = rg; x.fillRect(0, 0, 128, 128);
+    return new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.5 });
+  }
+
+  buildRoom() {
+    const s = this.scene;
+    const floorT = TX.plankTexture(); floorT.repeat.set(4, 4);
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), new THREE.MeshLambertMaterial({ map: floorT }));
+    floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; s.add(floor);
+    const brick = TX.brickTexture(); brick.repeat.set(3, 1.5);
+    const wallM = new THREE.MeshLambertMaterial({ map: brick });
+    for (let i = 0; i < 4; i++) {
+      const w = new THREE.Mesh(new THREE.PlaneGeometry(14, 5), wallM);
+      w.position.y = 2.5; w.rotation.y = i * Math.PI / 2;
+      w.position.x = Math.sin(i * Math.PI / 2) * -5.5; w.position.z = Math.cos(i * Math.PI / 2) * -5.5;
+      s.add(w);
+    }
+    const shelfM = new THREE.MeshLambertMaterial({ map: TX.woodTexture('#3b2112') });
+    const bottleMats = {};
+    const bottleCols = ['#3c6e2f', '#7a3d12', '#244a6e', '#8a7a2a', '#5e1d1d'];
+    for (const [z, ry] of [[-5.3, 0], [5.3, Math.PI]]) for (let k = 0; k < 2; k++) {
+      const g = new THREE.Group(); g.rotation.y = ry; s.add(g);
+      const shelf = new THREE.Mesh(new THREE.BoxGeometry(4, 0.05, 0.35), shelfM);
+      shelf.position.set(0, 1.4 + k * 0.6, -5.3); g.add(shelf);
+      for (let b = 0; b < 14; b++) {
+        const h = 0.25 + Math.random() * 0.15;
+        const col = bottleCols[(b + k) % 5];
+        const m = bottleMats[col] || (bottleMats[col] = new THREE.MeshLambertMaterial({ color: col, emissive: col, emissiveIntensity: 0.25 }));
+        const bt = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.05, h, 12), m);
+        bt.position.set(-1.8 + b * 0.27, 1.425 + k * 0.6 + h / 2, -5.25);
+        const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.03, 0.1, 8), m);
+        neck.position.y = h / 2 + 0.05; bt.add(neck); g.add(bt);
+      }
+    }
+    if (this.q === 'high') { // 배경 네온은 PC에서만
+      const neon = new THREE.PointLight('#ff4060', 1, 6, 2); neon.position.set(-3, 2.5, -4.8); s.add(neon);
+      const neon2 = new THREE.PointLight('#40a0ff', 0.6, 6, 2); neon2.position.set(3.5, 2, 3.5); s.add(neon2);
+    }
+    s.add(new THREE.HemisphereLight('#fff6ea', '#6b5a48', 1.6)); // 방 전체를 고르게 밝힘
+    s.add(new THREE.AmbientLight('#ffffff', 0.35));
+    const sun = new THREE.DirectionalLight('#fff4e0', 1.1); // 천장 조명 (부드러운 그림자)
+    const sm = this.q === 'high' ? 2048 : 1024;
+    sun.position.set(0.8, 4, 1.2); sun.castShadow = true; sun.shadow.mapSize.set(sm, sm);
+    Object.assign(sun.shadow.camera, { left: -2.3, right: 2.3, top: 2.0, bottom: -2.0, near: 1.5, far: 6 }); sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.02; // 테이블 주변만 그림자
+    s.add(sun);
+    // 긴 테이블이라 램프 2개
+    for (const x of [-0.75, 0.75]) {
+      const spot = new THREE.SpotLight('#ffe2b8', 6, 8, 0.8, 0.6, 1.6);
+      spot.position.set(x, 2.5, 0); spot.target.position.set(x * 0.8, 0, 0);
+      spot.castShadow = false; spot.shadow.mapSize.set(1024, 1024); spot.shadow.bias = -0.0004; spot.shadow.normalBias = 0.02;
+      s.add(spot, spot.target);
+      const shadeM = new THREE.MeshLambertMaterial({ color: '#1b2a1f', side: THREE.DoubleSide });
+      const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.34, 0.24, 24, 1, true), shadeM);
+      shade.position.set(x, 2.6, 0); s.add(shade); (this.lamps = this.lamps || []).push(shade);
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 10), new THREE.MeshBasicMaterial({ color: '#fff2cc' }));
+      bulb.position.set(x, 2.54, 0); s.add(bulb); this.lamps.push(bulb);
+      const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 2.5, 6), new THREE.MeshBasicMaterial({ color: '#111' }));
+      cord.position.set(x, 3.95, 0); s.add(cord); this.lamps.push(cord);
+    }
+    const fill = new THREE.PointLight('#ffb070', 0.6, 5, 2); fill.position.set(0, 1.7, 0); s.add(fill);
+    const n = 260, pos = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { pos[i * 3] = (Math.random() - 0.5) * 3; pos[i * 3 + 1] = 0.9 + Math.random() * 1.6; pos[i * 3 + 2] = (Math.random() - 0.5) * 1.6; }
+    const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    this.dust = new THREE.Points(pg, new THREE.PointsMaterial({ color: '#ffe2b0', size: 0.008, transparent: true, opacity: 0.0, depthWrite: false }));
+    s.add(this.dust);
+  }
+
+  buildTable() {
+    const s = this.scene;
+    const ext = (outer, hole, depth, mat, y, bevel = 0) => {
+      const sh = outer; sh.holes.push(hole);
+      const g = new THREE.ExtrudeGeometry(sh, { depth, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 4, curveSegments: 40 });
+      const m = new THREE.Mesh(g, mat);
+      m.rotation.x = -Math.PI / 2; m.position.y = y; m.castShadow = true; m.receiveShadow = true;
+      s.add(m); return m;
+    };
+    const railInnerR = NOTCH_R0 + RAIL_W; // 딜러 쪽은 음료 칸 없이 펠트가 레일까지
+    // 펠트 (텍스처 윗면 + 두께)
+    const feltT = this.feltTexture();
+    this._feltRef = true;
+    // 딜러 칩 트레이는 테이블에 매립 (실제 카지노처럼) → 딜러 팔·손이 트레이에 걸리지 않음
+    const tz = -(NOTCH_CY - railInnerR) + 0.07; this.trayZ = tz;
+    const feltShape = () => { const sh = tableShape(RF, THREE.Shape, railInnerR); const h = new THREE.Path(); const y0 = -tz - 0.058, y1 = -tz + 0.058; h.moveTo(-0.256, y0); h.lineTo(-0.256, y1); h.lineTo(0.256, y1); h.lineTo(0.256, y0); h.lineTo(-0.256, y0); sh.holes.push(h); return sh; };
+    const felt = new THREE.Mesh(new THREE.ShapeGeometry(feltShape(), 40), new THREE.MeshStandardMaterial({ map: feltT, roughness: 0.95 }));
+    const uv = felt.geometry.attributes.uv, p = felt.geometry.attributes.position;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, (p.getX(i) + A + RF) / (2 * (A + RF)), (p.getY(i) + RF) / (2 * RF));
+    felt.rotation.x = -Math.PI / 2; felt.position.y = TABLE_Y; felt.receiveShadow = true;
+    s.add(felt); this.feltMesh = felt;
+    const feltSide = new THREE.Mesh(new THREE.ExtrudeGeometry(feltShape(), { depth: 0.05, bevelEnabled: false, curveSegments: 40 }), new THREE.MeshStandardMaterial({ color: '#174a30', roughness: 1 }));
+    feltSide.rotation.x = -Math.PI / 2; feltSide.position.y = TABLE_Y - 0.0505; s.add(feltSide);
+    // 음료 칸 (한 단 낮은 원목 선반)
+    const ledgeWood = TX.woodTexture('#6b3d1f', 'rgba(30,12,4,0.3)'); ledgeWood.repeat.set(3, 3);
+    const ledgeM = new THREE.MeshStandardMaterial({ map: ledgeWood, roughness: 0.4, metalness: 0.05 });
+    ext(tableShape(RO - RAIL_W), tableShape(RF, THREE.Path, railInnerR), 0.03, ledgeM, LEDGE_Y - 0.03);
+    // 원목 레일 (가장 바깥, 가장 높음)
+    const railWood = TX.woodTexture('#3a1d0e', 'rgba(10,4,1,0.4)'); railWood.repeat.set(6, 6);
+    const railM = new THREE.MeshPhysicalMaterial({ map: railWood, roughness: 0.3, clearcoat: 0.6, clearcoatRoughness: 0.25 });
+    ext(tableShape(RO - 0.02), tableShape(RO - RAIL_W + 0.02, THREE.Path), RAIL_Y - LEDGE_Y - 0.04, railM, LEDGE_Y + 0.02, 0.02);
+    // 앞판(에이프런)과 다리
+    ext(tableShape(RO), tableShape(RO - 0.06, THREE.Path), 0.14, new THREE.MeshStandardMaterial({ map: TX.woodTexture(), roughness: 0.6 }), LEDGE_Y - 0.17);
+    for (const x of [-A * 0.8, A * 0.8]) {
+      const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.38, LEDGE_Y - 0.17, 20), new THREE.MeshStandardMaterial({ color: '#1e0f08', roughness: 0.6 }));
+      ped.position.set(x, (LEDGE_Y - 0.17) / 2, 0); s.add(ped);
+    }
+    // 자리마다 컵홀더
+    const ringM = new THREE.MeshStandardMaterial({ color: '#b8b8b8', metalness: 0.9, roughness: 0.25 });
+    const holeM = new THREE.MeshStandardMaterial({ color: '#050505', roughness: 1 });
+    for (let i = 0; i < NSEAT; i++) {
+      const c = mugWorld(i);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.005, 8, 28), ringM);
+      ring.rotation.x = Math.PI / 2; ring.position.set(c.x, LEDGE_Y + 0.002, c.z);
+      const hole = new THREE.Mesh(new THREE.CircleGeometry(0.045, 24), holeM);
+      hole.rotation.x = -Math.PI / 2; hole.position.set(c.x, LEDGE_Y + 0.001, c.z);
+      s.add(ring, hole);
+    }
+    // 딜러 칩 트레이
+    const trayM = new THREE.MeshStandardMaterial({ color: '#111', roughness: 0.4 });
+    const tray = new THREE.Mesh(new THREE.BoxGeometry(0.512, 0.006, 0.116), trayM);
+    tray.position.set(0, TABLE_Y - 0.047, tz); s.add(tray);
+    for (const dz of [-0.058, 0.058]) { const w = new THREE.Mesh(new THREE.BoxGeometry(0.512, 0.05, 0.002), trayM); w.position.set(0, TABLE_Y - 0.025, tz + dz); s.add(w); }
+    for (const dx of [-0.256, 0.256]) { const w = new THREE.Mesh(new THREE.BoxGeometry(0.002, 0.05, 0.116), trayM); w.position.set(dx, TABLE_Y - 0.025, tz); s.add(w); }
+    [10, 100, 250, 500, 1000, 1000].forEach((c, i) => {
+      for (const row of [0, 1]) {
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(CHIP_R * 0.9, CHIP_R * 0.9, 0.065, 16), chipMat(c));
+        col.rotation.z = Math.PI / 2; col.position.set(-0.2 + i * 0.08, TABLE_Y - 0.023, tz - 0.027 + row * 0.054);
+        s.add(col);
+      }
+    });
+    this.chairMat = new THREE.MeshLambertMaterial({ map: TX.woodTexture('#5a3018') });
+    this.mugGlass = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.05, transmission: 0.6, transparent: true, opacity: 0.45, thickness: 0.01 });
+    this.beer = new THREE.MeshStandardMaterial({ color: '#d98c1a', roughness: 0.3, emissive: '#5a2a00', emissiveIntensity: 0.4 });
+  }
+
+  // 펠트 인쇄: 베팅 라인, 자리 번호와 칸 구분선, 보드 카드 자리
+  feltTexture() {
+    const W = 2048, H = Math.round(W * RF / (A + RF));
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    const sx = W / (2 * (A + RF)), sy = H / (2 * RF);
+    const P = (x, z) => [(x + A + RF) * sx, (z + RF) * sy];
+    g.fillStyle = '#1b5537'; g.fillRect(0, 0, W, H);
+    const img = g.getImageData(0, 0, W, H);
+    for (let i = 0; i < img.data.length; i += 4) { const n = (Math.random() - 0.5) * 18; img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n; }
+    g.putImageData(img, 0, 0);
+    const rg = g.createRadialGradient(W / 2, H / 2, 80, W / 2, H / 2, W * 0.55);
+    rg.addColorStop(0, 'rgba(255,255,220,0.07)'); rg.addColorStop(1, 'rgba(0,0,0,0.35)');
+    g.fillStyle = rg; g.fillRect(0, 0, W, H);
+    const ink = 'rgba(235,215,150,0.55)';
+    // 베팅 라인
+    const pts = tableShape(RB).getPoints(64);
+    g.beginPath(); pts.forEach((q, i) => { const [x, y] = P(q.x, -q.y); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.closePath();
+    g.strokeStyle = ink; g.lineWidth = 5; g.stroke();
+    // 칸 구분선 + 자리 번호
+    for (let i = 0; i <= NSEAT; i++) {
+      const sp = i === 0 ? seatParam(0) - (seatParam(1) - seatParam(0)) / 2 : seatParam(i - 1) + (seatParam(1) - seatParam(0)) / 2;
+      const { p, n } = stadium(sp);
+      const a = p.clone().addScaledVector(n, -(RS - RF)), b = p.clone().addScaledVector(n, -(RS - RB));
+      g.beginPath(); g.moveTo(...P(a.x, a.z)); g.lineTo(...P(b.x, b.z)); g.strokeStyle = 'rgba(235,215,150,0.3)'; g.lineWidth = 3; g.stroke();
+    }
+    for (let i = 0; i < NSEAT; i++) {
+      const xf = seatXform(i);
+      const q = seatToWorld(xf, v3(0.2, 0, 0.53));
+      const [x, y] = P(q.x, q.z);
+      g.save(); g.translate(x, y); g.rotate(Math.PI - xf.yaw);
+      g.beginPath(); g.arc(0, 0, 30, 0, Math.PI * 2); g.strokeStyle = ink; g.lineWidth = 3; g.stroke();
+      g.fillStyle = ink; g.font = 'bold 36px Georgia'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(i + 1), 0, 2); // 실제 자리 번호
+      g.restore();
+    }
+    // 보드 카드 자리
+    for (let i = 0; i < 5; i++) {
+      const b = this.boardSlot(i);
+      const w = CW * BOARD_S * 1.08 * sx, h = CL * BOARD_S * 1.08 * sy;
+      const [x, y] = P(b.x, b.z);
+      g.strokeStyle = 'rgba(235,215,150,0.6)'; g.lineWidth = 5;
+      g.beginPath(); g.roundRect ? g.roundRect(x - w / 2, y - h / 2, w, h, 10) : g.rect(x - w / 2, y - h / 2, w, h); g.stroke();
+    }
+    g.fillStyle = 'rgba(235,215,150,0.28)'; g.font = 'italic 34px Georgia'; g.textAlign = 'center';
+    g.fillText('NO LIMIT TEXAS HOLD\u2019EM', ...P(0, RB - 0.09));
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 16;
+    return t;
+  }
+
+  buildDealer() {
+    const d = this.dealer = new Character({ color: '#eeeeee', seed: 1, dealer: true });
+    d.root.position.copy(DEALER_POS);
+    // 손은 칩 트레이 바로 앞 펠트 위에 (트레이와 겹치지 않게)
+    const rz = this.trayZ + 0.19 - DEALER_POS.z;
+    d.rest = { r: v3(-0.13, TABLE_Y + 0.05, rz + 0.02), l: v3(0.11, TABLE_Y + 0.05, rz) }; // 트레이(매립) 앞 펠트 위
+    this.scene.add(d.root);
+    this.scene.add(this.makeChair(d.root));
+    if (avatarsEnabled) loadAvatar(DEALER_AVATAR).then(src => d.attachBody(new AvatarBody(src, { back: 0.17 }))).catch(e => console.warn('avatar', e));
+    const edge = new THREE.MeshStandardMaterial({ color: '#eee8da', roughness: 0.6 });
+    this.deck = new THREE.Mesh(new THREE.BoxGeometry(CW, 0.022, CL), [edge, edge, backMat, edge, edge, edge]);
+    this.deck.castShadow = true; this.deck.scale.setScalar(0.75); // 손에 쥐는 크기 (테이블 카드는 1.5배라 덱도 그대로면 손보다 큼)
+    this.scene.add(this.deck);
+  }
+  deckWorld() { return this.deck.position.clone().add(v3(0, 0.011 * this.deck.scale.y + 0.003, 0)); }
+  dLocal(w) { this.dealer.root.updateMatrixWorld(true); return this.dealer.root.worldToLocal(w.clone()); }
+  dealerPath(pts, { hand = 'r', dur = 0.8, delay = 0, lean = 0.3, curl, minY = TABLE_Y + 0.07 } = {}) {
+    later(delay, () => {
+      const ex = { dur, lean, curl };
+      const base = this.dealer.basePos || this.dealer.root.position; // 몸을 옆으로 옮긴 중이어도 원래 자리 기준
+      ex[hand] = pts.map(p => { const l = p.clone().sub(base); l.y = Math.max(l.y, minY); return l; }); // 손가락이 펠트를 뚫지 않는 최소 높이
+      if (hand === 'r') { // 팔이 닿지 않는 먼 곳이면 그쪽으로 한 걸음 옮김
+        const xs = ex.r.map(q => q.x), mx = Math.max(...xs), mn = Math.min(...xs);
+        const sh = mx > 0.16 ? Math.min(0.32, mx - 0.12) : mn < -0.42 ? Math.max(-0.22, mn + 0.42) : 0;
+        if (Math.abs(sh) > 0.02) ex.shift = sh;
+      }
+      if (hand === 'both') { ex.r = ex.both.map(q => q.clone().add(v3(-0.08, 0, 0))); ex.l = ex.both.map(q => q.clone().add(v3(0.08, 0, 0))); }
+      this.dealer.play('path', ex);
+    });
+  }
+  dealerPalm(k = 'r') {
+    const d = this.dealer;
+    d.root.updateMatrixWorld(true);
+    if (d.body) { const { p, n } = d.body.palm(d, k); return d.root.localToWorld(p.addScaledVector(n, 0.006)); }
+    return d.root.localToWorld(d.cur[k + 'H'].clone());
+  }
+  // 딜러가 오른손으로 덱 맨 위 카드를 집어 → 손에 쥔 채 앞으로 → 그 지점에서 카드를 놓아 to로 미끄러뜨림
+  // 카드는 실제 손바닥 위치를 따라가므로 손과 카드가 항상 붙어 있음. 카드는 delay 시점에 손을 떠남.
+  pitchCard(c, to, delay, { yaw, flip = 0, dur = 0.42, arc = 0.012, done, flipHold = false } = {}) {
+    const T = PITCH_T, start = Math.max(0, delay - T * 2 / 3);
+    const dk = this.deckWorld();
+    const dir = to.clone().sub(dk).setY(0).normalize();
+    // 놓는 지점: 덱에서 목표 쪽으로 내밀되, 오른손이 덱 든 왼손보다 왼쪽(딜러 기준)으로 넘어가지 않게 → 양팔 교차 방지
+    const rel = dk.clone().addScaledVector(dir, 0.15).add(v3(0, 0.025, 0));
+    const base = this.dealer.basePos || this.dealer.root.position;
+    rel.x = Math.min(rel.x, dk.x - 0.035); if (rel.z < dk.z + 0.05) rel.z = dk.z + 0.05;
+    this.dealerPath([dk.clone().add(v3(-0.02, 0.025, 0)), rel], { dur: T, delay: start, lean: 0.1, curl: 0.45 });
+    c.busy = true;
+    const hold = Math.max(0.05, delay - start - T * 0.22);
+    let y0;
+    anim(hold, delay - hold, (u, first) => {
+      if (first) { c.group.visible = true; y0 = c.yaw; }
+      const w = u * u * (3 - 2 * u);
+      c.pos.copy(this.deckWorld()).lerp(this.dealerHold(), w);
+      if (flipHold) { const k = Math.max(0, (u - 0.25) / 0.75); c.flip = k * k * (3 - 2 * k); } // 손 안에서 손목을 돌려 앞면으로
+      c.apply();
+    });
+    moveCard(c, to, { yaw, flip, dur, delay, arc, from: () => this.dealerHold(), done });
+  }
+  // 딜러가 카드를 쥐는 자리: 손바닥 밑이 아니라 손가락 끝에 걸쳐 앞으로 나온 곳 (카드가 손에 가려지지 않고, 손가락과 겹치지 않게)
+  dealerHold() {
+    const tip = this.dealerTip('r'), pa = this.dealerPalm('r');
+    const f = tip.clone().sub(pa).setY(0); if (f.lengthSq() < 1e-6) f.set(0, 0, 1); f.normalize();
+    return tip.addScaledVector(f, CL * 0.42).add(v3(0, -0.012, 0));
+  }
+  // 딜러 오른손이 to에 닿는 순간(손 도착 시각)을 돌려줌
+  dealerTouch(to, delay, { dur = 0.7, lean = 0.4 } = {}) {
+    this.dealerPath([to.clone().add(v3(0, 0.02, -0.03))], { dur, delay, lean });
+    return delay + dur / 2 + 0.08; // 경로 중간에 도착 + 손 따라오는 지연
+  }
+
+  makeChair(parent) {
+    const g = new THREE.Group();
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.05, 0.46), this.chairMat);
+    seat.position.set(0, 0.46, -0.05);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.6, 0.05), this.chairMat);
+    back.position.set(0, 0.78, -0.3); back.rotation.x = -0.1;
+    g.add(seat, back);
+    for (const [x, z] of [[-0.22, 0.15], [0.22, 0.15], [-0.22, -0.25], [0.22, -0.25]]) {
+      const l = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.46, 0.04), this.chairMat);
+      l.position.set(x, 0.23, z); g.add(l);
+    }
+    g.traverse(m => { if (m.isMesh) { m.castShadow = false; m.receiveShadow = true; } });
+    if (parent) { g.position.copy(parent.position); g.rotation.copy(parent.rotation); }
+    return g;
+  }
+
+  makeMug() {
+    const g = new THREE.Group();
+    const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.034, 0.13, 18, 1, true), this.mugGlass); glass.position.y = 0.065;
+    const beer = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.031, 0.1, 18), this.beer); beer.position.y = 0.052;
+    const foam = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.015, 18), new THREE.MeshStandardMaterial({ color: '#fff8e8', roughness: 1 })); foam.position.y = 0.108;
+    const handle = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.007, 8, 16, Math.PI), this.mugGlass);
+    handle.position.set(-0.04, 0.065, 0); handle.rotation.z = Math.PI / 2;
+    g.add(glass, beer, foam, handle); beer.castShadow = true;
+    return g;
+  }
+
+  makeDealerButton() {
+    const c = document.createElement('canvas'); c.width = c.height = 128;
+    const x = c.getContext('2d');
+    x.fillStyle = '#f5f1e6'; x.beginPath(); x.arc(64, 64, 64, 0, 7); x.fill();
+    x.fillStyle = '#111'; x.font = 'bold 54px Georgia'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText('DEALER', 64, 68, 116);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+    const side = new THREE.MeshStandardMaterial({ color: '#e8e2d2' }), top = new THREE.MeshStandardMaterial({ map: t });
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.012, 28), [side, top, side]);
+    m.castShadow = true; m.visible = false;
+    this.scene.add(m);
+    return m;
+  }
+
+  resize() {
+    const w = window.innerWidth, h = window.innerHeight;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.baseFov = w / h < 0.8 ? 84 : w / h < 1.3 ? 74 : 62;
+    this.camera.fov = this.baseFov;
+    if (this.spec) this.placeSpecCam();
+    this.camera.updateProjectionMatrix();
+  }
+
+  // 시점 회전: 내가 몇 번에 앉든 내 화면에서는 딜러 정반대편(가장 잘 보이는 자리)에 앉은 것처럼 보임.
+  // 시계 방향 순서는 그대로 유지하고, 다른 사람들도 같은 만큼 돌려서 배치
+  slotOf(seat) { return seat; } // 모두 실제 자리에 앉아서 봄 (예전엔 내 자리를 딜러 맞은편 가운데로 돌려서 보여줌)
+  viewOf(seat) { return this.seats[this.slotOf(seat)]; }
+  // 내 자리 정면 기준 보드 가운데까지의 좌우 각도 (라디안)
+  boardYaw(seat) {
+    this._byaw ||= {};
+    if (this._byaw[seat] == null) { const sv = this.viewOf(seat); sv.group.updateWorldMatrix(true, false); const q = sv.group.worldToLocal(this.boardSlot(2)); this._byaw[seat] = Math.atan2(q.x, q.z); }
+    return this._byaw[seat];
+  }
+  selfChar() { return this.mySeat >= 0 ? this.viewOf(this.mySeat).char : null; }
+  remapSeats() {
+    for (const sv of this.seats) {
+      sv.setPlayer(null);
+      disposePile(sv.stackPile); disposePile(sv.betPile); sv.stackPile = sv.betPile = null;
+      sv.shown = { chips: -1, bet: 0 }; sv.labelPlayer = null; sv.glow.visible = false; sv.glowFrom = 0; sv.label.visible = false; sv.labelKey = '';
+      sv.cards.forEach(c => c.hide());
+    }
+    this.feltMesh.material.map = this.feltTexture(); this.feltMesh.material.needsUpdate = true;
+  }
+  attachCamera() {
+    const ch = this.selfChar();
+    const cam = this.camera;
+    if (ch) {
+      if (cam.parent !== ch.eye) { cam.up.set(0, 1, 0); ch.eye.add(cam); cam.position.copy(CAM_OFF); cam.rotation.set(0, 0, 0); }
+      this.orbit = false; this.spec = false; this.lamps.forEach(m => (m.visible = true));
+    } else if (!this.spec) {
+      // 관전(자리 고르기): 테이블 전체가 보이는 시점
+      this.scene.add(cam);
+      this.orbit = false; this.spec = true;
+      this.placeSpecCam();
+    }
+  }
+  placeSpecCam() {
+    const portrait = this.camera.aspect < 0.9, cam = this.camera;
+    this.lamps.forEach(m => (m.visible = !portrait)); // 위에서 볼 때 램프가 가리지 않게
+    if (portrait) {
+      // 세로 화면: 위에서 내려다보며 테이블 긴 쪽을 세로로
+      cam.up.set(-1, 0, 0); cam.position.set(0.0, 6.0, 0.9); cam.lookAt(0, 0.7, 0.05);
+      this.specFov = 64;
+    } else {
+      cam.up.set(0, 1, 0); cam.position.set(0, 3.2, 2.7); cam.lookAt(0, 0.7, 0.1);
+      this.specFov = 52;
+    }
+  }
+  seatScreen(i) {
+    const v = this.seats[i].group.position.clone().setY(1.05).project(this.camera);
+    return { x: (v.x + 1) / 2, y: (1 - v.y) / 2 };
+  }
+  boardSlot(i) { return v3((i - 2) * 0.118 * BOARD_S, TABLE_Y + 0.001, BOARD_Z); }
+
+  // ---------- 상태 반영 ----------
+  applyState(st) {
+    let prev = this.state;
+    this.state = st;
+    if (!prev || prev.bb !== st.bb) setChipScale(st.bb);
+    const remap = this.mySeat !== st.you;
+    this.mySeat = st.you;
+    if (remap) { this.remapSeats(); prev = null; }
+    this.turnEnd = st.turnLeft ? Date.now() + st.turnLeft : 0;
+    const first = !prev;
+    const newHand = prev && prev.handNo !== st.handNo && st.stage !== 'waiting';
+    const p0 = prev || st;
+    let collected = false, nCol = 0;
+    st.seats.forEach((p, seat) => {
+      const sv = this.viewOf(seat);
+      sv.setPlayer(p, seat === st.you);
+      const pp = prev ? prev.seats[seat] : null;
+      const chips = p ? p.chips : 0, bet = p ? p.bet : 0;
+      const winning = st.stage === 'showdown' && st.results && pp && chips > pp.chips;
+      if (chips !== sv.shown.chips) {
+        const apply = () => {
+          disposePile(sv.stackPile);
+          sv.stackPile = p ? makePile(chips, { cap: 20, maxCols: 8, row: true }) : null;
+          if (sv.stackPile) { sv.stackPile.position.copy(sv.stackWorld()); sv.stackPile.rotation.y = sv.yaw; this.scene.add(sv.stackPile); }
+          const ds = breakdown(chips).filter(b => !b.plaque).sort((a, b) => b.n - a.n).map(b => b.d);
+          const da = ds[0] ?? 500, db = ds[1] ?? (da === 1000 ? 500 : 1000);
+          sv.shuffleChips.children.forEach((m, i) => (m.material = chipMat(i < 4 ? da : db)));
+        };
+        sv.shown.chips = chips;
+        // 승자 스택은 끌어온 칩 더미가 사라지는 바로 그 순간 갱신 (예전엔 고정 4.4초 뒤라 칩이 0.5~2초 동안 화면에서 사라짐)
+        if (winning) {
+          sv.pendingStack = apply;
+          later(0, () => later(9 + 1.6 * Math.max(0, st.results.pots.length - 1) + (this.collectEnd || 0), () => { if (sv.pendingStack === apply) { sv.pendingStack = null; apply(); } })); // 혹시 전달 연출이 없을 때 대비
+        } else { sv.pendingStack = null; apply(); }
+      }
+      if (bet !== sv.shown.bet) {
+        const old = sv.betPile;
+        if (bet > sv.shown.bet) {
+          disposePile(old);
+          sv.betPile = makePile(bet, { cap: 12, maxCols: 6 });
+          sv.betPile.rotation.y = sv.yaw;
+          sv.betPile.position.copy(sv.stackWorld());
+          this.scene.add(sv.betPile);
+          let os = sv.char?.oneShot;
+          // 블라인드처럼 액션 없이 베팅이 생기면 손으로 밀어 넣는 동작을 붙임
+          if (!first && sv.char && !(os && ['call', 'raise', 'allin'].includes(os.name)) && !sv.char.held.peek) { sv.char.play('call'); os = sv.char.oneShot; }
+          if (!first && os && ['call', 'raise', 'allin'].includes(os.name)) {
+            // 손이 스택에서 칩을 집어 베팅 라인까지 밀어 놓는 동안 칩이 손을 따라감
+            sv.betFollow = { pile: sv.betPile, os, from: sv.stackWorld(), to: sv.betWorld(), both: os.name === 'allin' };
+            sfx.chips(5, os.dur * 0.55);
+          } else {
+            movePile(sv.betPile, sv.betWorld(), 0.55, first ? 0 : 0.35, 0.04);
+            if (!first) sfx.chips(5, 0.6);
+          }
+        } else if (old) {
+          // 딜러가 한 사람씩 팟으로 쓸어 모음 (보이도록 천천히)
+          const to = POT_POS.clone().add(v3((Math.random() - 0.5) * 0.05, 0, (Math.random() - 0.5) * 0.05));
+          const d0 = 0.15 + nCol * 0.12;
+          if (sv.char && sv.char.body) {
+            // 각자 자기 베팅 칩을 손가락으로 가운데로 밀어 넣고 → 딜러가 팟으로 모음
+            const from = sv.group.worldToLocal(old.position.clone()), fwd = from.clone().add(v3(0, 0, 0.2));
+            const dir = to.clone().sub(old.position).setY(0).normalize();
+            later(d0, () => {
+              // 손이 다른 동작 중이면 밀지 않고 딜러 쪽으로 바로 (칩이 레일에 있는 손을 따라가지 않게)
+              if (sv.char.oneShot) { movePile(old, to, 0.75, 0.35, 0.02, () => disposePile(old)); return; }
+              sv.char.play('pushin', { from, to: fwd, hand: 'l' });
+              this.pushWith(old, () => sv.tipWorld('l'), () => dir, 1.6 * 0.34 + 0.08, 1.6 * 0.68 + 0.08, () => movePile(old, to, 0.5, 0, 0.004, () => disposePile(old)));
+            });
+          } else movePile(old, to, 0.75, 0.35 + d0, 0.02, () => disposePile(old));
+          nCol++; sv.betPile = null; collected = true;
+        }
+        sv.shown.bet = bet;
+      }
+      sv.stackHit.userData.amount = chips; sv.stackHit.userData.name = p?.name; sv.stackHit.userData.active = !!p;
+      sv.betHit.userData.amount = bet; sv.betHit.userData.name = p?.name; sv.betHit.userData.active = !!p && bet > 0;
+      const active = st.toAct === seat && st.turnLeft > 0;
+      sv.glowFrom = active ? Date.now() + (st.readyIn || 0) - 100 : 0; // 딜링이 끝나 실제로 액션할 수 있을 때부터 바닥 빛 (예전엔 딜링 중부터 켜짐)
+      sv.glow.visible = active && Date.now() >= sv.glowFrom;
+      sv.labelPlayer = p;
+      sv.updateLabel(p, active, active ? 1 : null);
+      if (!p) sv.placeCardsInstant(false);
+    });
+    if (collected) {
+      // 딜러가 베팅 칩을 팟으로 쓸어 모음
+      this.dealerPath([POT_POS.clone().add(v3(0, 0.03, 0.3)), POT_POS.clone().add(v3(0, 0.03, 0.05))], { hand: 'both', dur: 1.1, delay: 1.0 + nCol * 0.12, lean: 0.35 }); // 밀려 들어온 칩을 딜러가 양손으로 팟에 모음
+      sfx.chips(4, 0.6); if (nCol > 2) sfx.chips(4, 0.6 + nCol * 0.18);
+    }
+    this.collectEnd = collected ? 0.15 + (nCol - 1) * 0.12 + 1.2 + 0.5 + 0.1 : 0;
+    this.collectEndAt = wclock + this.collectEnd;
+    // 팟
+    const potAmt = st.potCollected;
+    this.potHit.userData.amount = st.pot; this.potHit.userData.active = st.pot > 0;
+    if (st.stage !== 'showdown' && potAmt !== this.shownPot) {
+      this.shownPot = potAmt;
+      const mk = () => {
+        if (this.state.potCollected !== potAmt || this.state.stage === 'showdown') return;
+        disposePile(this.potPile);
+        this.potPile = potAmt > 0 ? makePile(potAmt, { cap: 14, maxCols: 8 }) : null;
+        if (this.potPile) { this.potPile.position.copy(POT_POS); this.scene.add(this.potPile); }
+      };
+      if (potAmt > 0 && !first) later(this.collectEnd || 0.8, mk); else mk();
+    }
+    // 카드
+    if (first || st.stage === 'waiting') this.layoutInstant(st);
+    else if (newHand) this.newHandSequence(prev, st);
+    else {
+      if (st.board.length > this.shownBoard) this.boardSequence(this.shownBoard, st);
+      if (st.stage === 'showdown' || st.allinShow) this.revealSequence(st);
+    }
+    // 딜러 버튼 (새 핸드가 아닐 때는 바로)
+    if (st.dealer >= 0 && st.seats[st.dealer] && !newHand) {
+      const pos = this.viewOf(st.dealer).buttonWorld();
+      this.dealerBtn.visible = true; this.dealerBtn.position.copy(pos);
+    }
+    this.attachCamera();
+  }
+
+  layoutInstant(st) {
+    const live = st.stage !== 'waiting';
+    st.seats.forEach((p, seat) => {
+      const sv = this.viewOf(seat);
+      sv.inMuck = false;
+      if (!p || !live || !p.inHand) return sv.placeCardsInstant(false);
+      sv.cards.forEach((c, i) => c.setFace(p.hole ? p.hole[i] : null));
+      if (p.folded) { sv.placeCardsInstant(false); return; }
+      sv.placeCardsInstant(true);
+      if (st.stage === 'showdown' && p.hole && this.revealSelf(st)) sv.cards.forEach(c => { c.flip = 1; c.setBend(0); c.apply(); });
+    });
+    this.board.forEach((c, i) => {
+      const card = live ? st.board[i] : null;
+      if (!card) return c.hide();
+      c.setFace(card); c.pos.copy(this.boardSlot(i)); c.yaw = 0; c.flip = 1; c.apply(); c.group.visible = true;
+    });
+    this.burns.forEach((c, i) => {
+      const n = st.board.length >= 5 ? 3 : st.board.length >= 4 ? 2 : st.board.length >= 3 ? 1 : 0;
+      if (!live || i >= n) return c.hide();
+      c.pos.copy(BURN_POS).add(v3(i * 0.006, i * 0.004, i * 0.004)); c.yaw = 0.2; c.flip = 0; c.apply(); c.group.visible = true;
+    });
+    this.shownBoard = live ? st.board.length : 0;
+    this.placeDeck();
+  }
+
+  revealSelf(st) { return st.seats.filter(p => p && p.inHand && !p.folded).length > 1; }
+
+  newHandSequence(prev, st) {
+    if (this.cine && this.cine.t < this.cine.dur) this.cine.t = this.cine.dur; // 연출 중이면 복귀
+    const dk = () => this.deckWorld();
+    if (this.collectTimer) this.collectTimer.cancel = true;
+    // 1) 지난 핸드 카드가 남아 있으면 먼저 수거 (끝난 뒤 딜링)
+    if (this.bbTimer) { this.bbTimer.cancel = true; this.bbTimer = null; }
+    // 수거 연출이 아직 진행 중이면(느린 기기·백그라운드 탭에서 게임 시계가 늦을 때) 끝날 때까지 딜링을 미룸 — 같은 카드 객체를 다시 쓰므로 겹치면 새 카드가 숨겨짐
+    const sh = wclock < (this.collectUntil || 0) ? this.collectUntil - wclock + 0.1 : this.collectCards();
+    // 2) 딜러 버튼 이동
+    const to = this.viewOf(st.dealer).buttonWorld();
+    if (!this.dealerBtn.visible) { this.dealerBtn.visible = true; this.dealerBtn.position.copy(to); }
+    else if (this.dealerBtn.position.distanceTo(to) > 0.01) {
+      const from = this.dealerBtn.position.clone();
+      this.dealerPath([from.clone().add(v3(0, 0.02, 0)), to.clone().add(v3(0, 0.02, 0))], { dur: 1.0, delay: sh + 0.45, lean: 0.4 });
+      movePile(this.dealerBtn, to, 0.6, sh + 0.75, 0.01);
+    }
+    later(sh, () => {
+      this.cardsCollected = false;
+      // 지난 판 보드·번 카드가 수거 중 건너뛰어져(움직이던 중이라) 테이블에 남아 있으면 딜링 전에 확실히 치움
+      for (const c of [...this.board, ...this.burns]) if (c.group.visible || c.busy) { c.gen = (c.gen || 0) + 1; c.revealing = false; c.flip = 0; c.hide(); }
+      this.shownBoard = 0;
+    });
+    // 3) 딜링: 스몰블라인드부터 시계방향으로 한 장씩, 두 바퀴
+    const order = [];
+    for (let k = 1; k <= NSEAT; k++) { const s = (st.dealer + k) % NSEAT; if (st.seats[s]?.inHand) order.push(s); }
+    let n = 0;
+    for (let r = 0; r < 2; r++) for (const seat of order) {
+      const sv = this.viewOf(seat), c = sv.cards[r], spot = sv.cardSpot(r);
+      const p = st.seats[seat];
+      c.gen = (c.gen || 0) + 1; c.revealing = false;
+      if (c.flip > 0.5) c.hide(); // 지난 핸드에 공개된 카드에 새 카드 앞면이 보이지 않게
+      c.setFace(p.hole ? p.hole[r] : null);
+      c.flip = 0; c.setBend(0);
+      const delay = sh + 1.3 + n * DEAL_GAP; // 딜러 손이 한 번 던질 때 카드 한 장
+      c.yaw = 0.15;
+      this.pitchCard(c, spot.pos, delay, { yaw: spot.yaw, dur: 0.42, arc: 0.015 });
+      sfx.card(delay, 0.42);
+      n++;
+    }
+  }
+
+  burn(k, delay) {
+    const c = this.burns[k];
+    c.setFace(null); c.flip = 0; c.yaw = 0.2;
+    this.pitchCard(c, BURN_POS.clone().add(v3(k * 0.006, k * 0.004, k * 0.004)), delay, { yaw: 0.15 + k * 0.05, dur: 0.35, arc: 0.01 });
+    sfx.card(delay, 0.35);
+  }
+
+  boardSequence(from, st) {
+    const to = st.board.length;
+    if (from === 0 && to >= 3) {
+      // 번 1장 → 3장을 엎어서 깔고 → 딜러 손이 한 번 슥 지나가며 3장을 차례로 뒤집음
+      this.burn(0, 0.3);
+      [0, 1, 2].forEach(i => {
+        const c = this.board[i], t = 0.65 + i * 0.3;
+        c.setFace(st.board[i]); c.flip = 0; c.yaw = 0.15;
+        this.pitchCard(c, this.boardSlot(i), t, { yaw: 0, dur: 0.3, arc: 0.012 });
+        sfx.card(t, 0.3);
+      });
+      this.sweepFlip([0, 1, 2], 1.55);
+      for (let i = 3; i < to; i++) this.turnCard(i, st, 3.2 + (i - 3) * 1.6);
+    } else {
+      for (let i = from; i < to; i++) this.turnCard(i, st, (i - from) * 1.6);
+    }
+    this.shownBoard = to;
+  }
+  // 딜러 오른손이 카드 위를 왼→오른쪽으로 슥 지나가고, 손이 지나가는 순서대로 카드가 뒤집힘
+  sweepFlip(idx, t0) {
+    const D = 1.1, a = this.boardSlot(idx[0]), b = this.boardSlot(idx[idx.length - 1]);
+    const up = v3(0, 0.03, -0.05); // 카드 바로 위(딜러 쪽)로 지나가 카드를 가리지 않게
+    this.dealerPath([a.clone().add(up).add(v3(-0.03, 0, 0)), b.clone().add(up).add(v3(0.03, 0, 0))], { dur: D, delay: t0, lean: 0.4, curl: 0.15 });
+    idx.forEach((i, k) => {
+      const tf = t0 + D / 3 + 0.08 + (idx.length > 1 ? k * (D / 3) / (idx.length - 1) : D / 6);
+      this.flipCard(this.board[i], tf, 0.28);
+      sfx.flip(tf + 0.12);
+    });
+  }
+  // 손가락 끝을 카드 가장자리 밑에 넣어 들어 올리면 카드가 그 손끝을 따라 일어서고, 반쯤 넘어가면 스스로 넘어가 앞면으로 눕는다
+  edgeFlip(c, slot, t0) {
+    const s = c.group.scale.x || 1, hw = CW * s / 2, D = 1.05;
+    const e0 = v3(slot.x - hw, TABLE_Y, slot.z);
+    later(t0, () => {
+      const d = this.dealer, base = d.basePos || d.root.position;
+      const off = this.dealerTip('r').sub(base.clone().add(d.cur.rH)); // 손 목표점 → 손가락 끝
+      const pts = [e0.clone().add(v3(-0.03, 0.015, -0.02)), e0.clone().add(v3(0.004, 0.003, 0)), v3(slot.x - hw * 0.2, TABLE_Y + hw * 1.05, slot.z)].map(p => p.sub(off));
+      this.dealerPath(pts, { dur: D, lean: 0.45, curl: 0.15, minY: 0 }); // 손끝 위치를 직접 맞춤
+    });
+    let th = 0, on = false;
+    c.busy = true;
+    anim(D * 0.45, t0 + D * 0.42, (u) => {
+      const tip = this.dealerTip('r');
+      const edge = v3(slot.x - hw * Math.cos(th * Math.PI), TABLE_Y + Math.sin(th * Math.PI) * hw, slot.z);
+      if (!on && tip.distanceTo(edge) < 0.05) on = true;
+      if (on) th = Math.max(th, Math.min(0.62, Math.atan2(Math.max(0, tip.y - TABLE_Y), slot.x - tip.x) / Math.PI));
+      else if (u > 0.6) th = Math.max(th, (u - 0.6) * 1.2); // 손이 덜 닿아도 멈춰 있지 않게
+      c.flip = th; c.pos.copy(slot); c.apply();
+    }, () => {
+      const th0 = th;
+      anim(0.22, 0, (u) => { c.flip = th0 + (1 - th0) * u * u; c.pos.copy(slot); c.apply(); }, () => { c.flip = 1; c.busy = false; c.apply(); });
+      sfx.flip(0.12);
+    });
+  }
+  flipCard(c, delay, dur) {
+    let y0; anim(dur, delay, (u, f) => { if (f) { c.busy = true; y0 = c.pos.y; } c.flip = ease(u); c.pos.y = y0 + Math.sin(u * Math.PI) * 0.012; c.apply(); }, () => { c.busy = false; });
+  }
+
+  turnCard(i, st, t0) {
+    // 번 1장 → 엎어서 깔고 → 손이 지나가며 뒤집음
+    this.burn(i - 2, t0 + 0.2);
+    const c = this.board[i];
+    c.setFace(st.board[i]); c.flip = 0; c.yaw = 0.15;
+    this.pitchCard(c, this.boardSlot(i), t0 + 0.55, { yaw: 0, dur: 0.3, arc: 0.01 });
+    sfx.card(t0 + 0.55, 0.3);
+    this.sweepFlip([i], t0 + 0.75);
+  }
+
+  // 쇼다운 자동 공개 + 본인이 고른 카드 공개
+  revealSequence(st) {
+    if (this.cardsCollected) return; // 이미 카드를 거둬 간 뒤의 공개는 화면 패널로만 (새 핸드 카드와 섞이지 않게)
+    // 카드 오픈: 각자 카드를 앞(베팅 라인 안쪽)으로 내밀며 뒤집고, 위에서 보드와 함께 클로즈업
+    const full = this.revealSelf(st) || st.allinShow;
+    let any = false;
+    st.seats.forEach((p, seat) => {
+      if (!p || !p.inHand || p.folded || !p.hole) return;
+      const sv = this.viewOf(seat);
+      sv.cards.forEach((c, i) => {
+        const show = p.hole[i] && (full || (p.shown && p.shown[i]));
+        if (!show || c.revealing || c.flip > 0.5) return;
+        c.revealing = true; any = true; const gen = c.gen = (c.gen || 0) + 1;
+        c.setFace(p.hole[i]); c.setBend(0);
+        const to = this.revealSpot(sv, i);
+        if (sv.char && sv.char.body) {
+          // 오른손으로 카드를 집어 → 앞으로 내밀며 손목을 돌려 뒤집고 → 내려놓음 (카드는 손가락 끝을 따라감)
+          const T = 1.5, toL = sv.group.worldToLocal(to.clone()), cL = sv.group.worldToLocal(c.pos.clone());
+          if (i === 0) sv.char.play('path', { r: [cL.clone().add(v3(0.0, 0.035, -0.05)), toL.clone().add(v3(0, 0.05, -0.05))], dur: T, lean: 0.3 });
+          const t0 = 0.3 + T / 3 + 0.08, t1 = 0.3 + T * 2 / 3 + 0.08, off = (i ? -0.028 : 0.028);
+          let s0, y0;
+          c.busy = true;
+          anim(t1 - t0, t0, (u, f) => {
+            if (c.gen !== gen) return;
+            if (f) { s0 = c.pos.clone(); y0 = c.yaw; }
+            const tip = sv.tipWorld('r'), side = v3(Math.cos(sv.yaw), 0, -Math.sin(sv.yaw));
+            const tgt = tip.clone().addScaledVector(side, off); tgt.y = Math.max(TABLE_Y + 0.003, tip.y - 0.015);
+            const w = Math.min(1, u * 4);
+            c.pos.lerpVectors(s0, tgt, w * w * (3 - 2 * w)); c.flip = ease(u); c.yaw = y0 + (sv.yaw - y0) * u; c.apply();
+          }, () => { if (c.gen === gen) moveCard(c, to, { yaw: sv.yaw, flip: 1, dur: 0.18, arc: 0, done: () => { c.revealing = false; } }); });
+          sfx.flip(t1);
+        } else {
+          moveCard(c, to, { yaw: sv.yaw, flip: 1, dur: 0.55, delay: 0.3 + i * 0.1, arc: 0.04, done: () => { c.revealing = false; } });
+          sfx.flip(0.6 + i * 0.1);
+        }
+      });
+    });
+    // 위에서 내려다보는 연출 카메라는 쓰지 않음 (공개 카드는 화면 패널로 보여줌)
+  }
+
+  // 공개 카드 위치: 보드 주변으로 모음 (세로 화면은 위아래로 더 바짝)
+  revealSpot(sv, i) {
+    const portrait = this.camera.aspect < 0.9;
+    const C = v3(0, TABLE_Y, BOARD_Z);
+    const d = sv.group.position.clone().setY(0).sub(v3(0, 0, BOARD_Z)).normalize();
+    const rx = portrait ? 0.42 : 0.85, rz = portrait ? 0.5 : 0.42;
+    const base = C.clone().add(v3(Math.max(-rx, Math.min(rx, d.x * 1.2)), 0.002, d.z >= 0 ? Math.max(rz * 0.75, d.z * rz) : Math.min(-rz * 0.75, d.z * rz)));
+    const side = v3(Math.cos(sv.yaw), 0, -Math.sin(sv.yaw)); // 그 사람 기준 오른쪽(-x) 방향의 반대
+    base.addScaledVector(side, i ? -0.058 : 0.058);
+    base.z = Math.max(base.z, POT_POS.z + 0.02); // 딜러 손(트레이 앞) 밑으로 들어가지 않게
+    return base;
+  }
+
+  // 위에서 보드와 공개된 카드를 내려다보는 연출 카메라
+  startCine(dur) {
+    this.cine = { t: -0.35, dur };
+  }
+  cinePose() {
+    const portrait = this.camera.aspect < 0.9;
+    // 세로 화면: 너무 수직으로 내려다보면 딜러·옆 사람 상체가 잘려서 비스듬히
+    const P = portrait ? v3(0, 2.35, 1.0) : v3(0, 2.05, 1.0);
+    const T = v3(0, TABLE_Y, portrait ? -0.12 : 0.02);
+    this._dummy = this._dummy || new THREE.PerspectiveCamera();
+    this._dummy.position.copy(P); this._dummy.up.set(0, 1, 0); this._dummy.lookAt(T);
+    return { P, Q: this._dummy.quaternion.clone(), fov: portrait ? 72 : 50 };
+  }
+  updateCine(dt) {
+    const c = this.cine, cam = this.camera;
+    c.t += dt;
+    if (c.t < 0) return false;
+    const a = Math.min(1, dt * 3.2);
+    if (c.t < c.dur) {
+      if (cam.parent !== this.scene) this.scene.attach(cam);
+      const { P, Q, fov } = this.cinePose();
+      cam.position.lerp(P, a); cam.quaternion.slerp(Q, a);
+      cam.fov += (fov - cam.fov) * a; cam.updateProjectionMatrix();
+      return true;
+    }
+    // 원래 시점으로 부드럽게 복귀
+    const ch = this.selfChar();
+    if (!ch) { this.cine = null; if (this.spec) this.placeSpecCam(); return false; }
+    ch.eye.updateWorldMatrix(true, false);
+    const P = ch.eye.localToWorld(CAM_OFF.clone()), Q = ch.eye.getWorldQuaternion(new THREE.Quaternion());
+    cam.position.lerp(P, a); cam.quaternion.slerp(Q, a);
+    cam.fov += (this.baseFov - cam.fov) * a; cam.updateProjectionMatrix();
+    if (c.t > c.dur + 0.9 || cam.position.distanceTo(P) < 0.01) {
+      this.cine = null;
+      ch.eye.add(cam); cam.position.copy(CAM_OFF); cam.quaternion.identity();
+    }
+    return true;
+  }
+
+  // 핸드 종료: 팟 칩 모으기 끝 → 승자에게 → (결과를 본 뒤) 카드 수거. 다음 핸드는 수거가 끝난 뒤 딜링
+  handEnd(results, showdown) {
+    // 리버에서 뒤집힌 사람이 딜러 손목을 응징 → 끝난 뒤(7초)에 팟 전달·수거
+    if (results && results.badbeat && !results._bbDone) {
+      results._bbDone = true;
+      this.punish(results.badbeat.seat, results.badbeat.weapon, 1.0);
+      this.bbTimer = later(6.0, () => this.handEnd(results, showdown));
+      return;
+    }
+    this.potDoneIn = 0; this.potPushedIn = 0;
+    this.pushPot(results);
+    if (this.collectTimer) this.collectTimer.cancel = true;
+    // 쇼다운: 승자가 팟을 끌어온 뒤 수거 / 다 폴드한 판: 딜러가 팟을 밀어 준 직후(승자가 끌어오는 동안) 수거 시작
+    // (예전엔 다 폴드한 판도 끌어오기가 끝난 5.7초 뒤에 시작해 8.7초에 끝남 → 7초 뒤 오는 다음 딜링이 1.7초 밀리고 서버의 액션 허용 시각보다 카드가 늦게 도착)
+    const at = showdown ? Math.max(5.6, this.potDoneIn || 0) : Math.max(3.0, this.potPushedIn || this.potDoneIn || 0);
+    this.collectTimer = later(at, () => this.collectCards());
+  }
+
+  collectCards() {
+    this.cardsCollected = true;
+    const old = [...this.board, ...this.burns, ...this.seats.flatMap(sv => sv.cards)].filter(c => c.group.visible && !c.busy);
+    if (!old.length) return 0;
+    if (this.cine && this.cine.t < this.cine.dur) this.cine.t = this.cine.dur;
+    // 딜러 오른손이 오른쪽 → 왼쪽 순서로 카드를 쓸어 트레이 앞(G)에 모으고 → 집어서 왼손 덱에 합침
+    // 카드는 실제 손바닥 위치를 따라가므로 손과 카드 경로가 항상 일치
+    // 각자 자기 카드를 손으로 가운데로 밀어 낸 다음 → 딜러가 모음
+    let pushT = 0;
+    this.seats.forEach((sv, si) => {
+      const cs = sv.cards.filter(c => old.includes(c));
+      if (!cs.length || sv.inMuck || !sv.char || !sv.char.body || sv.char.oneShot) return;
+      const from = sv.group.worldToLocal(cs[0].pos.clone()).setY(TABLE_Y);
+      if (from.z > 0.72) return; // 쇼다운으로 앞에 내놓은 카드는 딜러가 바로 모음
+      const fwd = from.clone().add(v3(0, 0, 0.22));
+      const d0 = 0.05 + (si % 3) * 0.08;
+      const pk = { ok: true };
+      later(d0, () => { if (sv.char.oneShot) pk.ok = false; else sv.char.play('pushin', { from, to: fwd, hand: 'r' }); }); // 다른 동작 중이면 카드는 제자리 (딜러가 모음)
+      const dir = sv.group.localToWorld(fwd.clone()).sub(sv.group.localToWorld(from.clone())).setY(0).normalize();
+      const side = v3(Math.cos(sv.yaw), 0, -Math.sin(sv.yaw));
+      cs.forEach((c, i) => {
+        let s0;
+        anim(1.6 * 0.34, d0 + 1.6 * 0.34 + 0.08, (u, f) => {
+          if (f) { c.busy = true; s0 = c.pos.clone(); }
+          if (!pk.ok) return;
+          const tip = sv.tipWorld('r'), tgt = v3(tip.x, s0.y, tip.z).addScaledVector(dir, CL * 0.55).addScaledVector(side, i ? -0.03 : 0.03);
+          const w = Math.min(1, u * 4); c.pos.lerpVectors(s0, tgt, w * w * (3 - 2 * w)); c.apply();
+        }, () => { c.busy = false; });
+      });
+      pushT = Math.max(pushT, d0 + 1.6 * 0.68 + 0.1);
+    });
+    const G = v3(-0.1, TABLE_Y, this.trayZ + 0.15);
+    const sides = [[], []]; // [딜러 오른쪽, 왼쪽]
+    old.forEach(c => { c.setBend(0); sides[this.dLocal(c.pos).x < 0 ? 0 : 1].push(c); });
+    const D = 1.1;
+    let t = Math.max(0.3, pushT);
+    const follow = (cards, t0, dur, place) => {
+      const s0 = [];
+      anim(dur, t0, (u, f) => {
+        const p = this.dealerPalm('r'), w = Math.min(1, u * 3), sw = w * w * (3 - 2 * w);
+        cards.forEach((c, i) => { if (f) { c.busy = true; s0[i] = c.pos.clone(); s0[i].g = c.gen; } if (c.gen !== s0[i].g) return; place(c, i, p, u); c.pos.lerpVectors(s0[i], c.pos, sw); c.apply(); });
+      });
+    };
+    // 딜러 기준 좌표로 손이 닿는 곳 (오른손 쪽 먼저, 다음 반대쪽)
+    this.dealer.root.updateMatrixWorld(true);
+    const fz = this.dLocal(v3(0, TABLE_Y, -0.2)).z;
+    const farW = x => { const w = this.dealer.root.localToWorld(v3(x, 0, fz)); w.y = TABLE_Y; return w; };
+    [[farW(-0.3)], [farW(0.3)]].forEach(([far], k) => {
+      const cards = sides[k]; if (!cards.length) return;
+      // 1) 카드들이 손이 닿을 곳(far)으로 모임 — 손이 도착하는 시각에 맞춰
+      const arrive = t + D / 3 + 0.08;
+      cards.forEach((c, i) => moveCard(c, far.clone().add(v3((i % 3 - 1) * 0.012, 0.002 + i * 0.0016, 0)), { yaw: c.yaw * 0.5, dur: 0.55, delay: arrive - 0.55 + i * 0.015, arc: 0.015 }));
+      this.dealerPath([far.clone().add(v3(0, 0.02, 0.05)), G.clone().add(v3(0, 0.02, 0.05))], { dur: D, delay: t, lean: 0.4, curl: 0.15, minY: TABLE_Y + 0.07 });
+      // 2) 손바닥 앞(딜러 쪽)에 붙어서 G까지 끌려옴
+      const dir = G.clone().sub(far).setY(0).normalize();
+      sfx.sweep(arrive + 0.04); // 쪽마다 딜러가 쓸어 오는 순간 (예전엔 두 쪽 중 마지막 한 번만 소리)
+      follow(cards, arrive + 0.04 + cards.length * 0.015, D / 3, (c, i, p) => { c.pos.set(p.x, TABLE_Y + 0.002 + i * 0.0016, p.z).addScaledVector(dir, 0.05); });
+      t += D * 2 / 3 + 0.1;
+    });
+    // 3) 모인 더미를 오른손으로 집어 왼손 덱 위에 얹음
+    const all = old, tP = t + 0.1, P = 0.75;
+    this.dealerPath([G.clone().add(v3(0, 0.025, 0.02)), this.deckWorld().add(v3(0, 0.03, 0))], { dur: P, delay: tP, lean: 0.2, curl: 0.4 });
+    const f0 = all.map(c => c.flip);
+    // 집어 든 뭉치를 손 안에서 뒤집어 뒷면으로 (공중에서 카드가 혼자 서지 않게)
+    follow(all, tP + P / 3 + 0.08, P / 3, (c, i, p, u) => { c.pos.set(p.x, Math.max(TABLE_Y + 0.002, p.y - 0.012) + i * 0.0012, p.z); }); // 뒤집지 않고 그대로 덱에 합침 (공중에서 카드가 서지 않게)
+    const g0 = new Map(all.map(c => [c, c.gen])), mine = c => c.gen === g0.get(c); // 새 핸드에 다시 쓰인 카드는 건드리지 않음
+    anim(0.12, tP + P * 2 / 3 + 0.08, (u, f) => { all.filter(mine).forEach(c => { c.pos.lerp(this.deckWorld(), u); c.apply(); }); }, () => all.filter(mine).forEach(c => c.hide()));
+    sfx.sweep(0.75); sfx.card(tP + P * 2 / 3); // 0.75: 각자 카드를 밀기 시작하는 때
+    this.seats.forEach(sv => { sv.inMuck = false; });
+    this.shownBoard = 0; this.muckN = 0;
+    this.collectUntil = wclock + tP + P + 0.2;
+    return tP + P + 0.2;
+  }
+  pushPot(results) {
+    // 딜러가 팟을 승자에게 밀어줌 (사이드팟은 각각의 승자에게, 나눠 먹으면 나눠서)
+    // 같은 사람 몫(메인·사이드팟)은 한 번에 밀어 줌 → 승자 수만큼만 1.6초 간격 (예전: 팟×승자마다 따로 밀어 다섯 몫이면 10초 넘게 걸려 다음 딜링이 4초 밀림)
+    const bySeat = new Map();
+    for (const pot of results.pots) {
+      const n = pot.winners.length; if (!n) continue;
+      const each = Math.floor(pot.amount / n);
+      pot.winners.forEach((w, i) => bySeat.set(w, (bySeat.get(w) || 0) + each + (i < pot.amount - each * n ? 1 : 0)));
+    }
+    const shares = [...bySeat].map(([seat, amt]) => ({ seat, amt }));
+    if (!shares.length) return;
+    const left = {}; shares.forEach(sh => (left[sh.seat] = (left[sh.seat] || 0) + 1));
+    const p0 = Math.max(0.3, (this.collectEndAt || 0) - wclock + 0.3); // 베팅 칩 모으기가 끝난 직후
+    this.potDoneIn = p0 + 0.5 + (shares.length - 1) * 1.6 + 2.9;
+    this.potPushedIn = p0 + 0.5 + (shares.length - 1) * 1.6 + 1.3 + 0.15; // 딜러 손이 마지막 몫을 다 밀어 준 시각
+    later(p0, () => {
+      disposePile(this.potPile); this.potPile = null; this.shownPot = 0;
+      shares.forEach((sh, k) => {
+        const pile = makePile(sh.amt, { cap: 14, maxCols: 6 });
+        pile.position.copy(POT_POS).add(v3((k - (shares.length - 1) / 2) * 0.09, 0, 0)); this.scene.add(pile);
+        const wsv = this.viewOf(sh.seat);
+        this.handOverPot(pile, wsv, 0.5 + k * 1.6, () => { if (--left[sh.seat] === 0 && wsv.pendingStack) { const f = wsv.pendingStack; wsv.pendingStack = null; f(); } });
+      });
+    });
+  }
+  dealerTip(k = 'r') {
+    const d = this.dealer; d.root.updateMatrixWorld(true);
+    if (d.body) return d.root.localToWorld(d.body.fingertip(d, k));
+    return d.root.localToWorld(d.cur[k + 'H'].clone());
+  }
+  // obj를 손가락 끝(getTip) 바로 앞에 붙여 테이블 위로 밀고 감 (t0~t1, 처음엔 부드럽게 붙음)
+  pushWith(obj, getTip, dirFn, t0, t1, done, clamp) {
+    let s0;
+    anim(t1 - t0, t0, (u, f) => {
+      if (f) s0 = obj.position.clone();
+      const tip = getTip(), dir = dirFn();
+      const tgt = v3(tip.x, TABLE_Y, tip.z).addScaledVector(dir, 0.03);
+      if (clamp) clamp(tgt);
+      const w = Math.min(1, u * 4);
+      obj.position.lerpVectors(s0, tgt, w * w * (3 - 2 * w));
+    }, done);
+  }
+  // 팟 전달: 딜러가 칩 뒤에 손가락을 대고 승자 쪽으로 밀어줌 → 승자가 양손으로 받아 자기 스택으로 끌어옴
+  handOverPot(pile, wsv, d0, onArrive) {
+    const dst = wsv.stackWorld();
+    const recv = wsv.local(v3(0.05, TABLE_Y, 0.7)); // 승자가 손을 뻗어 받는 곳 (공개한 카드와 겹치지 않게 카드 자리와 베팅 라인 사이)
+    const p0 = pile.position.clone();
+    const dir = recv.clone().sub(p0).setY(0).normalize();
+    // 딜러 손이 닿는 범위 안에서만 민다
+    const reach = Math.min(0.24, recv.distanceTo(p0) * 0.5);
+    const behind = p0.clone().addScaledVector(dir, -0.06).add(v3(0, 0.03, 0)), end = p0.clone().addScaledVector(dir, reach).add(v3(0, 0.03, 0));
+    const T = 1.3;
+    this.dealerPath([behind, end], { dur: T, delay: d0, lean: 0.45, curl: 0.3 });
+    const tA = d0 + T / 3 + 0.1, tB = d0 + T * 2 / 3 + 0.1;
+    this.pushWith(pile, () => this.dealerTip('r'), () => dir, tA, tB);
+    // 보드 카드 줄을 가로지르면 보드 끝 바깥으로 돌아서 (카드 위를 덮치지 않게)
+    const from = p0.clone().addScaledVector(dir, reach + 0.03);
+    const halfW = 2.5 * 0.118 * BOARD_S + 0.05;
+    const crosses = recv.z > BOARD_Z - 0.06 && Math.abs(from.x + (recv.x - from.x) * ((BOARD_Z - from.z) / (recv.z - from.z))) < halfW;
+    let t = tB;
+    if (crosses) { const wp = v3(Math.sign(recv.x || 1) * (halfW + 0.04), TABLE_Y, BOARD_Z); movePile(pile, wp, 0.45, t, 0.004); t += 0.45; }
+    const slide = Math.max(0.3, Math.min(0.7, recv.distanceTo(from) * 1.2));
+    movePile(pile, recv, slide, t, 0.004); t += slide;
+    sfx.chips(8, tA);
+    // 승자: 양손으로 감싸 끌어옴 (rake: 앞으로 뻗음 0~0.35 → 끌어옴 0.4~0.75)
+    const R = 1.8, rs = t - R * 0.36;
+    later(Math.max(0, rs), () => { if (wsv.char) wsv.char.play('rake'); });
+    const mid = () => wsv.tipWorld('l').lerp(wsv.tipWorld('r'), 0.5);
+    // 끌어올 때 칩은 손가락 끝보다 플레이어 쪽(스택 쪽)에 있음
+    // 칩 더미(지름 약 10cm)가 음료칸에 걸치지 않게 스택 쪽으로는 70%까지만 끌어옴
+    const rk = dst.clone().sub(recv).setY(0), rkL = rk.length(); rk.normalize();
+    const lim = q => { const d = q.clone().sub(recv).setY(0).dot(rk); if (d > rkL * 0.7) q.addScaledVector(rk, rkL * 0.7 - d); const l = wsv.group.worldToLocal(q.clone()); if (l.z < 0.6) { l.z = 0.6; q.copy(wsv.group.localToWorld(l)); } }; // 손이 다른 동작 중이라 레일 쪽에 있어도 칩은 펠트 안에
+    if (wsv.char) this.pushWith(pile, mid, () => rk, rs + R * 0.42, rs + R * 0.76, () => { disposePile(pile); onArrive?.(); }, lim);
+    else later(t + 0.6, () => { disposePile(pile); onArrive?.(); });
+    sfx.chips(6, rs + R * 0.5);
+  }
+
+  placeDeck() {
+    const d = this.dealer;
+    d.root.updateMatrixWorld(true);
+    if (d.body) { // 실사 딜러: 왼손 손바닥 위에 덱
+      // 덱은 손바닥 면에 맞춰 기울여 얹음 (손바닥 위에 납작하게 놓이고 손가락이 옆을 감싸게)
+      const { p, n } = d.body.palm(d, 'l');
+      const nw = n.clone().applyQuaternion(d.root.getWorldQuaternion(new THREE.Quaternion())).normalize().add(v3(0, 1.2, 0)).normalize(); // 손바닥 기울기의 절반 정도만 (거의 수평, 오른쪽으로 살짝)
+      this.deck.position.copy(d.root.localToWorld(p.addScaledVector(n, this.deckOff ?? (0.011 * this.deck.scale.y + 0.018))));
+      this.deck.quaternion.setFromUnitVectors(v3(0, 1, 0), nw).multiply(new THREE.Quaternion().setFromAxisAngle(v3(0, 1, 0), 0.15));
+      return;
+    } else {
+      const h = d.root.localToWorld(d.cur.lH.clone());
+      this.deck.position.copy(h).add(v3(0.02, -0.012, 0.035));
+    }
+    this.deck.rotation.y = 0.15;
+  }
+
+  dealAnim() {}
+  // 내 카드·보드 카드가 아직 날아가거나 뒤집히는 중인지 (느린 기기에서 게임 시계가 실제 시간보다 늦으면 서버의 '준비 완료'보다 늦게 끝남)
+  cardsSettled() {
+    const sv = this.mySeat >= 0 ? this.viewOf(this.mySeat) : null;
+    return !(sv ? sv.cards : []).some(c => c.busy) && !this.board.some(c => c.group.visible && (c.busy || c.flip < 0.99)); // 보드는 엎어 깐 뒤 뒤집기 전 틈도 포함
+  }
+  // 화면에서 실제로 앞면이 보이는 보드 카드 수 (족보 패널이 아직 안 뒤집힌 카드를 미리 알려주지 않게)
+  faceUpBoard() { return this.board.filter(c => c.group.visible && c.flip > 0.5).length; }
+
+  // 액션이 확실히 보이도록 머리 위에 큰 글자로 잠깐 표시
+  actionPop(sv, ev) {
+    const name = ev.type === 'raise' && ev.bet ? '벳' : { fold: '폴드', check: '체크', call: '콜', raise: '레이즈', allin: '올인' }[ev.type];
+    if (!name) return;
+    const text = ev.amount && ev.type !== 'allin' ? `${name} ${ev.amount.toLocaleString()}` : name;
+    const col = { fold: '#8a8a8a', check: '#4fa8ff', call: '#3fbf6a', raise: '#e0a640', allin: '#e53935' }[ev.type];
+    const c = document.createElement('canvas'); c.width = 1024; c.height = 256;
+    const g = c.getContext('2d');
+    g.font = '900 150px "Noto Sans KR", sans-serif'; const w = Math.min(1000, g.measureText(text).width + 120);
+    g.fillStyle = col; g.beginPath(); g.roundRect ? g.roundRect(512 - w / 2, 20, w, 216, 108) : g.rect(512 - w / 2, 20, w, 216); g.fill();
+    g.lineWidth = 10; g.strokeStyle = 'rgba(0,0,0,0.45)'; g.stroke();
+    g.fillStyle = ev.type === 'raise' ? '#1a0f05' : '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 512, 132, 960);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false, transparent: true, sizeAttenuation: false }));
+    const big = this.spec ? 0.14 : this.camera.aspect < 1 ? 0.42 : 0.3; // 화면 대비 크기 (세로 화면은 더 크게, 관전 탑뷰는 작게 — 1인칭 크기 그대로면 테이블·자리 버튼을 덮음)
+    sp.scale.set(big, big / 4, 1); sp.renderOrder = 20;
+    sp.position.copy(sv.local(v3(0, 1.74, -0.02)));
+    if (sv.isSelf) sp.position.copy(sv.local(v3(0, 1.0, 0.75)));
+    this.scene.add(sp);
+    const y0 = sp.position.y;
+    anim(3.0, 0.15, u => { sp.position.y = y0 + u * 0.04; sp.material.opacity = u < 0.75 ? 1 : 1 - (u - 0.75) / 0.25; },
+      () => { this.scene.remove(sp); t.dispose(); sp.material.dispose(); });
+  }
+
+  playAction(ev) {
+    const sv = this.viewOf(ev.seat);
+    if (!sv.char) return;
+    this.actionPop(sv, ev);
+    sv.char.play(ev.type);
+    if (ev.type === 'fold') {
+      sv.inMuck = true;
+      sv.cards.forEach((c, i) => {
+        if (!c.group.visible) return;
+        c.setBend(0);
+        const to = MUCK_POS.clone().add(v3((Math.random() - 0.5) * 0.08, 0.002 + (this.muckN = (this.muckN || 0) + 1) * 0.0035, (Math.random() - 0.5) * 0.06));
+        moveCard(c, to, { yaw: Math.random() * 3, flip: 0, dur: 0.75, delay: 0.45 + i * 0.06, arc: 0.04 });
+      });
+      sfx.sweep(0.6);
+      this.dealerPath([MUCK_POS.clone().add(v3(0.06, 0.03, 0.08)), MUCK_POS.clone().add(v3(0, 0.03, 0))], { dur: 0.8, delay: 1.3, lean: 0.3 });
+    }
+    if (ev.type === 'check') { sfx.knock(0.25); sfx.knock(0.48); }
+  }
+
+  gesture(seat, type, on) {
+    const sv = this.viewOf(seat);
+    if (!sv.char) return;
+    if (type in sv.char.held) { if (on) sv.char.oneShot = null; sv.char.held[type] = on; } // 새 동작 시작 시 이전 동작 멈춤
+    else { sv.char.play(type); if (type === 'drink') sfx.gulp(1.0); if (type === 'throw') this.throwTrash(sv); }
+  }
+
+  // 응징 무기 (손잡이 끝이 원점, 무기가 +Y로 뻗고 때리는 면이 +Z)
+  makeWeapon(type) {
+    const g = new THREE.Group();
+    const wood = new THREE.MeshStandardMaterial({ color: '#8a5a2b', roughness: 0.7 });
+    const steel = new THREE.MeshStandardMaterial({ color: '#b9bec4', roughness: 0.28, metalness: 0.9 });
+    const dark = new THREE.MeshStandardMaterial({ color: '#2a2622', roughness: 0.6 });
+    const add = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx, ry, rz); m.castShadow = true; g.add(m); return m; };
+    let len = 0.33;
+    if (type === 'claw') { // 장도리
+      add(new THREE.CylinderGeometry(0.013, 0.016, 0.32, 10), wood, 0, 0.14, 0);
+      add(new THREE.CylinderGeometry(0.017, 0.017, 0.07, 12), steel, 0, 0.31, 0.03, Math.PI / 2);
+      add(new THREE.BoxGeometry(0.03, 0.03, 0.03), steel, 0, 0.31, -0.01);
+      add(new THREE.BoxGeometry(0.012, 0.012, 0.08), steel, 0.008, 0.3, -0.06, 0.35); add(new THREE.BoxGeometry(0.012, 0.012, 0.08), steel, -0.008, 0.3, -0.06, 0.35);
+      len = 0.32;
+    } else if (type === 'dagger' || type === 'bayonet' || type === 'sword') { // 단검: 가죽 손잡이 + 작은 가드 + 양날 날
+      const leather = new THREE.MeshStandardMaterial({ color: '#4a2e1a', roughness: 0.8 });
+      add(new THREE.CylinderGeometry(0.013, 0.015, 0.1, 12), leather, 0, 0.02, 0);
+      add(new THREE.SphereGeometry(0.017, 12, 10), steel, 0, -0.035, 0); // 손잡이 끝
+      add(new THREE.BoxGeometry(0.014, 0.012, 0.075), steel, 0, 0.076, 0); // 가드
+      const blade = add(new THREE.CylinderGeometry(0.0, 0.016, 0.2, 4), steel, 0, 0.183, 0, 0, Math.PI / 4); // 양날 (마름모 단면, 끝이 뾰족)
+      blade.scale.set(0.32, 1, 1);
+      len = 0.28;
+    } else if (type === 'sledge') { // 오함마
+      add(new THREE.CylinderGeometry(0.016, 0.019, 0.82, 10), wood, 0, 0.36, 0);
+      add(new THREE.BoxGeometry(0.075, 0.075, 0.19), dark, 0, 0.8, 0);
+      add(new THREE.BoxGeometry(0.078, 0.078, 0.02), steel, 0, 0.8, 0.09); add(new THREE.BoxGeometry(0.078, 0.078, 0.02), steel, 0, 0.8, -0.09);
+      len = 0.8;
+    } else { // 몽키스패너
+      add(new THREE.BoxGeometry(0.014, 0.3, 0.034), steel, 0, 0.12, 0);
+      add(new THREE.BoxGeometry(0.02, 0.05, 0.07), steel, 0, 0.29, 0.0);
+      add(new THREE.BoxGeometry(0.02, 0.06, 0.018), steel, 0, 0.33, 0.026); add(new THREE.BoxGeometry(0.02, 0.05, 0.018), steel, 0, 0.33, -0.022);
+      add(new THREE.CylinderGeometry(0.01, 0.01, 0.022, 12), dark, 0, 0.255, 0, 0, 0, Math.PI / 2);
+      len = 0.34;
+    }
+    return { g, len };
+  }
+
+  // 배드비트 응징: 일어나서 딜러 손목을 잡고 무기로 한 번 크게 내려찍음 (t0초 뒤 시작, 5초)
+  punish(seat, weapon, t0 = 0) {
+    const sv = this.viewOf(seat), D = this.dealer;
+    if (!sv || !sv.char || !D) return;
+    const p = sv.group.getWorldPosition(v3()), d = (D.basePos || D.root.position).clone();
+    const dir = p.clone().sub(d).setY(0), dist = dir.length(); dir.normalize();
+    const Mw = d.clone().addScaledVector(dir, Math.max(0.55, Math.min(1.0, dist * 0.42))); Mw.y = TABLE_Y + 0.02;
+    const { g: W, len } = this.makeWeapon(weapon);
+    W.visible = false; this.scene.add(W);
+    later(t0, () => {
+      sv.char.held.peek = false; sv.char.held.shuffle = false; sv.char.held.tap = false;
+      sv.char.oneShot = null; sv.char.play('punish', { M: sv.group.worldToLocal(Mw.clone()), len, weapon });
+      sfx.whoosh?.(0.2);
+    });
+    later(t0 + 1.2, () => { D.grabbed = { t: 0, dur: 2.6, Mw: Mw.clone(), pull: Math.min(0.25, Math.max(0, 1.0 - (dist - 1.0) * 0.1)) }; });
+    // 무기를 오른손에 붙이고 휘두르는 방향으로 회전
+    const _m = new THREE.Matrix4();
+    let wt = -t0; // 무기는 손 위치가 확정된 뒤(같은 프레임) 붙임
+    (this.post ||= []).push(() => {
+      wt += this.lastDt || 0.016; if (wt < 0) return; const u = wt / 5.0; if (u >= 1) { this.scene.remove(W); return false; }
+      const pu = sv.char.punish; W.visible = u > 0.1 && u < 0.92;
+      const grip = sv.handWorld('r');
+      const tgt = Mw.clone(), raise = pu ? pu.raise : 0, strike = pu ? pu.strike : 0;
+      const up = v3(0, 1, 0).add(p.clone().sub(Mw).setY(0).normalize().multiplyScalar(0.35)).normalize(); // 머리 위로 들면 약간 뒤로 젖힘
+      const toT = tgt.clone().sub(grip).normalize();
+      const y = up.clone().lerp(toT, strike).normalize();
+      if (raise < 0.05) y.copy(v3(0, -1, 0).lerp(toT, 0.4).normalize()); // 들기 전엔 늘어뜨림
+      let z = tgt.clone().sub(grip); z.addScaledVector(y, -z.dot(y)); if (z.lengthSq() < 1e-6) z.set(0, 0, 1); z.normalize();
+      const x = y.clone().cross(z);
+      _m.makeBasis(x, y, z); W.quaternion.setFromRotationMatrix(_m);
+      W.position.copy(grip);
+    });
+    // 내려찍는 순간: 소리·💥·딜러 크게 움찔
+    later(t0 + 2.25, () => {
+      sfx.thud?.(0); sfx.hit?.(weapon); sfx.yelp?.(0.05); sfx.yelp?.(0.5);
+      D.flinch = { t: 0, side: -1 }; later(0.45, () => { D.flinch = { t: 0, side: 1 }; });
+      this.bloodBurst(Mw.clone().add(v3(0, 0.03, 0)), p.clone().sub(Mw).setY(0).normalize());
+    });
+  }
+  // 피 튀김: 맞은 자리에서 핏방울이 사방(특히 위·바깥)으로 튀고, 떨어진 자리에 핏자국이 남았다가 천천히 사라짐
+  bloodBurst(pos, away) {
+    if (!this._bloodMat) {
+      this._bloodMat = new THREE.MeshStandardMaterial({ color: '#6e0606', roughness: 0.25, metalness: 0.1 });
+      this._dropGeo = new THREE.SphereGeometry(1, 8, 6);
+      this._stainGeo = new THREE.CircleGeometry(1, 14); this._stainGeo.rotateX(-Math.PI / 2);
+    }
+    const N = 46, drops = [];
+    for (let i = 0; i < N; i++) {
+      const m = new THREE.Mesh(this._dropGeo, this._bloodMat), r = 0.002 + Math.random() * 0.005;
+      m.scale.set(r, r, r); m.position.copy(pos); this.scene.add(m);
+      const a = Math.random() * Math.PI * 2, sp = 0.4 + Math.random() * 1.6;
+      const v = v3(Math.cos(a), 0, Math.sin(a)).multiplyScalar(sp * 0.6).addScaledVector(away, -0.4 * Math.random()); v.y = 0.6 + Math.random() * 1.6;
+      drops.push({ m, v, r, done: false });
+    }
+    // 처음 순간 뿜어지는 피안개
+    const mist = new THREE.Mesh(new THREE.SphereGeometry(0.03, 12, 10), new THREE.MeshBasicMaterial({ color: '#7a0000', transparent: true, opacity: 0.4, depthWrite: false }));
+    mist.position.copy(pos); this.scene.add(mist);
+    anim(0.35, 0, u => { mist.scale.setScalar(1 + u * 2.5); mist.material.opacity = 0.4 * (1 - u); }, () => { this.scene.remove(mist); mist.material.dispose(); mist.geometry.dispose(); });
+    const stains = [];
+    anim(1.4, 0, (u, f) => {
+      const dt = Math.min(0.05, this.lastDt || 0.016);
+      for (const d of drops) {
+        if (d.done) continue;
+        d.v.y -= 9.8 * dt; d.m.position.addScaledVector(d.v, dt);
+        d.m.scale.set(d.r, d.r * (1 + Math.min(1.5, d.v.length() * 0.4)), d.r); // 날아갈 때 길쭉
+        if (d.m.position.y <= TABLE_Y + 0.001) {
+          d.done = true; this.scene.remove(d.m);
+          const st = new THREE.Mesh(this._stainGeo, this._bloodMat), rr = d.r * (1.6 + Math.random() * 1.6);
+          st.scale.set(rr * (1 + Math.random() * 0.6), 1, rr); st.rotation.y = Math.random() * 3; st.position.set(d.m.position.x, TABLE_Y + 0.0012 + Math.random() * 0.0004, d.m.position.z);
+          this.scene.add(st); stains.push(st);
+        }
+      }
+    }, () => {
+      drops.forEach(d => { if (!d.done) this.scene.remove(d.m); });
+      // 핏자국은 다음 판 시작 전에 사라짐
+      later(5.0, () => anim(1.0, 0, u => stains.forEach(s => s.scale.multiplyScalar(0.97)), () => stains.forEach(s => this.scene.remove(s))));
+    });
+  }
+  popEmoji(pos, ch, big = 1) {
+    const c = document.createElement('canvas'); c.width = c.height = 128;
+    const g = c.getContext('2d'); g.font = '100px serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(ch, 64, 70);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, transparent: true, depthTest: false })); sp.renderOrder = 21;
+    sp.position.copy(pos); this.scene.add(sp);
+    anim(0.7, 0, u => { const k = (0.12 + 0.1 * Math.sin(Math.min(1, u * 3) * Math.PI / 2)) * big; sp.scale.set(k, k, 1); sp.material.opacity = 1 - Math.max(0, u - 0.6) / 0.4; sp.position.y = pos.y + u * 0.05; }, () => { this.scene.remove(sp); t.dispose(); sp.material.dispose(); });
+  }
+
+  // 딜러에게 구긴 종이 던지기: 손을 놓는 순간 손끝에서 날아가 딜러 얼굴 근처에 맞고 튕겨 테이블에 떨어짐 → 딜러 움찔
+  throwTrash(sv) {
+    const D = this.dealer; if (!D) return;
+    if (!this._trashGeo) {
+      const g = new THREE.IcosahedronGeometry(0.024, 1), p = g.attributes.position;
+      for (let i = 0; i < p.count; i++) { const k = 0.75 + Math.random() * 0.45; p.setXYZ(i, p.getX(i) * k, p.getY(i) * k, p.getZ(i) * k); } // 구겨진 모양
+      g.computeVertexNormals(); this._trashGeo = g;
+      this._trashMat = new THREE.MeshStandardMaterial({ color: '#e9e4d8', roughness: 0.95, flatShading: true });
+    }
+    const ball = new THREE.Mesh(this._trashGeo, this._trashMat); ball.castShadow = true; ball.visible = false; this.scene.add(ball);
+    const rel = 1.5 * 0.45, fly = 0.42;
+    let from, to, mid, side = 1;
+    anim(rel, 0, u => { if (u > 0.08) { ball.visible = true; ball.position.copy(sv.tipWorld('r')).add(v3(0, -0.015, 0)); } }); // 던지기 전엔 손에 쥐고 있음
+    later(rel, () => {
+      from = sv.tipWorld('r'); ball.position.copy(from); ball.visible = true;
+      D.root.updateMatrixWorld(true);
+      to = D.root.localToWorld(D.headPoint(v3((Math.random() - 0.5) * 0.06, -0.02, 0.1)));
+      mid = from.clone().lerp(to, 0.5); mid.y += 0.25 + from.distanceTo(to) * 0.12;
+      side = Math.sign(D.root.worldToLocal(from.clone()).x) || 1; // 날아온 반대쪽으로 고개를 돌림
+      sfx.whoosh?.(0);
+    });
+    anim(fly, rel, u => {
+      if (!from) return;
+      const a = from.clone().lerp(mid, u), b = mid.clone().lerp(to, u); ball.position.copy(a.lerp(b, u));
+      ball.rotation.x += 0.35; ball.rotation.y += 0.22;
+    }, () => {
+      D.flinch = { t: 0, side: -side }; sfx.thud?.(0);
+      // 맞고 튕겨 딜러 앞 테이블로 떨어짐
+      const land = v3(to.x * 0.7 + (Math.random() - 0.5) * 0.2, TABLE_Y + 0.017, to.z * 0.55 + 0.25), top = to.clone().lerp(land, 0.3); top.y += 0.1;
+      anim(0.5, 0, u => { const a = to.clone().lerp(top, u), b = top.clone().lerp(land, u); ball.position.copy(a.lerp(b, u)); ball.rotation.z += 0.2; }, () => {
+        later(2.5, () => anim(0.4, 0, u => ball.scale.setScalar(1 - u), () => { this.scene.remove(ball); }));
+      });
+    });
+  }
+
+  ceremony(seat, type) {
+    const ch = this.viewOf(seat).char;
+    if (!ch) return;
+    ch.play(type);
+    if (type === 'slap') sfx.knock(0.38);
+    if (type === 'clap') for (let k = 0; k < 6; k++) sfx.tap(0.3 + k * 0.2);
+    if (type === 'rake') sfx.chips(6, 0.8);
+  }
+
+  setLook(seat, yaw, pitch) {
+    const sv = this.viewOf(seat);
+    if (sv.char) { sv.char.look.yaw = yaw; sv.char.look.pitch = pitch; }
+  }
+
+  // 시선(화면 좌표 ndc)이 닿은 칩 더미의 금액
+  gazeAt(ndc) {
+    if (this.orbit || !this.state) return null;
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const objs = this.seats.filter(sv => this.mySeat < 0 || sv !== this.viewOf(this.mySeat)).flatMap(sv => [sv.stackHit, sv.betHit]).filter(o => o.userData.active); // 상대 칩만 (팟·내 칩은 HUD)
+    const hit = this.raycaster.intersectObjects(objs, false)[0];
+    if (!hit) return null;
+    const u = hit.object.userData;
+    const mine = u.sv && this.mySeat >= 0 && u.sv === this.viewOf(this.mySeat);
+    const amt = (u.amount || 0).toLocaleString();
+    const text = u.kind === 'pot' ? `팟 ${amt}` : u.kind === 'bet' ? `${mine ? '내' : u.name} 베팅 ${amt}` : `${mine ? '내 칩' : u.name} ${amt}`;
+    const w = hit.object.getWorldPosition(v3(0, 0, 0)).add(v3(0, 0.12, 0)).project(this.camera);
+    return { text, x: (w.x + 1) / 2, y: (1 - w.y) / 2 };
+  }
+
+  // 테스트용: 정해진 시간만큼 진행하며 렌더
+  step(sec, n = 1) { for (let i = 0; i < n; i++) { this._forceDt = sec / n; this.render(); } this._forceDt = null; }
+
+  render() {
+    const now = performance.now();
+    const dt = this._forceDt != null ? this._forceDt : this.frozen ? 0 : Math.min(this.maxDt || 0.25, (now - this.lastT) / 1000); // 테스트용: maxDt를 키우면 실제 시간대로, frozen이면 정지
+    this.lastT = now;
+    this.time += dt;
+    const t = this.time;
+    this.lastDt = dt;
+    updateAnims(dt);
+    this.dealer.update(dt, t);
+    this.placeDeck();
+    const prog = this.turnEnd ? Math.max(0, (this.turnEnd - Date.now()) / TURN_MS) : null;
+    for (const sv of this.seats) {
+      if (sv.glowFrom && !sv.glow.visible && Date.now() >= sv.glowFrom) sv.glow.visible = true;
+      sv.update(dt, t);
+      if (sv.glow.visible && sv.labelPlayer) sv.updateLabel(sv.labelPlayer, true, Math.min(1, prog ?? 1));
+    }
+    if (this.post) this.post = this.post.filter(f => f() !== false); // 캐릭터 자세가 정해진 뒤 따라가야 하는 것 (손에 든 무기 등)
+    this.dust.rotation.y += dt * 0.02;
+    if (this.cine && this.updateCine(dt)) {
+      // 연출 카메라 사용 중
+    } else if (this.orbit) {
+      const a = t * 0.08;
+      this.camera.position.set(Math.sin(a) * 3.6, 2.3, Math.cos(a) * 3.0);
+      this.camera.lookAt(0, 0.8, 0);
+    } else {
+      // 카드 볼 때 시야를 살짝 좁혀서 집중
+      const ch = this.selfChar();
+      // 세로 화면 끝자리(1·4·6·9번)는 보드가 오른쪽·왼쪽 끝(동작 버튼 줄 밑)에 걸림 → 고개를 보드 쪽으로 조금 돌린 채 앉음 (화면이 좁은 세로에서만)
+      if (ch) ch.baseYaw = this.camera.aspect < 1 ? this.boardYaw(this.mySeat) * (this.baseYawK ?? 0.8) : 0;
+      const peek = ch?.held.peek;
+      const board = ch?.held.board && !peek;
+      // 보드 보기: 보드 바로 위에서 내려다보는 항공샷 — 5칸(빈칸 포함)이 화면 너비에 꼭 맞게
+      // 보드 보기: 내 자리에서 몸을 일으켜 위쪽에서 비스듬히 보드를 내려다봄 — 5칸이 화면 너비에 들어오게 확대
+      const span = 4 * 0.118 * BOARD_S + CW * BOARD_S;
+      let boardFov = this.baseFov, bEye = null, bAt = null;
+      if (ch && ch.eye && !this.spec) {
+        ch.eye.updateWorldMatrix(true, false);
+        const e0 = ch.eye.localToWorld(CAM_OFF.clone());
+        bAt = this.boardSlot(2); bAt.y = TABLE_Y;
+        const fl = bAt.clone().sub(e0).setY(0), dist = fl.length(); fl.normalize();
+        bEye = e0.clone().addScaledVector(fl, Math.min(0.25, dist * 0.18)).add(v3(0, this.boardUp ?? 0.35, 0)); // 위로 35cm, 보드 쪽으로 조금
+        // 어느 자리에서든 5칸 모서리가 모두 화면 안에 들어오는 화각을 직접 계산 (끝자리에선 보드가 비스듬해서 폭 공식만으론 잘림)
+        const M = new THREE.Matrix4().lookAt(bEye, bAt, v3(0, 1, 0)).setPosition(bEye), Mi = M.clone().invert();
+        let tx = 0, ty = 0;
+        for (const i of [0, 4]) for (const dx of [-1, 1]) for (const dz of [-1, 1]) {
+          const q = this.boardSlot(i).add(v3(dx * CW * BOARD_S * 0.6, 0, dz * CL * BOARD_S * 0.6)).applyMatrix4(Mi);
+          if (q.z < -0.01) { tx = Math.max(tx, Math.abs(q.x) / -q.z); ty = Math.max(ty, Math.abs(q.y) / -q.z); }
+        }
+        boardFov = Math.max(20, Math.min(100, 2 * Math.atan(Math.max(ty, tx / this.camera.aspect) * 1.08) * 180 / Math.PI));
+      }
+      const target = this.spec ? this.specFov : peek ? this.baseFov * (this.camera.aspect < 1 ? (this.peekFovP ?? 0.9) : (this.peekFovL ?? 0.85)) : /* 세로 화면: 양손이 다 보이게 덜 확대 */ board ? boardFov : this.baseFov;
+      // 카드 볼 때: 들린 카드 쪽으로 시선을 정확히 맞춤
+      if (ch && !this.spec) {
+        const k = ch.cur.cardLift, cam = this.camera;
+        cam.position.copy(CAM_OFF).multiplyScalar(1 - k * 0.8); // 카드 볼 때는 눈 위치로 다가감 (시선 방향은 이 위치 기준으로 정한 뒤 위로 평행이동)
+        cam.quaternion.identity();
+        // 칩 밀기 등으로 몸을 크게 숙일 때 1인칭 화면이 쏠리지 않게: 기본보다 더 숙인 만큼의 70%를 카메라에서 되돌림 (몸은 그대로 숙임)
+        // 기본보다 덜 숙일 때(몸을 젖힐 때)도 똑같이 되돌림 — 레이즈 뒤 몸이 돌아오며 기본 자세를 지나쳐 화면이 위로 튀던 것 완화
+        const ln = ch.cur.lean || 0, ex = ln > 0.16 ? ln - 0.16 : ln < 0.08 ? Math.max(-0.12, ln - 0.08) : 0; // 평소 자세(0.08~0.16)는 그대로
+        if (Math.abs(ex) > 0.005 && k <= 0.01 && !board && !ch.oneShot?.name?.startsWith('drink')) {
+          const sp = ch.spine; sp.updateWorldMatrix(true, false);
+          const piv = sp.getWorldPosition(v3()), ax = v3(1, 0, 0).transformDirection(sp.parent.matrixWorld);
+          const rq = new THREE.Quaternion().setFromAxisAngle(ax, -0.7 * ex);
+          const eye = cam.parent; eye.updateWorldMatrix(true, false);
+          const wp = eye.localToWorld(cam.position.clone()).sub(piv).applyQuaternion(rq).add(piv);
+          const eq = eye.getWorldQuaternion(new THREE.Quaternion());
+          cam.position.copy(eye.worldToLocal(wp));
+          cam.quaternion.copy(eq.clone().invert().multiply(rq).multiply(eq));
+        }
+        this._bk = (this._bk || 0) + ((board ? 1 : 0) - (this._bk || 0)) * (1 - Math.exp(-dt * 5)); // 프레임이 끊겨도 부드럽게 (지수 보간)
+        if (this._bk > 0.01 && k <= 0.01 && bEye) {
+          cam.parent.updateWorldMatrix(true, false);
+          const pw = cam.parent.matrixWorld, b = this._bk, w = b * b * (3 - 2 * b);
+          const eye = cam.parent.worldToLocal(bEye.clone());
+          _qa.setFromRotationMatrix(new THREE.Matrix4().lookAt(bEye, bAt, v3(0, 1, 0)));
+          const pq = new THREE.Quaternion(); pw.decompose(v3(), pq, v3());
+          _qa.premultiply(pq.invert());
+          cam.position.lerp(eye, w); cam.quaternion.slerp(_qa, w);
+        }
+        if (k > 0.01) {
+          cam.parent.updateWorldMatrix(true, false);
+          const sv = this.viewOf(this.mySeat);
+          const tgt = sv.local(SEAT.cards.clone().add(v3(-0.015, 0.045, -0.035 - (this.peekPull ?? 0.03) * k)));
+          // 세로 화면: 시선을 내 카드에서 보드 쪽으로 조금 돌림 → 끝자리·옆자리에서도 카드 위로 보드가 같이 보임 (예전엔 1·3·9번에서 보드가 화면 밖)
+          if (this.camera.aspect < 1) {
+            const tl = sv.group.worldToLocal(tgt.clone()), bl = sv.group.worldToLocal(this.boardSlot(2).setY(TABLE_Y));
+            tl.z += (bl.z - tl.z) * (this.peekAimZ ?? 0.3); tl.x += (bl.x - tl.x) * (this.peekAimX ?? 0.22); // 앞쪽(위로 숙여 보기)은 많이, 옆으로는 조금만 → 카드가 화면 가장자리로 밀리지 않게
+            tgt.copy(sv.group.localToWorld(tl));
+          }
+          cam.lookAt(tgt);
+          _qa.copy(cam.quaternion); cam.quaternion.identity().slerp(_qa, Math.min(1, k));
+          // 같은 시선 방향 그대로 카메라만 위로 평행이동 (내 카드는 화면 아래쪽, 그 위로 보드까지 보이게)
+          const upL = cam.parent.worldToLocal(cam.parent.localToWorld(cam.position.clone()).add(v3(0, (this.camera.aspect < 1 ? (this.peekUp ?? 0.12) : (this.peekUpL ?? 0.08)) * Math.min(1, k), 0)));
+          cam.position.copy(upL);
+        }
+      }
+      if (Math.abs(this.camera.fov - target) > 0.05) { this.camera.fov += (target - this.camera.fov) * (1 - Math.exp(-dt * 5)); this.camera.updateProjectionMatrix(); }
+    }
+    if (this._dbg && !this.debugCam) { this._dbg = false; this.camera.fov = this.baseFov; this.camera.updateProjectionMatrix(); this.attachCamera(); }
+    if (this.debugCam) { this._dbg = true; const [p, l] = this.debugCam; if (this.camera.parent !== this.scene) this.scene.attach(this.camera); this.camera.position.set(...p); this.camera.lookAt(...l); this.camera.fov = 40; this.camera.updateProjectionMatrix(); }
+    this.renderer.render(this.scene, this.camera);
+  }
+}

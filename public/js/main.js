@@ -1,0 +1,790 @@
+import { World } from './world.js';
+import { sfx, unlockAudio } from './sound.js';
+import { PLAYER_AVATARS, avatarsEnabled, QUALITY } from './avatar.js';
+import { handLabel, cardChip } from './handeval.js';
+
+const $ = s => document.querySelector(s);
+const world = new World($('#c'));
+// 화질 선택 (메뉴): 높음 ↔ 낮음, 저장 후 다시 불러옴
+const QN = { mid: '높음', low: '낮음 (가벼움)' };
+$('#qualityBtn').textContent = `🎨 화질: ${QN[QUALITY]}`;
+$('#qualityBtn').onclick = () => {
+  const nx = QUALITY === 'low' ? 'mid' : 'low';
+  try { localStorage.setItem('hn_quality', nx); } catch (e) {}
+  const u = new URL(location.href); u.searchParams.delete('q'); location.replace(u.toString());
+};
+window.__world = world;
+const socket = io();
+if (new URLSearchParams(location.search).has('rec')) window.__socket = socket; // 검수 녹화용(이벤트를 월드 시간에 맞춰 전달)
+let stateAt = 0, state = null, mySeat = -1, pendingDeal = false, muted = false;
+
+// ---------- 루프 ----------
+// 느린 폰 감지: 게임 화면에서 20초 동안 평균 프레임이 낮으면 화질 '낮음'을 권함 (한 번만)
+const fps = { n: 0, t0: 0, done: false };
+function checkFps(now) {
+  if (fps.done || document.hidden || $('#hud').classList.contains('hidden')) { fps.t0 = 0; return; }
+  if (!fps.t0) { fps.t0 = now; fps.n = 0; return; }
+  fps.n++;
+  const sec = (now - fps.t0) / 1000;
+  if (sec >= 20) {
+    fps.done = true;
+    const f = fps.n / sec;
+    let seen = null; try { seen = localStorage.getItem('hn_fpsHint'); } catch (e) {}
+    if (f < 24 && QUALITY !== 'low' && !seen) {
+      try { localStorage.setItem('hn_fpsHint', '1'); } catch (e) {}
+      const d = document.createElement('div'); d.id = 'fpsHint';
+      d.innerHTML = `<span>화면이 조금 끊기는 것 같아요 (초당 ${Math.round(f)}프레임). 화질을 '낮음'으로 바꾸면 부드러워져요.</span><button class="primary">낮음으로 바꾸기</button><button class="ghost">괜찮아요</button>`;
+      document.body.append(d);
+      d.querySelector('.primary').onclick = () => $('#qualityBtn').click();
+      d.querySelector('.ghost').onclick = () => d.remove();
+      setTimeout(() => d.remove(), 15000);
+    }
+  }
+}
+(function loop(now) { if (!world.manual) world.render(); checkFps(now || 0); requestAnimationFrame(loop); })(); // manual: 검수 녹화 시 프레임을 직접 진행
+
+// ---------- 로비 ----------
+const COLORS = ['#3a6ea5', '#b3302a', '#2f7d4a', '#7a3fa0', '#c98a1a', '#2a2a2e', '#d0d0d0', '#1f8a8a'];
+let token = localStorage.getItem('hn_token');
+if (!token) { token = Math.random().toString(36).slice(2) + Date.now().toString(36); localStorage.setItem('hn_token', token); }
+let color = localStorage.getItem('hn_color') || COLORS[Math.floor(Math.random() * COLORS.length)];
+$('#name').value = localStorage.getItem('hn_name') || '';
+COLORS.forEach(c => {
+  const b = document.createElement('button');
+  b.style.background = c;
+  if (c === color) b.classList.add('on');
+  b.onclick = () => { color = c; localStorage.setItem('hn_color', c); document.querySelectorAll('#colors button').forEach(x => x.classList.toggle('on', x === b)); };
+  $('#colors').append(b);
+});
+// 캐릭터 고르기 (실사 아바타)
+let avatar = localStorage.getItem('hn_avatar') || PLAYER_AVATARS[Math.floor(Math.random() * PLAYER_AVATARS.length)];
+PLAYER_AVATARS.forEach((a, i) => {
+  const b = document.createElement('button');
+  b.style.backgroundImage = `url(/avatars/${a}/thumb.jpg)`;
+  b.classList.toggle('on', a === avatar);
+  b.onclick = () => { avatar = a; color = COLORS[i % COLORS.length]; localStorage.setItem('hn_avatar', a); document.querySelectorAll('#avatars button').forEach(x => x.classList.toggle('on', x === b)); };
+  $('#avatars').append(b);
+});
+if (!avatarsEnabled) { $('#avatars').classList.add('hidden'); $('#avatars').previousElementSibling.textContent = '옷 색깔'; $('#colors').classList.remove('hidden'); }
+// 주소: /r/ABCD (예전 ?room= 도 지원)
+const pathRoom = (location.pathname.match(/^\/r\/([A-Za-z0-9]{4})/) || [])[1] || new URLSearchParams(location.search).get('room');
+let roomCode = pathRoom ? pathRoom.toUpperCase() : null;
+const quality = (location.search.match(/[?&]q=(low|mid|high)/) || [''])[0].replace('&', '?');
+if (!roomCode) $('#lobby').classList.remove('hidden');
+
+let mode = 'cash';
+const setMode = m => {
+  mode = m; $('#modeCash').classList.toggle('on', m === 'cash'); $('#modeTour').classList.toggle('on', m === 'tourney');
+  $('#tourRow').style.display = m === 'tourney' ? '' : 'none'; $('#tourNote').classList.toggle('hidden', m !== 'tourney');
+  document.querySelectorAll('.cashOnly').forEach(e => (e.style.display = m === 'tourney' ? 'none' : ''));
+};
+$('#modeCash').onclick = () => setMode('cash'); $('#modeTour').onclick = () => setMode('tourney');
+$('#createBtn').onclick = () => { unlockAudio(); justCreated = true; socket.emit('create', { token, sb: +$('#sb').value, bb: +$('#bb').value, chips: +$('#chips').value, mode, lvlMin: +$('#lvlMin').value }); };
+$('#joinBtn').onclick = () => { const c = $('#code').value.trim().toUpperCase(); if (c.length === 4) location.href = '/r/' + c + quality; };
+socket.on('connect', () => { if (roomCode) socket.emit('watch', { code: roomCode, token }); });
+socket.on('noroom', () => {
+  $('#hud').classList.add('hidden'); $('#seatLayer').classList.add('hidden');
+  $('#lobby').classList.remove('hidden'); $('#lobbyErr').textContent = `방 ${roomCode}을(를) 찾을 수 없어요 (닫혔거나 서버가 재시작됨)`;
+  roomCode = null; history.replaceState(null, '', '/' + quality);
+});
+// 허가제 입장
+let knockedName = null; // 입장 요청을 이미 보냈으면 재연결(앱 전환 등) 때 자동으로 다시 보냄
+socket.on('needKnock', () => {
+  $('#lobby').classList.add('hidden');
+  // 승인 대기 중에 새로고침해도 요청을 다시 보냄 (예전엔 방장 목록에서 사라지고 이름 입력부터 다시)
+  if (!knockedName) { try { const k = sessionStorage.getItem('hn_knock') || ''; if (roomCode && k.startsWith(roomCode + ':')) knockedName = k.slice(roomCode.length + 1); } catch (e) {} }
+  if (knockedName) { $('#knockNameL').classList.add('hidden'); $('#knockGo').disabled = true; $('#knockSub').textContent = '방장 승인을 기다리는 중…'; }
+  if (knockedName) { $('#knockModal').classList.remove('hidden'); socket.emit('knock', { code: roomCode, name: knockedName }); return; }
+  $('#knockModal').classList.remove('hidden');
+  $('#knockName').value = localStorage.getItem('hn_name') || '';
+  $('#knockSub').textContent = '방장이 허락하면 들어갈 수 있어요'; $('#knockGo').disabled = false; $('#knockNameL').classList.remove('hidden');
+});
+$('#knockGo').onclick = () => {
+  const n = $('#knockName').value.trim() || '손님' + Math.floor(Math.random() * 100);
+  localStorage.setItem('hn_name', n); knockedName = n;
+  try { sessionStorage.setItem('hn_knock', roomCode + ':' + n); } catch (e) {}
+  $('#name').value = n; // 자리에 앉을 때 이름을 다시 안 써도 되게
+  socket.emit('knock', { code: roomCode, name: n });
+  $('#knockGo').disabled = true; $('#knockNameL').classList.add('hidden');
+  $('#knockSub').textContent = '방장 승인을 기다리는 중…';
+};
+$('#knockName').addEventListener('keydown', e => { if (e.key === 'Enter') $('#knockGo').click(); });
+// 거절: 남은 초를 세다가 0이 되면 다시 요청할 수 있게 (예전엔 '60초 뒤' 글자가 멈춰 있고 버튼이 계속 잠겨 새로고침해야 했음.
+// 새로고침해서 거절 상태로 들어오면 창도 안 떠서 빈 로비만 보였음)
+let deniedTimer = null;
+socket.on('denied', d => {
+  knockedName = null; clearInterval(deniedTimer);
+  try { sessionStorage.removeItem('hn_knock'); } catch (e) {}
+  $('#lobby').classList.add('hidden'); $('#knockModal').classList.remove('hidden'); $('#knockNameL').classList.add('hidden');
+  $('#knockGo').disabled = true;
+  let left = d && d.wait ? d.wait : 0;
+  const show = () => { $('#knockSub').textContent = left > 0 ? `방장이 입장을 거절했어요. ${left}초 뒤에 다시 요청할 수 있어요` : '방장이 입장을 거절했어요'; };
+  show();
+  if (left > 0) deniedTimer = setInterval(() => {
+    left--; show();
+    if (left <= 0) { clearInterval(deniedTimer); socket.emit('watch', { code: roomCode, token }); } // 서버가 다시 이름 입력 창을 띄움
+  }, 1000);
+});
+socket.on('notice', m => toast(m, true));
+// 방장: 입장 요청 알림
+socket.on('joinReqs', list => {
+  $('#joinReqs').innerHTML = list.map(q => `<div class="jr"><span>🚪 <b>${esc(q.name)}</b>님이 들어오고 싶어해요</span><button class="primary" data-sid="${q.sid}" data-ok="1">허락</button><button data-sid="${q.sid}">거절</button></div>`).join('');
+  $('#joinReqs').querySelectorAll('button').forEach(b => b.onclick = () => socket.emit('admit', { sid: b.dataset.sid, ok: !!b.dataset.ok }));
+  if (list.length) sfx.turn?.();
+});
+socket.on('err', m => { if (!state) $('#lobbyErr').textContent = m; else toast(m); });
+socket.on('joined', ({ code, seat }) => {
+  try { sessionStorage.removeItem('hn_knock'); } catch (e) {}
+  mySeat = seat; roomCode = code;
+  if (location.pathname !== '/r/' + code) history.replaceState(null, '', '/r/' + code + quality);
+  $('#lobby').classList.add('hidden');
+  $('#hud').classList.remove('hidden');
+  $('#sitModal').classList.add('hidden'); $('#knockModal').classList.add('hidden');
+  if (justCreated && seat < 0) autoSit = true; justCreated = false;
+});
+let justCreated = false, autoSit = false;
+
+// ---------- 자리 고르기 ----------
+let sitTarget = -1;
+const seatEls = [];
+for (let i = 0; i < 9; i++) {
+  const b = document.createElement('button');
+  b.className = 'seat empty';
+  b.onclick = () => { if (!state || state.seats[i]) return; sitTarget = i; $('#sitTitle').textContent = `${i + 1}번 자리에 앉기`; renderSeatPick(); $('#buyin').value = state.startChips; $('#buyin').min = state.bb * 10; $('#sitModal').classList.remove('hidden'); $('#name').focus(); };
+  $('#seatLayer').append(b); seatEls.push(b);
+}
+// 앉기 창 안에서 자리 바꾸기 (빈자리만)
+function renderSeatPick() {
+  if (!state) return;
+  $('#seatPick').innerHTML = state.seats.map((p, i) => `<button data-i="${i}" class="${i === sitTarget ? 'on' : ''}"${p ? ' disabled' : ''}>${i + 1}</button>`).join('');
+  $('#seatPick').querySelectorAll('button').forEach(b => b.onclick = () => { sitTarget = +b.dataset.i; $('#sitTitle').textContent = `${sitTarget + 1}번 자리에 앉기`; renderSeatPick(); });
+}
+$('#sitGo').onclick = () => {
+  unlockAudio();
+  const n = $('#name').value.trim() || '플레이어' + Math.floor(Math.random() * 100);
+  localStorage.setItem('hn_name', n);
+  socket.emit('sit', { seat: sitTarget, name: n, color, avatar, chips: +$('#buyin').value });
+};
+$('#name').addEventListener('keydown', e => { if (e.key === 'Enter') $('#sitGo').click(); });
+$('#sitCancel').onclick = () => $('#sitModal').classList.add('hidden');
+$('#standBtn').onclick = () => socket.emit('stand');
+$('#pauseBtn').onclick = () => socket.emit('pause', { on: !(state.paused || state.pauseAfterHand) });
+$('#settleBtn').onclick = () => socket.emit('settle');
+$('#settleClose').onclick = () => $('#settleModal').classList.add('hidden');
+socket.on('settlement', ({ rows, live }) => {
+  const f = n => n.toLocaleString(), sg = n => (n > 0 ? '+' : '') + f(n);
+  $('#settleTable').innerHTML = '<tr><th>이름</th><th>총 바이인</th><th>현재 칩</th><th>손익</th></tr>' +
+    rows.map(r => `<tr><td>${r.name.replace(/[<>&]/g, '')}${r.seated ? '' : ' (나감)'}</td><td>${f(r.buyin)}</td><td>${f(r.stack + r.cashout)}</td><td class="${r.net > 0 ? 'plus' : r.net < 0 ? 'minus' : ''}">${sg(r.net)}</td></tr>`).join('');
+  $('#settleNote').textContent = '들어온 뒤 총 바이인(입장+리바인) 대비 손익';
+  $('#settleModal').classList.remove('hidden');
+});
+// ---------- 리바인 ----------
+let rebuyDeclinedHand = -1;
+function updateRebuy() {
+  const st = state, me = st?.seats[mySeat];
+  const live = ['preflop', 'flop', 'turn', 'river'].includes(st?.stage);
+  const show = me && me.chips === 0 && !st.tourney && !(me.inHand && !me.folded && live); // 토너먼트는 리바인 없음
+  $('#rebuyBox').classList.toggle('hidden', !show);
+  if (!show) return;
+  const urgent = st.rebuyLeft > 0 && st.bustSeats.includes(mySeat) && rebuyDeclinedHand !== st.handNo;
+  $('#rebuyBox').classList.toggle('mini', !urgent);
+  if (!$('#rebuyAmt').value) $('#rebuyAmt').value = st.startChips;
+  $('#rebuyAmt').min = st.bb * 10;
+}
+setInterval(() => {
+  if (!state || $('#rebuyBox').classList.contains('hidden')) return;
+  const left = state.rebuyLeft ? Math.max(0, Math.ceil((state.rebuyLeft - (Date.now() - stateAt)) / 1000)) : 0;
+  $('#rebuyTimer').textContent = left > 0 ? `${left}초 안에 결정하지 않으면 이번 판은 관전` : '리바인하면 다음 판부터 참여해요';
+}, 250);
+$('#rebuyGo').onclick = () => socket.emit('rebuy', { chips: +$('#rebuyAmt').value });
+$('#rebuyNo').onclick = () => { rebuyDeclinedHand = state.handNo; socket.emit('rebuy', { decline: true }); updateRebuy(); };
+// 리바인 알림은 잠깐 모아서 한 줄로 (예전: 여럿이 리바인하면 쇼다운 결과 밑으로 3~4줄이 쌓여 화면 가운데를 가림)
+let rbBuf = [], rbT = null;
+socket.on('rebought', ({ seat, chips }) => {
+  rbBuf.push(`${state?.seats[seat]?.name || ''} ${chips.toLocaleString()}`);
+  clearTimeout(rbT); rbT = setTimeout(() => { toast(`리바인: ${rbBuf.join(' · ')}`); rbBuf = []; }, 1200);
+});
+socket.on('paused', ({ on }) => toast(on ? '방장이 일시정지했어요' : '게임 재개', true));
+(function seatLoop() {
+  const spec = state && mySeat < 0;
+  $('#seatLayer').classList.toggle('hidden', !spec);
+  if (spec) seatEls.forEach((b, i) => {
+    const p = state.seats[i], q = world.seatScreen(i);
+    b.style.left = q.x * 100 + '%'; b.style.top = q.y * 100 + '%';
+    b.className = 'seat ' + (p ? 'taken' : 'empty');
+    b.textContent = p ? `${i + 1} · ${p.name}` : `${i + 1}번 앉기`;
+  });
+  requestAnimationFrame(seatLoop);
+})();
+
+// ---------- 서버 이벤트 ----------
+socket.on('state', st => {
+  const prev = state;
+  const newHand = !prev || prev.handNo !== st.handNo;
+  state = st; mySeat = st.you; stateAt = Date.now();
+  readyAt = st.readyIn > 0 ? Date.now() + st.readyIn : 0;
+  readyAbs = Date.now() + (st.readyIn || 0);
+  tourEnd = st.tourney && st.tourney.running && st.tourney.nextIn != null ? Date.now() + st.tourney.nextIn : null;
+  world.applyState(st);
+  if (newHand && pendingDeal) { pendingDeal = false; world.dealAnim(st); }
+  if (st.toAct === mySeat && (!prev || prev.toAct !== mySeat)) setTimeout(() => {
+    sfx.turn(); navigator.vibrate?.(80);
+    // 핸드 기록 창은 화면 전체(동작 버튼 포함)를 덮음 → 내 차례가 오면 닫고 알림 (예전엔 기록을 읽다 차례를 놓쳐 시간 초과)
+    if (!$('#histPanel').classList.contains('hidden') && state?.toAct === mySeat) { $('#histClose').click(); toast('내 차례예요', true); }
+  }, st.readyIn || 0);
+  if (newHand) resetRaise();
+  updateHud();
+});
+socket.on('deal', () => { pendingDeal = true; });
+socket.on('act', ev => {
+  if (ev.seat === mySeat) { stopToggles(); if (ev.auto) toast(ev.type === 'fold' ? '시간이 지나 자동으로 폴드했어요' : '시간이 지나 자동으로 체크했어요', true); }
+  world.playAction(ev);
+});
+socket.on('gesture', ({ seat, type, on }) => world.gesture(seat, type, on));
+socket.on('look', ({ seat, yaw, pitch }) => world.setLook(seat, yaw, pitch));
+socket.on('ceremony', ({ seat, type }) => { if (seat !== mySeat) world.ceremony(seat, type); });
+socket.on('handEnd', res => {
+  if (!res || !state) return;
+  world.handEnd(res, Object.keys(res.reveal || {}).length > 0 || state.stage === 'showdown' && state.seats.filter(p => p && p.inHand && !p.folded).length > 1);
+  // 사이드팟이 여러 개여도 같은 사람(같은 승자 묶음)은 알림 한 줄로 합침 (예전: '승호 +5,680', '+2,160', '+1,636' 세 줄)
+  const sum = new Map();
+  for (const p of res.pots) {
+    if (p.returned && res.pots.length > 1) continue; // 콜 안 된 베팅이 돌아온 건 승리 알림 안 함
+    const names = p.winners.map(w => state.seats[w]?.name).join(', ');
+    const e = sum.get(names) || { amt: 0, n: p.winners.length, hand: p.hand }; e.amt += p.amount; sum.set(names, e);
+  }
+  // 나눠 먹으면 한 사람 몫으로 ('봇1, 봇2 각 +1,005'; 예전엔 전체 팟 금액이 떠서 각자 그만큼 받은 것처럼 보였음)
+  for (const [names, e] of sum) toast(`${names} ${e.n > 1 ? '각 ' : ''}+${Math.floor(e.amt / e.n).toLocaleString()}${e.hand ? ` (${e.hand})` : ''}`, true);
+  if (res.pots.some(p => !(p.returned && res.pots.length > 1) && p.winners.includes(mySeat))) {
+    sfx.win();
+    cerWinHand = state.handNo; updateAfterHand(); // 이기면 세리머니 버튼이 뜸
+  }
+});
+
+// ---------- HUD ----------
+// 세로 화면: 알림이 '누구 차례' 글자와 공개 패널을 덮지 않게 둘 중 아래쪽 바로 밑에 띄움
+function placeToast() {
+  const t = $('#toast');
+  if (innerWidth > 640) { t.style.removeProperty('top'); return; }
+  let y = 0;
+  for (const id of ['tableInfo', 'showPanel']) { const e = $('#' + id); if (e && !e.classList.contains('hidden') && e.offsetParent !== null) { const r = e.getBoundingClientRect(); if (r.height > 2) y = Math.max(y, r.bottom); } }
+  if (y) t.style.setProperty('top', Math.round(y + 6) + 'px', 'important'); else t.style.removeProperty('top');
+}
+function toast(msg, big) {
+  placeToast();
+  const d = document.createElement('div');
+  d.textContent = msg; if (big) d.className = 'big';
+  $('#toast').append(d);
+  setTimeout(() => d.remove(), 4600);
+}
+
+$('#roomCode').onclick = async () => {
+  const url = location.origin + '/r/' + state.code;
+  // 휴대폰: 공유 창(카카오톡 선택 가능) / PC: 링크 복사
+  if (navigator.share && matchMedia('(pointer: coarse)').matches) {
+    try { await navigator.share({ title: `홀덤 나잇 · 방 ${state.code}`, text: '같이 홀덤 치자! 링크 누르고 자리에 앉아줘', url }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  navigator.clipboard?.writeText(url).then(() => toast('초대 링크 복사됨 · 카톡에 붙여넣기'), () => toast(url));
+};
+$('#soundBtn').onclick = () => { muted = !muted; $('#soundBtn').textContent = muted ? '🔇 소리 꺼짐' : '🔊 소리 켜짐'; Object.keys(sfx).forEach(k => { if (!sfx['_' + k]) sfx['_' + k] = sfx[k]; sfx[k] = muted ? () => {} : sfx['_' + k]; }); };
+$('#startBtn').onclick = () => socket.emit('start');
+$('#inviteBtn').onclick = () => $('#roomCode').click();
+$('#rebuyBtn').onclick = () => socket.emit('rebuy');
+
+let readyAbs = 0;
+// 느린 기기: 서버 기준 딜링 시간이 지나도 내 카드·보드 카드가 아직 날아가는 중이면 버튼을 조금 더 늦게 (최대 12초) — 카드보다 버튼이 먼저 뜨던 것
+const cardsOk = () => world.cardsSettled() || Date.now() > readyAbs + 12000;
+let readyAt = 0, pre = null, preAmt = 0, preTimer = null, hudHand = { no: -1, board: 0, hole: false };
+function myCtx() {
+  const st = state, me = st?.seats[mySeat];
+  if (!me) return null;
+  const toCall = Math.max(0, st.currentBet - me.bet);
+  const maxTo = me.bet + me.chips;
+  return { st, me, toCall, maxTo, minTo: Math.min(maxTo, st.currentBet + st.minRaise) };
+}
+
+function updateHud() {
+  const st = state; if (!st) return;
+  const me = st.seats[mySeat];
+  $('#roomCode b').textContent = st.code;
+  $('#blinds').textContent = st.tourney ? `토너먼트 Lv${st.tourney.level} · ${st.tourney.sb}/${st.tourney.bb}` : `블라인드 ${st.sb}/${st.bb}`;
+  renderLvl();
+  $('#potTxt').textContent = st.pot ? `팟 ${st.pot.toLocaleString()}` : '';
+  $('#potTxt').classList.toggle('hidden', !st.pot);
+  // 내 칩·베팅은 숫자 HUD로 (3D 시선 표시는 상대 칩만)
+  $('#myInfo').classList.toggle('hidden', !me);
+  if (me) $('#myInfo').innerHTML = `<b>${me.chips.toLocaleString()}</b>` + (me.bet ? `<small>베팅 ${me.bet.toLocaleString()}</small>` : '');
+  // 공개된 카드(쇼다운·카드 오픈·올인)를 화면에 크게: 3D 카드가 작게 보여도 누가 뭘 들었는지 바로 알 수 있게
+  const win = new Set((st.results?.pots || []).flatMap(p => p.winners));
+  const shown = st.seats.map((p, i) => p && p.hole && p.shown && p.shown.some(Boolean) && !p.folded ? { p, i } : null).filter(Boolean);
+  $('#showPanel').classList.toggle('hidden', !shown.length);
+  if (shown.length) $('#showPanel').innerHTML = shown.map(({ p, i }) => {
+    const cs = p.hole.map((c, k) => (c && p.shown[k] ? cardChip(c) : '<i class="mc back">?</i>')).join('');
+    const full = p.hole.every((c, k) => c && p.shown[k]);
+    // 족보는 화면에서 이미 뒤집힌 보드 카드까지만으로 계산 (올인 런아웃 때 턴·리버가 뒤집히기 전에 결과가 미리 보이지 않게)
+    const up = st.stage === 'showdown' && world.cardsCollected ? st.board.length : Math.min(st.board.length, world.faceUpBoard()); // 카드를 다 걷은 뒤에도 족보는 그대로 (예전엔 걷히는 순간 족보 글자만 사라짐)
+    // 런아웃 중·쇼다운 모두 같은 형식(예: '투 페어 (Q, 7)')으로 (예전엔 쇼다운 끝나면 서버 이름 '투페어'로 바뀌어 표기가 달라짐)
+    const hn = full && up >= 3 ? handLabel(p.hole, st.board.slice(0, up)) : p.handName && up >= st.board.length ? p.handName : '';
+    return `<div class="${win.has(i) ? 'win' : ''}"><span class="nm">${esc(p.name)}</span>${cs}<em>${hn || ''}</em></div>`;
+  }).join('');
+  placeToast();
+  // 세로 화면: 공개 패널(2열, 화면 너비)이 오른쪽 동작 버튼 줄을 덮지 않게 버튼 줄을 패널 아래로 내림
+  const gs = $('#gestures');
+  if (innerWidth <= 640 && shown.length) { const r = $('#showPanel').getBoundingClientRect(); gs.style.setProperty('top', Math.round(r.bottom + 8) + 'px', 'important'); }
+  else gs.style.removeProperty('top');
+  // 누구 차례인지
+  const ta = st.toAct >= 0 ? st.seats[st.toAct] : null;
+  let turnTxt = !ta || Date.now() < readyAt ? '' : st.toAct === mySeat ? '내 차례' : `${ta.name} 차례`;
+  if (st.bustSeats?.length && st.rebuyLeft > 0) {
+    const others = st.bustSeats.filter(s => s !== mySeat).map(s => st.seats[s]?.name);
+    turnTxt = st.bustSeats.includes(mySeat) && rebuyDeclinedHand !== st.handNo ? '리바인할지 정해 주세요' : others.length ? `${others.join(', ')} 리바인 결정 대기 중` : '';
+  }
+  if (st.pauseAfterHand) turnTxt = (turnTxt ? turnTxt + ' · ' : '') + '⏸ 이번 판 끝나면 일시정지'; // 다들 곧 멈추는 걸 알 수 있게
+  $('#turnTxt').textContent = turnTxt;
+  $('#turnTxt').classList.toggle('mine', st.toAct === mySeat);
+  $('#turnTxt').classList.toggle('hidden', !turnTxt);
+  const players = st.seats.filter(Boolean);
+  const tWin = st.tourney?.winner;
+  const canStart = st.isHost && st.stage === 'waiting' && !tWin;
+  $('#pauseBtn').classList.toggle('hidden', !st.isHost);
+  $('#settleBtn').classList.toggle('hidden', !st.isHost);
+  $('#settleBtn').disabled = !st.paused; // 일시정지 상태에서만 정산
+  $('#settleBtn').title = st.paused ? '' : '일시정지한 뒤에 정산할 수 있어요';
+  $('#pauseBtn').classList.toggle('on', !!st.paused);
+  $('#pauseBtn').classList.toggle('wait', !!st.pauseAfterHand);
+  $('#pauseBtn').textContent = st.paused ? '▶ 재개' : st.pauseAfterHand ? '⏸ 이번 판 후 정지 (취소)' : '⏸ 일시정지';
+  $('#settleBtn').textContent = st.paused ? '💰 정산' : '💰 정산 (일시정지 후)';
+  updateRebuy();
+  $('#pauseOverlay').classList.toggle('hidden', !st.paused);
+  $('#specMsg').classList.toggle('hidden', mySeat >= 0);
+  // 자리비움 표시
+  const meS = st.seats[mySeat];
+  $('#backBtn').classList.toggle('hidden', !(meS && meS.sitOut && meS.chips > 0 && !st.tourney?.winner)); // 칩이 없거나(토너먼트 탈락) 토너먼트가 끝났으면 '돌아오기'는 의미 없음 (예전엔 우승 표시 위에 계속 떠 있음)
+  $('#awayBtn').textContent = meS && meS.sitOut ? '☕ 돌아오기' : '☕ 자리비움';
+  $('#awayBtn').classList.toggle('hidden', !meS);
+  renderSeatBar(st);
+  // 방장: 대기 중이고 사람이 적으면 큰 초대 버튼
+  $('#inviteBtn').classList.toggle('hidden', !(st.isHost && st.stage === 'waiting' && players.length < 9));
+  // 방을 만든 사람은 바로 자리 고르기 창 (빈 첫 자리)
+  if (!$('#sitModal').classList.contains('hidden')) renderSeatPick();
+  // 방을 만든 사람: 앉기 창을 바로 띄우되 기본 자리는 딜러 맞은편(5번) — 창 안에서 다른 자리로 바꿀 수 있음
+  if (autoSit && mySeat < 0) { autoSit = false; const i = [4, 3, 5, 2, 6, 1, 7, 0, 8].find(k => !st.seats[k]); if (i != null) seatEls[i].click(); }
+  $('#peekBtn').classList.toggle('hidden', mySeat < 0);
+  $('#boardBtn').classList.toggle('hidden', mySeat < 0);
+  const gHide = mySeat < 0 || st.stage === 'showdown'; // 쇼다운 때는 숨김
+  $('#gestures').classList.toggle('hidden', gHide);
+  $('#standBtn').classList.toggle('hidden', !(me && (!me.inHand || me.folded || st.stage === 'waiting' || st.stage === 'showdown')));
+  $('#startBtn').classList.toggle('hidden', !canStart || mySeat < 0);
+  $('#startBtn').disabled = players.filter(p => p.chips > 0).length < 2;
+  $('#startBtn').textContent = players.length < 2 ? '친구 기다리는 중…' : players.filter(p => p.chips > 0).length < 2 ? '칩 있는 사람이 2명 이상 필요해요' : '게임 시작';
+  const waiting = st.stage === 'waiting' && !canStart;
+  $('#waitMsg').classList.toggle('hidden', !waiting && !tWin);
+  $('#waitMsg').textContent = tWin ? `🏆 ${tWin} 우승! 토너먼트가 끝났어요` : `방장이 시작하기를 기다리는 중 (${players.length}명)`;
+  if (mySeat < 0 && !tWin) $('#waitMsg').classList.add('hidden');
+  updateAfterHand();
+  $('#rebuyBtn').classList.add('hidden');
+  const betting = ['preflop', 'flop', 'turn', 'river'].includes(st.stage);
+  const inHand = me && me.inHand && !me.folded && !me.allIn && betting;
+  $('#actionPanel').classList.toggle('hidden', !inHand);
+  if (!inHand) { $('#foldAsk').classList.add('hidden'); setPre(null); $('#raisePanel').classList.add('hidden'); return; }
+  const c = myCtx();
+  const myTurn = st.toAct === mySeat && Date.now() >= readyAt - 100 && !st.paused && cardsOk();
+  if (!myTurn) $('#foldAsk').classList.add('hidden');
+  $('#actionPanel').classList.toggle('myturn', myTurn);
+  // 내 차례가 아닐 땐 '체크 or 폴드' 예약만, 내 차례엔 액션 버튼만
+  $('#preRow').classList.toggle('hidden', myTurn);
+  document.querySelector('#actionPanel .btns').classList.toggle('hidden', !myTurn);
+  // 예약 버튼: 낼 돈이 없으면 '체크 or 폴드'만 의미 있음. '콜 N'은 걸린 금액이 바뀌면 자동 취소
+  const tc = Math.min(c.toCall, me.chips);
+  if (pre === 'call' && tc !== preAmt) setPre(null);
+  $('#cofBtn').textContent = '체크 or 폴드';
+  const allinCall = tc >= me.chips && tc > 0;
+  $('#preCallBtn').textContent = tc > 0 ? `콜 ${tc.toLocaleString()}${allinCall ? ' 올인' : ''}` : '체크';
+  if (allinCall && pre === 'any') setPre(null); // 콜이 곧 올인이 되면 숨긴 '아무거나 콜'이 켜진 채 남지 않게 취소 (보이지 않는 예약으로 전 재산 콜 방지)
+  $('#anyCallBtn').classList.toggle('hidden', allinCall);
+  ['#raiseBtn', '#callBtn', '#foldBtn'].forEach(q => ($(q).disabled = !myTurn));
+  $('#callBtn').textContent = c.toCall > 0 ? (c.toCall >= me.chips ? `콜 올인 ${me.chips.toLocaleString()}` : `콜 ${c.toCall.toLocaleString()}`) : '체크';
+  $('#raiseBtn').textContent = st.currentBet > 0 ? '레이즈' : '벳';
+  if (c.maxTo <= st.currentBet || me.chips <= c.toCall) $('#raiseBtn').disabled = true;
+  const sl = $('#raiseSlider');
+  sl.min = c.minTo; sl.max = c.maxTo; sl.step = 1;
+  if (!raiseTouched || +sl.value < c.minTo || +sl.value > c.maxTo) { sl.value = c.minTo; $('#raiseAmt').value = c.minTo; }
+  updateRaiseGo();
+  if (!myTurn) $('#raisePanel').classList.add('hidden');
+  // 체크 or 폴드 예약 실행
+  // 예약 액션: 바로 쏘지 않고 앞 사람 액션 뒤 잠깐 쉬었다가 실행 (사람처럼, 앞 사람 동작이 보이게)
+  if (myTurn && pre && !preTimer) {
+    const hand = st.handNo, stage = st.stage;
+    preTimer = setTimeout(() => {
+      preTimer = null;
+      const s2 = state, c2 = myCtx();
+      if (!pre || !s2 || s2.handNo !== hand || s2.stage !== stage || s2.toAct !== mySeat || !c2) return;
+      const p0 = pre; setPre(null);
+      if (p0 === 'cof') socket.emit('action', { type: c2.toCall > 0 ? 'fold' : 'check' });
+      else socket.emit('action', { type: c2.toCall > 0 ? 'call' : 'check' }); // 콜 N(금액 그대로일 때만 남아 있음) / 아무거나 콜
+    }, 1100 + Math.random() * 500);
+  }
+}
+// ---------- 쇼다운 후: 세리머니 / 카드 공개 ----------
+const SUITS = { s: '♠', h: '♥', d: '♦', c: '♣' };
+const cardTxt = c => (c[0] === 'T' ? '10' : c[0]) + SUITS[c[1]];
+let cerDoneHand = -1, cerWinHand = -1;
+function updateAfterHand() {
+  const st = state, me = st.seats[mySeat];
+  const on = st.stage === 'showdown' && st.results && me;
+  $('#afterHand').classList.toggle('hidden', !on);
+  if (!on) return;
+  $('#cerRow').classList.toggle('hidden', !(cerWinHand === st.handNo && cerDoneHand !== st.handNo));
+  const fullReveal = st.seats.filter(p => p && p.inHand && !p.folded).length > 1;
+  const canShow = me.inHand && !me.folded && me.hole && !fullReveal && !(me.shown && me.shown.every(Boolean));
+  $('#showRow').classList.toggle('hidden', !canShow);
+  if (canShow) {
+    [0, 1].forEach(i => {
+      const b = document.querySelector(`#showRow [data-s="${i}"]`);
+      b.textContent = cardTxt(me.hole[i]); b.className = 'hc' + ('hd'.includes(me.hole[i][1]) ? ' red' : '');
+      b.classList.toggle('hidden', !!(me.shown && me.shown[i]));
+    });
+  }
+}
+// 메뉴 (☰): 소리·화질·일어나기·일시정지·정산
+$('#menuBtn').onclick = e => { e.stopPropagation(); $('#menu').classList.toggle('hidden'); };
+document.addEventListener('pointerdown', e => { if (!$('#menu').contains(e.target) && e.target !== $('#menuBtn')) $('#menu').classList.add('hidden'); });
+['#standBtn', '#pauseBtn', '#settleBtn'].forEach(q => $(q).addEventListener('click', () => $('#menu').classList.add('hidden')));
+document.querySelectorAll('#cerRow button').forEach(b => b.onclick = () => {
+  if (!state || cerDoneHand === state.handNo) return;
+  cerDoneHand = state.handNo; socket.emit('ceremony', { type: b.dataset.c }); world.ceremony(mySeat, b.dataset.c); updateAfterHand();
+});
+document.querySelectorAll('#showRow button').forEach(b => b.onclick = () => {
+  socket.emit('show', { idx: b.dataset.s === 'both' ? [0, 1] : [+b.dataset.s] });
+});
+
+function updateRaiseGo() {
+  const c = myCtx(); if (!c) return;
+  const v = Math.max(c.minTo, Math.min(c.maxTo, Math.floor(+$('#raiseAmt').value) || c.minTo)); // 범위 밖 입력은 최소~올인으로 맞춤
+  const verb = c.st.currentBet > 0 ? '레이즈' : '벳';
+  $('#raiseGo').textContent = v >= c.maxTo ? `올인 ${c.maxTo.toLocaleString()}` : `${v.toLocaleString()}까지 ${verb}`;
+}
+
+let raiseTouched = false;
+function resetRaise() { raiseTouched = false; $('#raisePanel').classList.add('hidden'); }
+$('#foldBtn').onclick = () => {
+  const c = myCtx();
+  if (c && c.toCall === 0) { $('#foldAsk').classList.remove('hidden'); return; } // 체크할 수 있는데 폴드: 한 번 확인
+  stopToggles(); socket.emit('action', { type: 'fold' });
+};
+$('#askCheck').onclick = () => { $('#foldAsk').classList.add('hidden'); stopToggles(); socket.emit('action', { type: 'check' }); };
+$('#askFold').onclick = () => { $('#foldAsk').classList.add('hidden'); stopToggles(); socket.emit('action', { type: 'fold' }); };
+$('#askCancel').onclick = () => $('#foldAsk').classList.add('hidden');
+$('#callBtn').onclick = () => { stopToggles(); socket.emit('action', { type: 'call' }); };
+function setPre(p) {
+  pre = p; preAmt = p === 'call' && state && myCtx() ? Math.min(myCtx().toCall, state.seats[mySeat]?.chips || 0) : 0;
+  document.querySelectorAll('#preRow .pre').forEach(b => b.classList.toggle('on', b.dataset.p === pre));
+}
+document.querySelectorAll('#preRow .pre').forEach(b => b.onclick = () => setPre(pre === b.dataset.p ? null : b.dataset.p));
+// 자리비움 / 돌아오기
+$('#awayBtn').onclick = () => { socket.emit(state?.seats[mySeat]?.sitOut ? 'back' : 'sitOut'); $('#menu').classList.add('hidden'); };
+$('#backBtn').onclick = () => socket.emit('back');
+$('#raiseBtn').onclick = () => $('#raisePanel').classList.toggle('hidden');
+$('#raiseBack').onclick = () => $('#raisePanel').classList.add('hidden');
+// 슬라이더·프리셋 금액은 SB 단위로 맞춤 (예전엔 1 단위라 '3,517까지 레이즈'처럼 칩으로 못 만드는 금액이 나옴). 최소·올인은 그대로
+function snapBet(v, c) {
+  const step = Math.max(1, c.st.sb || 1);
+  if (v >= c.maxTo - step / 2) return c.maxTo;
+  return Math.max(c.minTo, Math.min(c.maxTo, Math.round(v / step) * step));
+}
+$('#raiseSlider').oninput = e => { raiseTouched = true; const c = myCtx(); const v = c ? snapBet(+e.target.value, c) : +e.target.value; $('#raiseAmt').value = v; updateRaiseGo(); };
+$('#raiseAmt').oninput = e => { raiseTouched = true; $('#raiseSlider').value = e.target.value; updateRaiseGo(); };
+document.querySelectorAll('.presets button').forEach(b => b.onclick = () => {
+  const c = myCtx(); if (!c) return;
+  const potAfter = c.st.pot + c.toCall;
+  const v = { min: c.minTo, half: c.st.currentBet + Math.round(potAfter / 2), tq: c.st.currentBet + Math.round(potAfter * 0.75), pot: c.st.currentBet + potAfter, allin: c.maxTo }[b.dataset.p];
+  const val = b.dataset.p === 'min' || b.dataset.p === 'allin' ? Math.max(c.minTo, Math.min(c.maxTo, v)) : snapBet(v, c);
+  raiseTouched = true; $('#raiseSlider').value = val; $('#raiseAmt').value = val; updateRaiseGo();
+});
+$('#raiseGo').onclick = () => {
+  const c = myCtx(); if (!c) return;
+  const v = Math.max(c.minTo, Math.min(c.maxTo, Math.floor(+$('#raiseAmt').value) || c.minTo));
+  stopToggles();
+  socket.emit('action', v >= c.maxTo ? { type: 'allin' } : { type: 'raise', amount: v });
+  resetRaise();
+};
+// PC 단축키: F 폴드, C 체크/콜, R 레이즈 창, Enter 레이즈 확정
+window.addEventListener('keydown', e => {
+  if (document.activeElement.tagName === 'INPUT' && e.key !== 'Enter') return;
+  const k = e.key.toLowerCase();
+  const enabled = q => !$(q).disabled && !$('#actionPanel').classList.contains('hidden');
+  if (k === 'f' && enabled('#foldBtn')) $('#foldBtn').click();
+  else if (k === 'c' && enabled('#callBtn')) $('#callBtn').click();
+  else if (k === 'r' && enabled('#raiseBtn')) $('#raiseBtn').click();
+  else if (k === 'enter' && !$('#raisePanel').classList.contains('hidden')) $('#raiseGo').click();
+});
+// 내 차례 남은 시간 바
+setInterval(() => {
+  const bar = $('#myTimer');
+  const on = state && state.toAct === mySeat && world.turnEnd && Date.now() >= readyAt;
+  bar.classList.toggle('hidden', !on);
+  if (on) { const left = Math.max(0, world.turnEnd - Date.now()); bar.firstElementChild.style.width = Math.min(100, left / 300) + '%'; bar.classList.toggle('low', left < 8000); }
+}, 200);
+// 딜링 연출이 끝나면 버튼 활성화
+let lastUp = -1;
+setInterval(() => {
+  if (state && readyAt && Date.now() >= readyAt - 100 && readyAt > 0) { readyAt = -1; updateHud(); }
+  const up = world.faceUpBoard(); if (state && up !== lastUp) { lastUp = up; updateHud(); } // 보드 카드가 뒤집힐 때 공개 패널 족보 갱신
+  if (state && state.toAct === mySeat && !$('#actionPanel').classList.contains('myturn') && !$('#actionPanel').classList.contains('hidden') && Date.now() >= readyAt - 100 && cardsOk()) updateHud(); // 카드가 다 놓이면 버튼
+}, 150);
+
+// ---------- 시선으로 칩 금액 보기 ----------
+let mouseNdc = null, tapTip = null;
+const tip = $('#gazeTip');
+window.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') mouseNdc = { x: (e.clientX / innerWidth) * 2 - 1, y: -(e.clientY / innerHeight) * 2 + 1 }; });
+(function gazeLoop() {
+  let g = null;
+  if (tapTip && performance.now() < tapTip.until) g = world.gazeAt(tapTip.ndc);
+  else g = world.gazeAt(mouseNdc || { x: 0, y: 0 });
+  if (g) { tip.textContent = g.text; tip.style.left = g.x * 100 + '%'; tip.style.top = g.y * 100 + '%'; tip.classList.remove('hidden'); }
+  else tip.classList.add('hidden');
+  setTimeout(gazeLoop, 120);
+})();
+
+// ---------- 내 동작 ----------
+// 오른쪽 동작 버튼: 항상 세로로 나열
+// 다른 동작을 하면 켜져 있던 칩 셔플·톡톡은 끔
+function stopToggles() {
+  const ch = world.selfChar();
+  document.querySelectorAll('#gestures [data-toggle].on').forEach(x => {
+    x.classList.remove('on'); if (ch) ch.held[x.dataset.g] = false;
+    socket.emit('gesture', { type: x.dataset.g, on: false });
+  });
+}
+let boarding = false;
+function setBoard(on) {
+  if (boarding === on) return;
+  boarding = on; $('#boardBtn').classList.toggle('on', on);
+  document.body.classList.toggle('boardview', on); // 세로 화면에서 오른쪽 동작 버튼 줄이 리버 카드를 가리지 않게
+  const ch = world.selfChar(); if (ch) { ch.held.board = on; if (on) ch.oneShot = null; }
+  if (on) stopToggles();
+  socket.emit('gesture', { type: 'board', on });
+}
+const bb = $('#boardBtn');
+bb.addEventListener('pointerdown', e => { e.preventDefault(); try { bb.setPointerCapture(e.pointerId); } catch (_) {} setBoard(true); });
+bb.addEventListener('pointerup', () => setBoard(false));
+bb.addEventListener('pointercancel', () => setBoard(false));
+bb.addEventListener('contextmenu', e => e.preventDefault());
+window.addEventListener('keydown', e => { if (e.code === 'KeyB' && !e.repeat && document.activeElement.tagName !== 'INPUT') setBoard(true); });
+window.addEventListener('keyup', e => { if (e.code === 'KeyB') setBoard(false); });
+let peeking = false;
+function setPeek(on) {
+  if (peeking === on) return;
+  peeking = on;
+  $('#peekBtn').classList.toggle('on', on);
+  const ch = world.selfChar();
+  if (ch) ch.held.peek = on;
+  socket.emit('gesture', { type: 'peek', on });
+}
+const pk = $('#peekBtn');
+pk.addEventListener('pointerdown', e => { e.preventDefault(); unlockAudio(); try { pk.setPointerCapture(e.pointerId); } catch (_) {} setPeek(true); });
+pk.addEventListener('pointerup', () => setPeek(false));
+pk.addEventListener('pointercancel', () => setPeek(false));
+pk.addEventListener('contextmenu', e => e.preventDefault());
+window.addEventListener('keydown', e => { if (e.code === 'Space' && !e.repeat && document.activeElement.tagName !== 'INPUT') { e.preventDefault(); setPeek(true); } });
+window.addEventListener('keyup', e => { if (e.code === 'Space') setPeek(false); });
+
+document.querySelectorAll('#gestures button').forEach(b => b.onclick = () => {
+  const g = b.dataset.g, ch = world.selfChar();
+  if (!ch) return;
+  if (b.dataset.toggle) {
+    const on = !b.classList.contains('on');
+    // 칩/톡톡은 한 손이라 하나만
+    document.querySelectorAll('#gestures [data-toggle]').forEach(x => {
+      if (x !== b && x.classList.contains('on')) { x.classList.remove('on'); ch.held[x.dataset.g] = false; socket.emit('gesture', { type: x.dataset.g, on: false }); }
+    });
+    b.classList.toggle('on', on);
+    if (on) ch.oneShot = null; // 진행 중이던 동작은 멈추고 시작
+    ch.held[g] = on;
+    socket.emit('gesture', { type: g, on });
+  } else {
+    stopToggles();
+    world.gesture(mySeat, g, true);
+    socket.emit('gesture', { type: g, on: true });
+  }
+});
+
+// ---------- 시점 (드래그) ----------
+const look = { yaw: 0, pitch: 0 };
+let drag = null, lastSent = 0;
+const canvas = $('#c');
+canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, id: e.pointerId, moved: 0 }; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointermove', e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  const k = 0.0045;
+  look.yaw = Math.max(-1.3, Math.min(1.3, look.yaw + (e.clientX - drag.x) * k));
+  look.pitch = Math.max(-0.55, Math.min(0.45, look.pitch - (e.clientY - drag.y) * k));
+  drag.moved += Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y);
+  drag.x = e.clientX; drag.y = e.clientY;
+  const ch = world.selfChar();
+  if (ch) { ch.look.yaw = look.yaw; ch.look.pitch = look.pitch; }
+  const now = performance.now();
+  if (now - lastSent > 100) { lastSent = now; socket.emit('look', look); }
+});
+const endDrag = e => {
+  if (drag && drag.moved < 8 && e && e.pointerType !== 'mouse') tapTip = { ndc: { x: (e.clientX / innerWidth) * 2 - 1, y: -(e.clientY / innerHeight) * 2 + 1 }, until: performance.now() + 2500 };
+  if (drag) socket.emit('look', look); drag = null;
+};
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+canvas.addEventListener('dblclick', () => { look.yaw = 0; look.pitch = 0; const ch = world.selfChar(); if (ch) { ch.look.yaw = 0; ch.look.pitch = 0; } socket.emit('look', look); });
+
+// 창 전환·탭 숨김 때 누르고 있던 카드 보기/보드 보기 해제 (키를 뗀 신호를 못 받으므로)
+window.addEventListener('blur', () => { setPeek(false); setBoard(false); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { setPeek(false); setBoard(false); } });
+
+function esc(t) { return String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+// 토너먼트 블라인드 레벨·다음 상승까지 남은 시간
+let tourEnd = null, lastLvl = 0;
+function renderLvl() {
+  const t = state && state.tourney;
+  $('#lvlTxt').classList.toggle('hidden', !t);
+  if (!t) return;
+  let txt = `Lv${t.level} 블라인드 ${t.sb}/${t.bb}`;
+  if (t.winner) txt = `토너먼트 종료 · 🏆 ${t.winner}`;
+  else if (t.next) {
+    const ms = tourEnd ? Math.max(0, tourEnd - Date.now()) : t.nextIn, m = Math.floor(ms / 60000), sec = Math.floor(ms / 1000) % 60;
+    txt += ` · ${t.next[0]}/${t.next[1]}까지 ${m}:${String(sec).padStart(2, '0')}`;
+  } else txt += ' (최대)';
+  $('#lvlTxt').textContent = txt;
+  if (t.started && t.level !== lastLvl) { if (lastLvl) toast(`블라인드 상승 → ${t.sb}/${t.bb} (${state.bb === t.bb ? '이번' : '다음'} 핸드부터)`, true); lastLvl = t.level; }
+}
+setInterval(renderLvl, 1000);
+socket.on('tourneyEnd', ({ name }) => toast(`🏆 ${name} 토너먼트 우승!`, true));
+
+// 세로 화면 위쪽 좌석 미니 바: 이름·칩·이번 베팅·마지막 액션 (내 다음 사람부터 순서대로, 폴드·자리비움은 흐리게)
+function renderSeatBar(st) {
+  const el = $('#seatBar');
+  const on = st.stage !== 'waiting' || st.seats.filter(Boolean).length > 1;
+  document.body.classList.toggle('hasSeatBar', on);
+  el.classList.toggle('hidden', !on);
+  if (!on) return;
+  const n = st.seats.length, base = mySeat >= 0 ? mySeat : -1, out = [];
+  for (let k = 1; k <= n; k++) {
+    const i = (base + k + n) % n, p = st.seats[i];
+    if (!p || i === mySeat) continue;
+    const away = !p.connected || p.sitOut, dim = away || p.folded || (st.tourney && p.chips === 0) || (!p.inHand && st.stage !== 'waiting');
+    const out_ = st.tourney && p.chips === 0 && !(p.inHand && !p.folded && st.stage !== 'showdown'); // 토너먼트 탈락 (예전엔 '0'·'자리비움'으로만 보여 헷갈림)
+    const act = out_ ? '탈락' : away ? '자리비움' : p.lastAction || (p.allIn ? '올인' : '');
+    out.push(`<div class="sb${dim ? ' dim' : ''}${st.toAct === i ? ' turn' : ''}"><b>${esc(p.name)}</b><span>${(p.chips).toLocaleString()}${p.bet ? ` · <i>${p.bet.toLocaleString()}</i>` : ''}</span><em>${esc(act)}</em></div>`);
+  }
+  el.innerHTML = out.join('');
+  // 8~9명이면 칸이 화면 밖으로 넘침(가로 스크롤, 스크롤바 숨김) → 지금 차례인 칸이 보이게 맞춤
+  const tc = el.querySelector('.sb.turn');
+  if (tc && (tc.offsetLeft < el.scrollLeft || tc.offsetLeft + tc.offsetWidth > el.scrollLeft + el.clientWidth)) el.scrollLeft = Math.max(0, tc.offsetLeft - (el.clientWidth - tc.offsetWidth) / 2);
+}
+
+// ---------- 채팅 ----------
+let chatUnread = 0;
+const chatLine = m => `<div class="cm${m.seat === mySeat && m.seat >= 0 ? ' mine' : ''}"><b>${esc(m.name)}</b><span>${esc(m.text)}</span></div>`;
+function addChat(m, quiet) {
+  const log = $('#chatLog');
+  log.insertAdjacentHTML('beforeend', chatLine(m));
+  while (log.children.length > 80) log.firstChild.remove();
+  log.scrollTop = log.scrollHeight;
+  if (quiet) return;
+  if ($('#chatPanel').classList.contains('hidden')) {
+    chatUnread++; $('#chatBadge').textContent = chatUnread > 9 ? '9+' : chatUnread; $('#chatBadge').classList.remove('hidden');
+    // 채팅창이 닫혀 있으면 잠깐 말풍선으로
+    const el = document.createElement('div'); el.className = 'peek'; el.innerHTML = chatLine(m);
+    $('#chatPeek').append(el); setTimeout(() => el.classList.add('out'), 3800); setTimeout(() => el.remove(), 4400);
+    while ($('#chatPeek').children.length > 3) $('#chatPeek').firstChild.remove();
+  }
+}
+socket.on('chatLog', list => { $('#chatLog').innerHTML = ''; list.forEach(m => addChat(m, true)); });
+socket.on('chat', m => addChat(m));
+$('#chatBtn').onclick = () => {
+  const open = $('#chatPanel').classList.toggle('hidden') === false;
+  document.body.classList.toggle('panelOpen', open);
+  if (open) { chatUnread = 0; $('#chatBadge').classList.add('hidden'); $('#chatLog').scrollTop = 1e9; setTimeout(() => $('#chatIn').focus(), 50); }
+};
+$('#chatForm').onsubmit = e => {
+  e.preventDefault(); const t = $('#chatIn').value.trim(); if (!t) return;
+  socket.emit('chat', { text: t }); $('#chatIn').value = '';
+};
+// 채팅 입력 중엔 단축키(Space 카드 보기 등)가 먹지 않게
+$('#chatIn').addEventListener('keydown', e => e.stopPropagation());
+$('#chatIn').addEventListener('keyup', e => e.stopPropagation());
+
+// ---------- 핸드 기록·통계 ----------
+let histData = null, histTab = 'hands';
+$('#histBtn').onclick = () => { $('#histPanel').classList.remove('hidden'); document.body.classList.add('panelOpen'); $('#histBody').innerHTML = '<p class="hpEmpty">불러오는 중…</p>'; socket.emit('history'); };
+$('#histClose').onclick = () => { $('#histPanel').classList.add('hidden'); document.body.classList.toggle('panelOpen', !$('#chatPanel').classList.contains('hidden')); };
+document.querySelectorAll('#histPanel .hpHead [data-tab]').forEach(b => b.onclick = () => {
+  histTab = b.dataset.tab; document.querySelectorAll('#histPanel .hpHead [data-tab]').forEach(x => x.classList.toggle('on', x === b)); renderHist();
+});
+socket.on('history', d => { histData = d; renderHist(); });
+const n0 = v => Number(v || 0).toLocaleString();
+const pct = (a, b) => (b ? Math.round((a / b) * 100) + '%' : '-');
+const cc = c => (c ? cardChip(c) : '<i class="mc back">?</i>');
+const ACT = { sb: 'SB', bb: 'BB', fold: '폴드', check: '체크', call: '콜', bet: '벳', raise: '레이즈', allin: '올인' };
+const ST = { preflop: '프리플랍', flop: '플랍', turn: '턴', river: '리버' };
+function renderHist() {
+  const body = $('#histBody'); if (!histData) return;
+  if (histTab === 'stats') {
+    const rows = histData.stats.slice().sort((a, b) => b.hands - a.hands);
+    if (!rows.length) { body.innerHTML = '<p class="hpEmpty">아직 끝난 핸드가 없어요</p>'; return; }
+    const bb100 = r => (r.hands ? ((r.netBB || 0) / r.hands) * 100 : 0);
+    body.innerHTML = `<div class="sttWrap"><table class="stt"><tr><th>이름</th><th>핸드</th><th title="자발적으로 팟에 돈을 넣은 비율">VPIP</th><th title="프리플랍 레이즈 비율">PFR</th><th title="남이 먼저 레이즈했을 때 다시 레이즈한 비율">3B</th><th title="내 오픈 레이즈에 3벳이 들어왔을 때 폴드한 비율">3B폴드</th><th title="프리플랍 레이즈한 사람이 플랍에서 먼저 벳한 비율">C벳</th><th title="플랍 이후 (벳+레이즈)/콜">AF</th><th title="플랍을 본 핸드 중 쇼다운까지 간 비율">WTSD</th><th title="쇼다운 승률">W$SD</th><th title="100핸드당 빅블라인드 손익">bb/100</th><th>손익</th></tr>` +
+      rows.map(r => `<tr${r.name === histData.me ? ' class="me"' : ''}><td>${esc(r.name)}</td><td>${r.hands}</td><td>${pct(r.vpip, r.hands)}</td><td>${pct(r.pfr, r.hands)}</td><td>${pct(r.threeBet, r.threeBetOpp ?? r.hands)}</td><td>${pct(r.f3b, r.f3bOpp)}</td><td>${pct(r.cbet, r.cbetOpp)}</td><td>${r.calls ? (r.bets / r.calls).toFixed(1) : r.bets ? '∞' : '-'}</td><td>${pct(r.wtsd, r.sawFlop)}</td><td>${pct(r.wsd, r.wtsd)}</td><td class="${bb100(r) >= 0 ? 'pos' : 'neg'}">${bb100(r) >= 0 ? '+' : ''}${bb100(r).toFixed(0)}</td><td class="${r.net >= 0 ? 'pos' : 'neg'}">${r.net >= 0 ? '+' : ''}${n0(r.net)}</td></tr>`).join('') +
+      '</table></div><p class="hpNote">VPIP 자발적 참여율 · PFR 프리플랍 레이즈율 · 3B 3벳률(오픈 레이즈를 받았을 때 다시 레이즈) · 3B폴드 내 오픈에 3벳이 오면 폴드한 비율 · C벳 프리플랍 레이저가 플랍에서 먼저 벳한 비율 · AF 공격성(플랍 이후 벳·레이즈÷콜) · WTSD 플랍 본 핸드 중 쇼다운 비율 · W$SD 쇼다운 승률 · bb/100 100핸드당 빅블라인드 손익 (핸드 수가 적으면 오차가 큼)</p>';
+    return;
+  }
+  const hs = histData.hands.slice().reverse();
+  if (!hs.length) { body.innerHTML = '<p class="hpEmpty">아직 끝난 핸드가 없어요</p>'; return; }
+  body.innerHTML = hs.map((h, hi) => {
+    const P = Object.fromEntries(h.players.map(p => [p.seat, p]));
+    const nm = s => esc(P[s]?.name || '?');
+    // 포지션: 버튼부터 시계방향 순서로 SB·BB 다음 UTG … CO
+    const order = h.players.map(p => p.seat).sort((x, y) => ((x - h.dealer + 9) % 9) - ((y - h.dealer + 9) % 9));
+    const mid = order.filter(s => s !== h.dealer && s !== h.sbSeat && s !== h.bbSeat);
+    const NAMES = { 1: ['UTG'], 2: ['UTG', 'CO'], 3: ['UTG', 'HJ', 'CO'], 4: ['UTG', 'LJ', 'HJ', 'CO'], 5: ['UTG', 'UTG+1', 'LJ', 'HJ', 'CO'], 6: ['UTG', 'UTG+1', 'UTG+2', 'LJ', 'HJ', 'CO'] }[mid.length] || [];
+    const POS = { [h.dealer]: 'BTN', [h.sbSeat]: 'SB', [h.bbSeat]: 'BB' }; mid.forEach((s, i) => (POS[s] = NAMES[i] || ''));
+    if (order.length === 2) POS[h.dealer] = 'BTN/SB';
+    const pos = s => POS[s] || '';
+    const bbOf = v => { const x = v / h.bb; return (Math.round(x * 10) / 10).toString().replace(/\.0$/, '') + 'BB'; };
+    const total = h.results ? h.results.pots.reduce((a, p) => a + p.amount, 0) : 0;
+    const winners = [...new Set((h.results?.pots || []).flatMap(p => p.winners))].map(nm).join(', ');
+    const me = h.players.find(p => p.me);
+    const myNet = me && me.end != null ? me.end - me.stack : null;
+    // 스트리트별 액션 + 베팅 크기(팟 대비·스택 대비) + 플랍 시작 시 SPR
+    const left = Object.fromEntries(h.players.map(p => [p.seat, p.stack])), folded = new Set();
+    let lines = '', cur = '', potAt = 0;
+    h.actions.forEach(a => {
+      if (a.st !== cur) {
+        cur = a.st;
+        const nb = { preflop: 0, flop: 3, turn: 4, river: 5 }[a.st];
+        let extra = '';
+        if (a.st !== 'preflop') {
+          const live = h.players.filter(p => !folded.has(p.seat)).map(p => left[p.seat]).sort((x, y) => y - x);
+          const eff = live.length > 1 ? live[1] : live[0] || 0;
+          extra = ` <span class="spr">팟 ${n0(a.pot)} · SPR ${a.pot ? (eff / a.pot).toFixed(1) : '-'}</span>`;
+        }
+        lines += `<div class="hst">${ST[a.st] || a.st}${nb ? ' ' + h.board.slice(0, nb).map(cc).join('') : ''}${extra}</div>`;
+      }
+      left[a.seat] -= a.amount; if (a.type === 'fold') folded.add(a.seat);
+      let size = '';
+      const isCall = a.type === 'call' || (a.type === 'allin' && a.amount <= (a.toCall || 0));
+      if (['bet', 'raise', 'allin', 'call'].includes(a.type) && a.amount > 0) {
+        const parts = [];
+        if (a.st === 'preflop') parts.push(isCall ? `${bbOf(a.amount)} 콜` : `${bbOf(a.to)}까지`); // 프리플랍은 BB 단위
+        else if (a.pot > 0) parts.push(`팟의 ${Math.round((a.amount / a.pot) * 100)}%`);
+        if (a.stack) parts.push(`스택의 ${Math.round((a.amount / a.stack) * 100)}%`);
+        if (isCall && a.pot > 0) parts.push(`필요 승률 ${Math.round((a.amount / (a.pot + a.amount)) * 100)}%`); // 팟 오즈
+        size = ` <span class="sz">${parts.join(' · ')}</span>`;
+      }
+      const amt = a.type === 'raise' || a.type === 'bet' || (a.type === 'allin' && a.to) ? ` ${n0(a.to)}` : a.amount ? ` ${n0(a.amount)}` : '';
+      lines += `<div class="ha"><span class="ps">${pos(a.seat)}</span><b>${nm(a.seat)}</b> ${ACT[a.type] || a.type}${amt}${size}</div>`;
+    });
+    if (h.board.length > (h.actions.some(a => a.st === 'river') ? 5 : h.actions.some(a => a.st === 'turn') ? 4 : h.actions.some(a => a.st === 'flop') ? 3 : 0)) lines += `<div class="hst">보드 ${h.board.map(cc).join('')}</div>`; // 올인 뒤 깔린 카드
+    const res = (h.results?.pots || []).map(p => `<div class="hr">🏆 ${p.winners.map(nm).join(', ')} ${n0(p.amount)}${p.hand ? ' · ' + esc(p.hand) : ''}</div>`).join('');
+    const ppl = h.players.map(p => `<div class="hp${p.me ? ' me' : ''}"><span class="ps">${pos(p.seat)}</span><b>${esc(p.name)}</b> ${n0(p.stack)} ${p.hole.map(cc).join('')}${p.end != null ? ` <span class="${p.end - p.stack >= 0 ? 'pos' : 'neg'}">${p.end - p.stack >= 0 ? '+' : ''}${n0(p.end - p.stack)}</span>` : ''}</div>`).join('');
+    return `<details${hi === 0 ? ' open' : ''}><summary><span>#${h.no}</span> ${n0(h.sb)}/${n0(h.bb)} · 팟 ${n0(total)} · ${winners || '-'}${myNet != null ? ` <span class="${myNet >= 0 ? 'pos' : 'neg'}">${myNet >= 0 ? '+' : ''}${n0(myNet)}</span>` : ''}</summary><div class="hbody">${ppl}${lines}${res}</div></details>`;
+  }).join('');
+}

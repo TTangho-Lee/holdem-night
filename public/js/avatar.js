@@ -1,0 +1,298 @@
+// 실사 아바타 (Microsoft Rocketbox, MIT) — 기존 Character의 포즈 계산 결과로 뼈대를 움직임
+import * as THREE from 'three';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+
+export const PLAYER_AVATARS = ['Male_Adult_02', 'Female_Adult_01', 'Male_Adult_04', 'Female_Adult_04', 'Male_Adult_06',
+  'Female_Adult_12', 'Male_Adult_09', 'Female_Adult_15', 'Male_Adult_12', 'Male_Adult_16'];
+export const DEALER_AVATAR = 'Male_Adult_08';
+
+const isMobile = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+const qp = (location.search.match(/[?&]q=(low|mid|high)/) || [])[1];
+let saved = null; try { saved = localStorage.getItem('hn_quality'); } catch (e) {}
+// 화질은 두 단계: 'mid'(화면에는 '높음') / 'low'(낮음). 예전 'high'는 'mid'로 취급
+const q0 = qp || (['low', 'mid', 'high'].includes(saved) ? saved : null) || 'mid';
+export const QUALITY = q0 === 'high' ? 'mid' : q0;
+export const avatarsEnabled = QUALITY !== 'low';
+
+const cache = {};
+const texLoader = new THREE.TextureLoader();
+let maxAniso = 4;
+export function setAnisotropy(n) { maxAniso = n; }
+
+const pending = [];
+function tex(url, srgb) {
+  const t = new THREE.Texture();
+  pending.push(texLoader.loadAsync(url).then(x => { t.image = x.image; t.needsUpdate = true; }).catch(() => {}));
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = Math.min(4, maxAniso);
+  return t;
+}
+
+export function loadAvatar(name) {
+  if (cache[name]) return cache[name];
+  const base = `/avatars/${name}/`;
+  const loader = new FBXLoader(new THREE.LoadingManager()); // 기본 매니저를 건드리면 다른 텍스처까지 막힘
+  // FBX 안의 원본 텍스처 경로(.tga)는 무시하고 변환해 둔 파일을 씀
+  loader.manager.setURLModifier(u => (/\.(tga|png|jpe?g|dds|tif|bmp)$/i.test(u) ? 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' : u));
+  cache[name] = loader.loadAsync(base + 'model.fbx').then(obj => {
+    const normal = QUALITY === 'high';
+    const mats = {};
+    const make = part => {
+      if (mats[part]) return mats[part];
+      if (part === 'opacity') {
+        mats[part] = new THREE.MeshStandardMaterial({ map: tex(base + 'opacity.webp', true), roughness: 0.8, alphaTest: 0.35, side: THREE.DoubleSide, alphaToCoverage: true });
+      } else {
+        mats[part] = new THREE.MeshStandardMaterial({
+          map: tex(`${base}${part}_color.jpg`, true),
+          normalMap: normal ? tex(`${base}${part}_normal.jpg`, false) : null,
+          roughness: part === 'head' ? 0.55 : 0.8, metalness: 0,
+        });
+      }
+      return mats[part];
+    };
+    obj.traverse(m => {
+      if (!m.isMesh) return;
+      const list = Array.isArray(m.material) ? m.material : [m.material];
+      const next = list.map(x => make(/opacity/i.test(x.name) ? 'opacity' : /head/i.test(x.name) ? 'head' : 'body'));
+      m.material = Array.isArray(m.material) ? next : next[0];
+      m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
+    });
+    // 텍스처까지 다 받은 뒤에 보여줌 (검은 실루엣 방지)
+    const mine = pending.splice(0);
+    return Promise.all(mine).then(() => obj);
+  });
+  return cache[name];
+}
+
+const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
+const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
+const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _q3 = new THREE.Quaternion(), _pq = new THREE.Quaternion();
+const _e = new THREE.Euler();
+const SCALE = 0.0105;
+const ARM_BONES = /Forearm|_Hand|Finger/; // 1인칭: 아래팔·손만 (위팔까지 보이면 화면을 크게 가림)
+
+function setWorldQuat(bone, qW) {
+  bone.parent.getWorldQuaternion(_pq);
+  bone.quaternion.copy(_pq.invert().multiply(qW));
+  bone.updateMatrixWorld(true);
+}
+function rotateWorld(bone, axisW, ang) {
+  bone.getWorldQuaternion(_q3);
+  _q2.setFromAxisAngle(axisW, ang);
+  setWorldQuat(bone, _q2.multiply(_q3));
+}
+function aim(bone, child, targetW) {
+  bone.getWorldPosition(_a); child.getWorldPosition(_b);
+  const cur = _b.sub(_a).normalize(), want = _c.copy(targetW).sub(_a).normalize();
+  _q.setFromUnitVectors(cur, want);
+  bone.getWorldQuaternion(_q3);
+  setWorldQuat(bone, _q.multiply(_q3));
+}
+
+export class AvatarBody {
+  constructor(src, { firstPerson = false, back = 0.07 } = {}) {
+    const model = this.model = SkeletonUtils.clone(src);
+    model.scale.setScalar(SCALE);
+    model.updateMatrixWorld(true);
+    const B = this.B = {};
+    model.traverse(o => { if (o.isBone) B[o.name.replace('Bip01_', '')] = o; });
+    this.rest = new Map();
+    this.restRel = new Map(); // 모델 기준 휴식 자세 방향
+    const mq = model.getWorldQuaternion(new THREE.Quaternion()).invert();
+    for (const b of Object.values(B)) {
+      this.rest.set(b, b.quaternion.clone());
+      this.restRel.set(b, mq.clone().multiply(b.getWorldQuaternion(new THREE.Quaternion())));
+    }
+    const P = n => B[n].getWorldPosition(new THREE.Vector3());
+    this.len = {
+      thigh: P('L_Thigh').distanceTo(P('L_Calf')), calf: P('L_Calf').distanceTo(P('L_Foot')),
+      ua: P('L_UpperArm').distanceTo(P('L_Forearm')), fa: P('L_Forearm').distanceTo(P('L_Hand')),
+    };
+    // 손의 기준 좌표계(손가락 방향 z, 손등 y) 대비 손 뼈의 휴식 방향
+    this.handOff = {};
+    for (const [k, S] of [['r', 'R'], ['l', 'L']]) {
+      const h = P(`${S}_Hand`), z = P(`${S}_Finger2`).sub(h).normalize();
+      const idx = P(`${S}_Finger1`), pky = P(`${S}_Finger4`);
+      const x = (k === 'l' ? pky.sub(idx) : idx.sub(pky));
+      x.addScaledVector(z, -x.dot(z)).normalize();
+      const y = z.clone().cross(x);
+      const canon = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+      this.handOff[k] = canon.invert().multiply(this.restRel.get(B[`${S}_Hand`]));
+    }
+    // 앉은 자세: 골반 위치 (의자 좌판 위)
+    const pelvis = P('Pelvis');
+    model.position.set(-pelvis.x, 0.585 - pelvis.y, -back - pelvis.z); // 의자 깊숙이 앉아 몸이 테이블 레일과 겹치지 않게
+    this.extraLean = 0;
+    if (firstPerson) this.splitFirstPerson();
+  }
+
+  // 1인칭: 팔만 보이고, 머리·몸통은 그림자만
+  splitFirstPerson() {
+    const meshes = [];
+    this.model.traverse(m => { if (m.isSkinnedMesh) meshes.push(m); });
+    for (const m of meshes) {
+      const g = m.geometry, si = g.attributes.skinIndex, sw = g.attributes.skinWeight;
+      const bones = m.skeleton.bones;
+      // 팔뚝에 조금이라도 붙은 정점까지 포함 → 잘린 끝이 팔꿈치 너머 소매 속으로 들어가 단면이 보이지 않게
+      const isArm = i => { let best = 0, bi = 0, fw = 0; for (let j = 0; j < 4; j++) { const w = sw.getComponent(i, j), b = bones[si.getComponent(i, j)]; if (w > best) { best = w; bi = si.getComponent(i, j); } if (/Forearm/.test(b.name)) fw += w; } return ARM_BONES.test(bones[bi].name) || fw > 0.04; };
+      const armV = new Uint8Array(g.attributes.position.count);
+      for (let i = 0; i < armV.length; i++) armV[i] = isArm(i) ? 1 : 0;
+      const idx = g.index ? g.index.array : [...Array(g.attributes.position.count).keys()];
+      const groups = g.groups.length ? g.groups : [{ start: 0, count: idx.length, materialIndex: 0 }];
+      const keep = [], newGroups = [];
+      for (const gr of groups) {
+        const s = keep.length;
+        for (let t = gr.start; t < gr.start + gr.count; t += 3) {
+          if (armV[idx[t]] && armV[idx[t + 1]] && armV[idx[t + 2]]) keep.push(idx[t], idx[t + 1], idx[t + 2]);
+        }
+        newGroups.push({ start: s, count: keep.length - s, materialIndex: gr.materialIndex });
+      }
+      const ag = g.clone(); ag.setIndex(keep); ag.clearGroups(); newGroups.forEach(x => ag.addGroup(x.start, x.count, x.materialIndex));
+      const ds = mm => { const c = mm.clone(); c.side = THREE.DoubleSide; return c; }; // 소매 안쪽이 비어 보이지 않게 양면
+      const arms = new THREE.SkinnedMesh(ag, Array.isArray(m.material) ? m.material.map(ds) : ds(m.material));
+      arms.position.copy(m.position); arms.quaternion.copy(m.quaternion); arms.scale.copy(m.scale); // FBX 메시는 -90° 회전돼 있음
+      arms.bind(m.skeleton, m.bindMatrix); arms.frustumCulled = false; arms.castShadow = false;
+      m.parent.add(arms);
+      const hide = mm => { const c = mm.clone(); c.colorWrite = false; c.depthWrite = false; return c; };
+      m.material = Array.isArray(m.material) ? m.material.map(hide) : hide(m.material);
+    }
+  }
+
+  // 머리 기준 점 (도형 머리 좌표계의 오프셋을 실사 머리에 맞춰 변환)
+  headPoint(ch, off) {
+    const hb = this.B.Head;
+    const q = hb.getWorldQuaternion(new THREE.Quaternion()).multiply(this.restRel.get(hb).clone().invert());
+    const p = hb.getWorldPosition(new THREE.Vector3()).add(off.clone().add(v3(0, -0.01, -0.05)).applyQuaternion(q));
+    return ch.root.worldToLocal(p);
+  }
+
+  // 손바닥 중심과 손바닥이 향하는 방향 (캐릭터 root 기준)
+  palm(ch, k) {
+    const S = k === 'r' ? 'R' : 'L', B = this.B;
+    const h = B[`${S}_Hand`].getWorldPosition(new THREE.Vector3()), f = B[`${S}_Finger2`].getWorldPosition(new THREE.Vector3());
+    const p = h.lerp(f, 0.7);
+    const q = ch.arms[k].hand.group.getWorldQuaternion(new THREE.Quaternion());
+    const n = v3(0, -1, 0).applyQuaternion(q);
+    const inv = ch.root.getWorldQuaternion(new THREE.Quaternion()).invert();
+    return { p: ch.root.worldToLocal(p), n: n.applyQuaternion(inv) };
+  }
+
+  // 가운뎃손가락 끝 (루트 기준) — 칩을 손가락 끝으로 밀 때 사용
+  fingertip(ch, k) {
+    const S = k === 'r' ? 'R' : 'L', B = this.B;
+    const a = B[`${S}_Finger21`], b = B[`${S}_Finger22`];
+    if (!a || !b) return this.palm(ch, k).p;
+    const pa = a.getWorldPosition(new THREE.Vector3()), pb = b.getWorldPosition(new THREE.Vector3());
+    return ch.root.worldToLocal(pb.clone().add(pb.sub(pa)));
+  }
+
+  drive(ch, C, t, dt) {
+    const B = this.B, root = ch.root;
+    for (const [b, q] of this.rest) b.quaternion.copy(q);
+    this.model.updateMatrixWorld(true);
+    const rq = root.getWorldQuaternion(new THREE.Quaternion());
+    const X = v3(1, 0, 0).applyQuaternion(rq), Y = v3(0, 1, 0).applyQuaternion(rq), Z = v3(0, 0, 1).applyQuaternion(rq);
+    const L = this.len;
+
+    // 상체 숙이기 (팔이 안 닿으면 조금 더 숙임)
+    const lean = C.lean + this.extraLean;
+    rotateWorld(B.Spine, X, lean * 0.3);
+    rotateWorld(B.Spine1, X, lean * 0.35);
+    rotateWorld(B.Spine2, X, lean * 0.35);
+    const qLean = new THREE.Quaternion().setFromAxisAngle(v3(1, 0, 0), lean);
+    const headQ = (f, bone) => rq.clone().multiply(qLean).multiply(_q2.setFromEuler(_e.set(C.headPitch * f, C.headYaw * f, C.headRoll * f, 'YXZ'))).multiply(this.restRel.get(bone));
+    setWorldQuat(B.Neck, headQ(0.4, B.Neck));
+    setWorldQuat(B.Head, headQ(1, B.Head));
+
+    // 다리: 앉은 자세
+    for (const [S, sx] of [['L', 1], ['R', -1]]) {
+      const hip = B[`${S}_Thigh`].getWorldPosition(new THREE.Vector3());
+      const kneeS = hip.clone().addScaledVector(Z, L.thigh * 0.96).addScaledVector(Y, 0.03).addScaledVector(X, sx * 0.04);
+      const ankleS = kneeS.clone().addScaledVector(Y, -L.calf * 0.97).addScaledVector(Z, 0.08);
+      // 일어선 자세: 다리를 거의 곧게 (무릎 살짝 앞으로)
+      const st = Math.min(1, C.stand || 0);
+      const kneeU = hip.clone().addScaledVector(Y, -L.thigh * 0.97).addScaledVector(Z, 0.07).addScaledVector(X, sx * 0.03);
+      const ankleU = kneeU.clone().addScaledVector(Y, -L.calf * 0.97).addScaledVector(Z, -0.03);
+      const knee = kneeS.lerp(kneeU, st), ankle = ankleS.lerp(ankleU, st);
+      aim(B[`${S}_Thigh`], B[`${S}_Calf`], knee);
+      aim(B[`${S}_Calf`], B[`${S}_Foot`], ankle);
+      setWorldQuat(B[`${S}_Foot`], rq.clone().multiply(this.restRel.get(B[`${S}_Foot`])));
+    }
+
+    // 팔: 2본 IK + 손 방향 + 손가락
+    let deficit = 0;
+    for (const [k, S, sx] of [['r', 'R', -1], ['l', 'L', 1]]) {
+      const up = B[`${S}_UpperArm`], fore = B[`${S}_Forearm`], hand = B[`${S}_Hand`];
+      const Sp = up.getWorldPosition(new THREE.Vector3());
+      // 실제 손은 도형 손보다 길어서 손목을 손 길이 차이만큼 뒤로 (손끝 위치를 맞춤)
+      const canonW = ch.arms[k].hand.group.getWorldQuaternion(new THREE.Quaternion());
+      let T = root.localToWorld(C[k + 'H'].clone()).addScaledVector(v3(0, 0, 1).applyQuaternion(canonW), -0.055);
+      const d = T.clone().sub(Sp); let dist = d.length();
+      const max = (L.ua + L.fa) * 0.995;
+      if (dist > max) { deficit = Math.max(deficit, dist - max); d.setLength(max); dist = max; T = Sp.clone().add(d); }
+      if (dist < 0.08) { d.setLength(0.08); dist = 0.08; T = Sp.clone().add(d); }
+      const dir = d.clone().normalize();
+      const x = (L.ua * L.ua - L.fa * L.fa + dist * dist) / (2 * dist);
+      const h = Math.sqrt(Math.max(0, L.ua * L.ua - x * x));
+      const lift = C.cardLift || 0; // 카드 볼 때는 팔꿈치를 옆으로 벌려 팔뚝이 테이블에 낮게 깔리게
+      const pole = v3(sx * (0.9 + 0.9 * lift), -1 + 0.6 * lift, -0.35).applyQuaternion(rq).normalize();
+      const perp = pole.sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
+      const E = Sp.clone().addScaledVector(dir, x).addScaledVector(perp, h);
+      aim(up, fore, E);
+      aim(fore, hand, T);
+      // 손 방향: 기존 손 그룹 방향을 그대로 따름
+      const want = canonW.clone().multiply(this.handOff[k]);
+      // 손목 비틀림의 절반을 아래팔이 나눠 가짐 (사탕 포장지 꼬임 방지)
+      const foreW = fore.getWorldQuaternion(new THREE.Quaternion());
+      const loc = foreW.clone().invert().multiply(want);
+      const axis = hand.position.clone().normalize();
+      const p = axis.multiplyScalar(axis.dot(v3(loc.x, loc.y, loc.z)));
+      const twist = new THREE.Quaternion(p.x, p.y, p.z, loc.w).normalize();
+      const half = new THREE.Quaternion().slerp(twist, 0.5);
+      setWorldQuat(fore, foreW.multiply(half));
+      setWorldQuat(hand, want);
+      // 손가락 굽힘 (손 기준 x축)
+      // 손가락: 손가락마다 따로 움직임 (검지는 덜, 새끼는 더 굽는 자연스러운 층, 마디별 굽힘, 미세한 꼼지락)
+      const ax = v3(1, 0, 0).applyQuaternion(canonW), ay = v3(0, 1, 0).applyQuaternion(canonW), az = v3(0, 0, 1).applyQuaternion(canonW);
+      const curl = C[k + 'Curl'], tap = k === 'r' ? C.tap : 0;
+      const shuf = Math.min(1, C[k + 'Shuf'] || 0), grip = Math.min(1, C[k + 'Grip'] || 0), guard = Math.min(1, C[k + 'Guard'] || 0);
+      const sd = ch.seed || 0, tapW = Math.min(1, Math.max(0, (tap - 0.2) / 0.6)), live = 1 - Math.max(shuf, grip, tapW); // tapW: 톡톡 시작·끝에 손가락이 한 프레임에 툭 바뀌지 않게 섞음 (예전엔 0.5를 넘는 순간 전환)
+      const GRIP = [0.95, 1.05, 1.12, 1.18], GUARD = [0.12, 0.2, 0.3, 0.42];
+      for (let f = 1; f <= 4; f++) {
+        // 기본: 굽힘 층 + 손가락마다 다른 속도의 미세 움직임
+        let c = curl * (0.82 + 0.09 * (f - 1)) + 0.04 * (f - 1) + live * 0.05 * Math.sin(t * (0.7 + f * 0.23) + sd * 3 + f * 1.7);
+        // 카드 지킬 때: 손가락을 살짝 둥글게 세움
+        c += (GUARD[f - 1] - c) * guard;
+        // 잔 쥘 때: 네 손가락이 잔을 감쌈 (새끼 쪽이 더 깊게)
+        c += (GRIP[f - 1] * (globalThis.__world?.gripK ?? 0.62) - c) * grip;
+        // 칩 셔플: 검지·중지가 번갈아 칩을 들어 올리고, 약지·새끼는 칩 더미를 감쌈
+        if (shuf > 0) {
+          // 칩 리플 셔플 주기(2.4초)에 맞춤: 0.2~0.5 두 더미를 엄지·새끼로 눌러 합침, 0.62~1 검지·중지로 위 절반을 들어 옆으로
+          const p = (t / 2.4) % 1, sq = Math.sin(Math.PI * Math.min(1, Math.max(0, (p - 0.15) / 0.4)));
+          const lift = Math.sin(Math.PI * Math.min(1, Math.max(0, (p - 0.6) / 0.4)));
+          const tgt = f <= 2 ? 0.55 - 0.35 * lift + (f === 2 ? 0.05 : 0) : 0.7 + (f === 4 ? 0.25 : 0.12) * sq;
+          c += (tgt - c) * shuf;
+        }
+        let m1 = c * 1.25, m2 = c * 0.8;
+        if (tapW > 0) { const tc = -Math.max(0, Math.sin(t * 16 - (f - 1) * 0.9)) * 0.7 + 0.15; c += (tc - c) * tapW; m1 += (0.2 - m1) * tapW; m2 += (0.15 - m2) * tapW; }
+        // 손가락 벌림: 편 손은 살짝 벌어지고 쥔 손은 모임
+        const spread = (0.07 - 0.06 * Math.min(1, c)) * (f - 2.5) * (1 - grip);
+        rotateWorld(B[`${S}_Finger${f}`], ay, sx * spread);
+        rotateWorld(B[`${S}_Finger${f}`], ax, c * 0.75);
+        rotateWorld(B[`${S}_Finger${f}1`], ax, m1 * 0.8);
+        rotateWorld(B[`${S}_Finger${f}2`], ax, m2 * 0.75);
+      }
+      // 엄지: 쥘 때·셔플할 때 손가락 쪽으로 마주 보게(대립), 평소엔 살짝 벌어져 쉼
+      const th = k === 'r' ? C.thumb : (C.lThumb || 0);
+      const sqz = shuf ? Math.sin(Math.PI * Math.min(1, Math.max(0, (((t / 2.4) % 1) - 0.15) / 0.4))) : 0;
+      const opp = Math.max(grip * 0.8, shuf * (0.6 + 0.3 * sqz), guard * 0.2);
+      rotateWorld(B[`${S}_Finger0`], az, -sx * opp * 0.35);
+      rotateWorld(B[`${S}_Finger01`], az, -sx * (curl * 0.5 + opp * 0.3));
+      rotateWorld(B[`${S}_Finger02`], az, -sx * (curl * 0.4 + opp * 0.35));
+      if (th) rotateWorld(B[`${S}_Finger0`], ax, -th * 0.5);
+    }
+    const want = Math.min(0.45, deficit * 4);
+    this.extraLean += (want - this.extraLean) * (1 - Math.exp(-dt * (want > this.extraLean ? 12 : 5)));
+  }
+}

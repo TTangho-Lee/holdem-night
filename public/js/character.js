@@ -1,0 +1,669 @@
+import * as THREE from 'three';
+
+const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
+export const TABLE_Y = 0.78;
+
+// 좌석 로컬 좌표 (캐릭터가 +z 방향으로 테이블을 바라봄, 오른손 = -x)
+// 테이블 층 높이: 원목 레일(가장 높음) > 펠트 > 음료 칸(한 단 내려감)
+export const RAIL_Y = TABLE_Y + 0.05, LEDGE_Y = TABLE_Y - 0.012;
+// 좌석 로컬 좌표: 레일 0.22~0.34 / 음료 칸 0.34~0.48 / 플레이어 칸(펠트) 0.48~0.75 / 베팅 라인 0.75
+export const SEAT = {
+  cards: v3(0.02, TABLE_Y, 0.57),
+  cardYaw: 0.04, // 거의 세로로 놓음 (사진 참고)
+  stack: v3(0.24, TABLE_Y, 0.555),   // 칩은 왼쪽 (손이 닿는 거리)
+  shuffle: v3(-0.17, TABLE_Y, 0.59), // 칩 셔플은 오른쪽 (세로 화면에서도 보이게 안쪽으로)
+  bet: v3(-0.04, TABLE_Y, 0.9), // 베팅 라인 너머 (손으로 밀다가 놓으면 칩이 미끄러져 이 자리에 멈춤)
+  reach: v3(-0.04, TABLE_Y, 0.8), // 손이 실제로 닿는 베팅 지점
+  mug: v3(0.4, LEDGE_Y + 0.003, 0.41), // 칩 집으러 가는 왼손 경로에서 떨어지게 바깥쪽
+  button: v3(0.24, TABLE_Y, 0.88),
+  restR: v3(-0.18, RAIL_Y + 0.045, 0.36), // 손가락이 레일 안쪽 모서리 너머로 걸침 (레일을 뚫지 않게)
+  restL: v3(0.18, RAIL_Y + 0.045, 0.36),
+};
+
+const UA = 0.34, FA = 0.33; // 위팔/아래팔 길이
+const SKINS = ['#f1c7a3', '#e0ac7e', '#c68857', '#8d5a3b', '#f5d6bd', '#b97a51'];
+
+function mat(color, rough = 0.8) { return new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: 0 }); }
+function shade(hex, f) { const c = new THREE.Color(hex); c.multiplyScalar(f); return c; }
+function setShadow(o) { o.traverse(m => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } }); }
+
+const easeIO = u => (u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2);
+const seg = (u, a, b) => Math.min(1, Math.max(0, (u - a) / (b - a)));
+const lerpV = (a, b, t) => a.clone().lerp(b, t);
+
+export class Character {
+  constructor({ color = '#3a6ea5', seed = 0, isSelf = false, dealer = false } = {}) {
+    this.isSelf = isSelf;
+    this.dealer = dealer;
+    this.rest = { r: SEAT.restR, l: SEAT.restL };
+    this.root = new THREE.Group();
+    this.held = { peek: false, shuffle: false, tap: false, board: false };
+    this.oneShot = null;
+    this.look = { yaw: 0, pitch: 0 }; // 사용자가 보는 방향 / 다른 사람을 쳐다보는 방향
+    this.blinkT = 2 + Math.random() * 3;
+    this.seed = seed;
+    const skin = SKINS[seed % SKINS.length];
+    const shirt = mat(color, 0.9);
+    const skinM = mat(skin, 0.65);
+    this.skinM = skinM;
+
+    // 몸통
+    this.spine = new THREE.Group();
+    this.spine.position.set(0, 0.52, -0.08);
+    this.root.add(this.spine);
+    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.26, 6, 14), shirt);
+    torso.position.y = 0.27; torso.scale.set(1.18, 1, 0.78);
+    this.spine.add(torso);
+    // 조끼/옷깃 디테일
+    const vest = new THREE.Mesh(new THREE.CapsuleGeometry(0.172, 0.2, 6, 14, 1), mat(shade(color, 0.45), 0.9));
+    vest.position.set(0, 0.25, 0.004); vest.scale.set(1.19, 1, 0.8);
+    vest.geometry.clearGroups();
+    this.spine.add(vest); vest.visible = dealer || seed % 3 === 0;
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.022, 8, 18), mat('#eeeeee'));
+    collar.rotation.x = Math.PI / 2; collar.position.y = 0.5;
+    this.spine.add(collar);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.1, 12), skinM);
+    neck.position.y = 0.52; this.spine.add(neck);
+    // 허벅지/다리 (테이블 아래)
+    const pants = mat(shade(color, 0.3), 0.9);
+    for (const sx of [-1, 1]) {
+      this.legs = this.legs || [];
+      const th = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.32, 4, 10), pants);
+      th.rotation.x = Math.PI / 2; th.position.set(sx * 0.1, 0.52, 0.12);
+      this.root.add(th);
+      const sh = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.38, 4, 10), pants);
+      sh.position.set(sx * 0.1, 0.28, 0.3); this.root.add(sh);
+      this.legs.push(th, sh);
+    }
+
+    // 머리
+    this.head = new THREE.Group();
+    this.head.position.set(0, 0.56, 0);
+    this.spine.add(this.head);
+    this.headParts = new THREE.Group();
+    this.head.add(this.headParts);
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.15, 24, 18), skinM);
+    skull.position.y = 0.14; skull.scale.set(0.95, 1.08, 1);
+    this.headParts.add(skull);
+    const jaw = new THREE.Mesh(new THREE.SphereGeometry(0.115, 18, 12), skinM);
+    jaw.position.set(0, 0.075, 0.03); jaw.scale.set(1, 0.8, 1);
+    this.headParts.add(jaw);
+    for (const sx of [-1, 1]) {
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.03, 10, 8), skinM);
+      ear.position.set(sx * 0.142, 0.135, 0); ear.scale.set(0.5, 1, 0.8);
+      this.headParts.add(ear);
+    }
+    this.eyes = [];
+    const white = mat('#fbfbf6', 0.3), pupil = mat('#1a1410', 0.2);
+    for (const sx of [-1, 1]) {
+      const e = new THREE.Group();
+      e.position.set(sx * 0.052, 0.16, 0.122);
+      const w = new THREE.Mesh(new THREE.SphereGeometry(0.028, 14, 10), white);
+      w.scale.set(1, 1, 0.6);
+      const p = new THREE.Mesh(new THREE.SphereGeometry(0.014, 10, 8), pupil);
+      p.position.z = 0.016;
+      e.add(w, p);
+      this.headParts.add(e);
+      this.eyes.push(e);
+      const brow = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.011, 0.012), mat('#2a1a10'));
+      brow.position.set(sx * 0.052, 0.205, 0.128); brow.rotation.z = sx * -0.12;
+      this.headParts.add(brow);
+    }
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.026, 12, 10), mat(shade(skin, 0.92), 0.6));
+    nose.position.set(0, 0.12, 0.148); nose.scale.set(0.9, 1.1, 1.1);
+    this.headParts.add(nose);
+    const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.008, 0.01), mat('#5a2520'));
+    mouth.position.set(0, 0.072, 0.132);
+    this.headParts.add(mouth);
+    if (dealer) {
+      const hm = mat('#1c120c', 0.95);
+      const hair = new THREE.Mesh(new THREE.SphereGeometry(0.155, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), hm);
+      hair.position.y = 0.155; hair.scale.set(0.98, 1.05, 1.04); hair.rotation.x = -0.2;
+      this.headParts.add(hair);
+      const bow = new THREE.Group();
+      for (const sx of [-1, 1]) {
+        const w = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.05, 4), mat('#111'));
+        w.rotation.z = sx * Math.PI / 2; w.position.x = sx * 0.025; bow.add(w);
+      }
+      bow.position.set(0, 0.47, 0.13); this.spine.add(bow);
+    } else this.addHeadwear(seed, color);
+
+    // 눈 위치 (1인칭 카메라 장착점)
+    this.eye = new THREE.Object3D();
+    this.eye.position.set(0, 0.17, 0.1);
+    this.eye.rotation.y = Math.PI;
+    this.head.add(this.eye);
+
+    // 팔
+    this.arms = {};
+    for (const [k, sx] of [['r', -1], ['l', 1]]) {
+      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.046, UA, 12), shirt);
+      const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.047, 12, 10), shirt);
+      const fore = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.036, FA, 12), seed % 2 ? skinM : shirt);
+      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.03, 12), mat('#eeeeee'));
+      const shoulderBall = new THREE.Mesh(new THREE.SphereGeometry(0.062, 12, 10), shirt);
+      const hand = this.makeHand(skinM, sx);
+      this.root.add(upper, elbow, fore, cuff, shoulderBall, hand.group);
+      this.arms[k] = {
+        sx, upper, elbow, fore, cuff, shoulderBall, hand,
+        shoulderLocal: v3(sx * 0.205, 0.44, 0),
+      };
+    }
+
+    // 포즈 상태
+    const idle = this.idlePose(0);
+    this.cur = this.clonePose(idle);
+    setShadow(this.root);
+    if (isSelf) {
+      // 1인칭: 머리/몸통은 숨기고(그림자는 유지) 팔만 보이게
+      const hide = o => { o.traverse(m => { if (m.isMesh) { m.material = m.material.clone(); m.material.colorWrite = false; m.material.depthWrite = false; } }); };
+      hide(this.headParts);
+      this.spine.children.forEach(c => { if (c !== this.head) hide(c); });
+      Object.values(this.arms).forEach(a => hide(a.shoulderBall));
+      this.legs.forEach(hide);
+    }
+  }
+
+  addHeadwear(seed, color) {
+    const kind = seed % 5;
+    const hairCol = ['#2b1b10', '#6b4423', '#111', '#a0522d', '#d9c08a'][(seed * 7) % 5];
+    const hm = mat(hairCol, 0.95);
+    if (kind === 0 || kind === 3) {
+      const hair = new THREE.Mesh(new THREE.SphereGeometry(0.155, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), hm);
+      hair.position.y = 0.15; hair.scale.set(0.98, 1.1, 1.04); hair.rotation.x = -0.25;
+      this.headParts.add(hair);
+    }
+    if (kind === 1) { // 페도라
+      const hat = mat('#2b2622', 0.8);
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.015, 24), hat);
+      brim.position.y = 0.25;
+      const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 0.13, 20), hat);
+      crown.position.y = 0.32;
+      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.141, 0.141, 0.028, 20), mat('#7a1620'));
+      band.position.y = 0.275;
+      this.headParts.add(brim, crown, band);
+    } else if (kind === 2) { // 비니
+      const b = new THREE.Mesh(new THREE.SphereGeometry(0.158, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), mat(shade(color, 0.7), 1));
+      b.position.y = 0.16; b.scale.set(1, 1.15, 1);
+      const pom = new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 8), mat('#eee', 1));
+      pom.position.y = 0.33;
+      this.headParts.add(b, pom);
+    } else if (kind === 3) { // 선글라스
+      const g = mat('#0c0c0c', 0.1);
+      for (const sx of [-1, 1]) {
+        const lens = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.035, 0.01), g);
+        lens.position.set(sx * 0.052, 0.163, 0.15);
+        this.headParts.add(lens);
+      }
+      const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.008, 0.008), g);
+      bridge.position.set(0, 0.175, 0.152); this.headParts.add(bridge);
+    } else if (kind === 4) { // 캡모자
+      const cap = mat(shade(color, 1.2), 0.9);
+      const top = new THREE.Mesh(new THREE.SphereGeometry(0.156, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), cap);
+      top.position.y = 0.17;
+      const bill = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.012, 18, 1, false, -Math.PI / 2, Math.PI), cap);
+      bill.position.set(0, 0.19, 0.12); bill.scale.set(1, 1, 0.9); bill.rotation.x = 0.1;
+      this.headParts.add(top, bill);
+    }
+  }
+
+  makeHand(skinM, sx) {
+    const group = new THREE.Group();
+    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.028, 0.085), skinM);
+    palm.position.z = 0.03;
+    group.add(palm);
+    const fingers = [];
+    for (let i = 0; i < 4; i++) {
+      const piv = new THREE.Group();
+      piv.position.set((i - 1.5) * 0.019, 0, 0.072);
+      const f = new THREE.Mesh(new THREE.CapsuleGeometry(0.0085, 0.04, 3, 6), skinM);
+      f.rotation.x = Math.PI / 2; f.position.z = 0.026;
+      piv.add(f); group.add(piv); fingers.push(piv);
+    }
+    const tp = new THREE.Group();
+    tp.position.set(-sx * 0.045, -0.002, 0.035);
+    const th = new THREE.Mesh(new THREE.CapsuleGeometry(0.01, 0.035, 3, 6), skinM);
+    th.rotation.x = Math.PI / 2; th.position.z = 0.02;
+    tp.rotation.y = -sx * 0.6;
+    tp.add(th); group.add(tp);
+    return { group, fingers, thumb: tp };
+  }
+
+  // ---------- 포즈 ----------
+  idlePose(t) {
+    const br = Math.sin(t * 1.4 + this.seed) * 0.014; // 호흡
+    const sway = Math.sin(t * 0.37 + this.seed * 2) * 0.012 + Math.sin(t * 0.83 + this.seed) * 0.005; // 손이 가만히 굳어 있지 않게
+    const fid = Math.sin(t * 0.6 + this.seed * 3); // 손가락 꼼지락
+    return {
+      lean: 0.12 + br + (this.dealer ? 0.04 * Math.sin(t * 0.31 + 1) : 0),
+      headPitch: (this.isSelf ? 0.42 : 0.18) + this.look.pitch,
+      // 딜러는 가만히 굳어 있지 않게 천천히 테이블을 둘러보고 몸무게를 옮김
+      headYaw: this.look.yaw + (this.baseYaw || 0) + (this.dealer ? 0.35 * Math.sin(t * 0.21 + this.seed) + 0.12 * Math.sin(t * 0.53) : this.isSelf ? 0 : 0.14 * Math.sin(t * 0.17 + this.seed)),
+      headRoll: Math.sin(t * 0.5 + this.seed) * 0.03,
+      rH: this.rest.r.clone().add(v3(sway, Math.max(0, Math.sin(t * 0.29 + this.seed)) * 0.012, Math.sin(t * 0.47 + this.seed) * 0.01)),
+      lH: this.rest.l.clone().add(v3(-sway, Math.max(0, Math.sin(t * 0.31 + this.seed * 1.7)) * 0.012, Math.sin(t * 0.41 + this.seed * 2) * 0.01)),
+      rPitch: 0, lPitch: this.dealer ? -0.15 : 0, rRoll: 0, lRoll: this.dealer ? (this.deckRoll ?? 2.4) : 0, // 딜러 왼손: 손바닥을 위로 돌려 덱을 받치고 손가락이 덱 옆을 감쌈 // 딜러 왼손은 덱을 쥐도록 손바닥을 안쪽·위로
+      rCurl: 0.35 + 0.12 * fid, lCurl: this.dealer ? (this.deckCurl ?? 0.45) : 0.35 - 0.12 * fid, thumb: this.dealer ? 0.3 + 0.3 * Math.max(0, Math.sin(t * 1.1)) : 0, // 딜러는 엄지로 덱 모서리를 만지작
+      cardLift: 0, mugHeld: 0, stand: 0, fwd: 0, shiftZ: 0, shuffle: 0, rShuf: 0, lShuf: 0, rGrip: 0, lGrip: 0, rGuard: 0, lGuard: 0, tap: 0, push: 0, cardPush: 0, cardHide: 0, shiftX: 0, lThumb: 0,
+    };
+  }
+
+  clonePose(p) {
+    const o = { ...p };
+    o.rH = p.rH.clone(); o.lH = p.lH.clone();
+    return o;
+  }
+
+  play(name, extra) {
+    if (name === 'path') { this.oneShot = { name, t: 0, dur: extra.dur, extra }; return; }
+    // 새 동작을 하면 이전 동작(칩 셔플·손가락 톡톡·보드 보기)은 멈춤
+    this.held.shuffle = false; this.held.tap = false; this.held.board = false;
+    if (name === 'arms') name = 'win';
+    const dur = { pushin: 1.6, check: 1.6, call: 1.6, raise: 1.8, allin: 2.2, fold: 1.5, win: 2.4, nod: 1.0, shake: 1.1, think: 3.2, drink: 2.8, throw: 1.5, punish: 5.0, fist: 1.6, clap: 2.0, slap: 1.2, cool: 1.8, rake: 1.8 }[name];
+    if (!dur) return;
+    // 베팅 동작이 이미 진행 중이면(상태 변경으로 먼저 시작됨) 새로 시작하지 않고 이어서 → 칩이 손에서 떨어지지 않음
+    const BET = ['call', 'raise', 'allin'], o = this.oneShot;
+    if (o && BET.includes(name) && BET.includes(o.name) && o.t < o.dur * 0.6) {
+      o.t = o.t / o.dur * dur; o.dur = dur; o.name = name; o.extra = extra; return;
+    }
+    if (o && o.name === name && o.t < o.dur * 0.3) return; // 같은 동작 중복 호출
+    this.oneShot = { name, t: 0, dur, extra };
+  }
+
+  headPoint(off) {
+    if (this.body) return this.body.headPoint(this, off);
+    this.root.updateMatrixWorld(true);
+    const p = this.head.localToWorld(off.clone());
+    return this.root.worldToLocal(p);
+  }
+
+  update(dt, t) {
+    const P = this.idlePose(t);
+    const H = this.held;
+    if (H.tap && !H.peek) {
+      const tb = this.tapB || [-0.17, 0.055, 0.53]; P.rH = v3(tb[0], TABLE_Y + tb[1], tb[2]); P.rCurl = 0; P.tap = 1; P.lean = 0.18; // 카드 오른쪽 테이블을 두드림
+    }
+    if (H.shuffle && !H.peek) {
+      const ph = (t / 2.4) % 1, bob = ph > 0.2 && ph < 0.5 ? Math.sin((ph - 0.2) / 0.3 * Math.PI) * 0.012 : ph > 0.62 ? Math.sin((ph - 0.62) / 0.38 * Math.PI) * 0.02 : 0;
+      P.rH = SEAT.shuffle.clone().add(v3(0, (this.shufY ?? 0.06) + bob, -0.015)); P.rCurl = this.shufC ?? 0.5; P.rPitch = this.shufP ?? 0; 
+      P.rRoll = -0.1; P.shuffle = 1; P.rShuf = 1; P.lean = 0.22; // 손바닥은 칩 위, 손가락은 칩 앞쪽 테이블에 닿음
+      P.headPitch += 0.1;
+    }
+    if (H.board && !H.peek) { P.lean = 0.32; P.headPitch += 0.08; } // 보드 보려고 몸을 앞으로
+    if (H.peek) {
+      // 사진 참고: 왼손은 세워서 왼쪽을 가리고, 오른손 엄지로 가까운 쪽 가장자리를 두 장 같이 들어 휘게 함
+      P.lean = 0.3; P.headPitch += this.isSelf ? 0.06 : 0.36; P.headYaw *= 0.3;
+      // 영상 참고: 왼손은 세워서 카드 왼쪽을 덮듯 가리고(손바닥이 카드 쪽), 오른손은 오른쪽 아래 모서리에 얹어 엄지로 들어 올림
+      if (this.body) {
+        const o = this.isSelf ? 0.02 : 0; // 내 시점: 손을 조금 더 벌려서 카드 모서리(숫자·무늬)가 가리지 않게
+        const R = this.peekR || { o: [-0.075, 0.05, -0.06], p: -0.3, r: 0.5, c: 0.6 }, L = this.peekL || { o: [0.085, 0.06, -0.03], p: 0.0, r: 1.4, c: 0.15 }; // 손은 카드 위를 감싸고 손가락이 카드를 뚫지 않게 (관통 검사로 맞춤)
+        // 오른손은 왼손과 좌우 대칭 (카드 중심 기준)
+        // 내 시점: 손은 카드 양옆 바깥·약간 앞쪽(테이블 안쪽)에 세워 가리고, 카드는 손보다 내 쪽으로 당겨 들춤 → 손이 카드를 가리지 않음
+        const dx = this.isSelf ? (this.peekDX ?? 0.02) : o * 3.4, dz = this.isSelf ? (this.peekDZ ?? 0.1) : -o * 1.6;
+        P.rH = SEAT.cards.clone().add(v3(-(L.o[0] + dx), L.o[1] + 0.008, L.o[2] + dz)); P.rRoll = -L.r; P.rPitch = L.p; P.rCurl = L.c; P.thumb = 0;
+        P.lH = SEAT.cards.clone().add(v3(L.o[0] + dx, L.o[1], L.o[2] + dz)); P.lRoll = L.r; P.lPitch = L.p; P.lCurl = L.c;
+        P.rGuard = P.lGuard = 1; // 카드 지키는 손: 손가락을 둥글게 세움
+      } else if (this.isSelf) {
+        // 화질 낮음(도형 손) 내 시점: 실사 손과 같은 배치 — 두 손을 카드 양옆 바깥·테이블 쪽에 대칭으로 세움
+        // (예전엔 오른손이 카드 앞을 가로질러 엄지가 숫자·무늬를 가림)
+        P.rH = SEAT.cards.clone().add(v3(-0.11, 0.06, 0.07)); P.rRoll = -1.35; P.rPitch = 0.2; P.rCurl = 0.7; P.thumb = 0;
+        P.lH = SEAT.cards.clone().add(v3(0.11, 0.06, 0.07)); P.lRoll = 1.35; P.lPitch = 0.2; P.lCurl = 0.7;
+      } else {
+        P.rH = SEAT.cards.clone().add(v3(-0.085, 0.045, -0.1)); P.rPitch = 0.15; P.rRoll = -1.1; P.rCurl = 0.75; P.thumb = 1;
+        P.lH = SEAT.cards.clone().add(v3(0.085, 0.06, -0.02)); P.lRoll = 1.35; P.lPitch = 0.2; P.lCurl = 0.7;
+      }
+      P.cardLift = 1;
+    }
+    const os = this.oneShot;
+    const osName = os?.name;
+    if (os) {
+      os.t += dt;
+      const u = Math.min(1, os.t / os.dur);
+      this.applyOneShot(os, u, P, t);
+      // 손을 쓰는 동작은 고개가 손(칩·카드)을 따라감
+      const follow = { pushin: 'l', call: 'l', raise: 'l', allin: 'l', check: 'r', fold: 'r', rake: 'l', slap: 'r', path: 'r' }[os.name];
+      if (follow) {
+        const h = P[follow + 'H'], hy = 1.17, dz = Math.max(0.05, h.z), dx = h.x;
+        const yaw = Math.atan2(dx, dz), pitch = Math.atan2(hy - h.y, Math.hypot(dx, dz));
+        const w = Math.sin(u * Math.PI) * (this.isSelf ? 0.15 : 0.6);
+        P.headYaw += (yaw - P.headYaw) * w;
+        P.headPitch += (pitch * 0.9 - P.headPitch) * w;
+      }
+      if (os.t >= os.dur) this.oneShot = null;
+    }
+    // 손목이 잡힘 (딜러): 오른손이 잡힌 자리로 끌려가고 몸이 앞으로 쏠림, 맞을 때마다 움찔
+    if (this.grabbed) {
+      const G = this.grabbed; G.t += dt;
+      const inA = easeIO(seg(G.t, 0, 0.45)), outA = easeIO(seg(G.t, G.dur - 0.5, G.dur)), k = inA * (1 - outA);
+      if (G.t >= G.dur) this.grabbed = null;
+      else {
+        this.root.updateMatrixWorld(true);
+        const loc = this.root.worldToLocal(G.Mw.clone());
+        P.rH = lerpV(P.rH, loc.add(v3(0, 0.03, 0)), k); P.rCurl = 0.55; P.rRoll = 0.6;
+        P.lean = (P.lean || 0) + 0.35 * k; P.shiftZ = (G.pull || 0.2) * k;
+        P.rH.x += Math.sin(G.t * 40) * 0.004 * k; // 빼려고 버둥
+        P.headYaw += 0.25 * k * Math.sin(G.t * 3);
+      }
+    }
+    // 움찔: 맞은 순간 고개를 돌리며 뒤로 젖히고 어깨를 움츠림 (딜링 중이어도 덧붙여 적용)
+    if (this.flinch) {
+      const F = this.flinch; F.t += dt;
+      const x = F.t / 1.1;
+      if (x >= 1) this.flinch = null;
+      else {
+        const k = x < 0.12 ? x / 0.12 : Math.pow(1 - (x - 0.12) / 0.88, 2); // 순간 확 → 천천히 원래대로
+        P.headYaw += F.side * 0.5 * k; P.headPitch -= 0.22 * k; P.lean = (P.lean || 0) - 0.16 * k;
+        P.rH = P.rH.clone().add(v3(0, 0.05 * k, -0.04 * k)); P.lH = P.lH.clone().add(v3(0, 0.05 * k, -0.04 * k)); // 손도 몸 쪽으로 움찔
+      }
+    }
+    // 동작이 바뀌는 순간(시작·중단·전환) 목표 위치가 뚝 바뀌면, 이전 목표에서 0.35초에 걸쳐 이어 감
+    // → 손이 순간이동하지 않고, 이동 중엔 살짝 들어 올려 카드·칩 위를 넘어감
+    const sig = (os ? os.name + (os.extra === undefined ? '' : '*') : '') + (H.tap ? 't' : '') + (H.shuffle ? 's' : '') + (H.peek ? 'p' : '') + (H.board ? 'b' : '');
+    this.trans ||= {}; this.prevT ||= {};
+    for (const k of ['rH', 'lH']) {
+      const raw = P[k].clone(), prev = this.prevT[k];
+      if (prev && sig !== this.prevSig && prev.distanceTo(raw) > 0.03 && !(os && os.name === 'path')) {
+        this.trans[k] = { from: (this.trans[k]?.cur || prev).clone(), t: 0 };
+      }
+      const T = this.trans[k];
+      if (T) {
+        T.t += dt;
+        const x = Math.min(1, T.t / 0.35), w = x * x * (3 - 2 * x);
+        const d = T.from.distanceTo(raw);
+        P[k] = T.from.clone().lerp(raw, w); P[k].y += Math.sin(w * Math.PI) * Math.min(0.04, d * 0.3);
+        T.cur = P[k].clone();
+        if (x >= 1) this.trans[k] = null;
+      }
+      this.prevT[k] = raw;
+    }
+    this.prevSig = sig;
+    // 1인칭 시점: 몸 동작 때문에 카메라가 하늘로 튀지 않게 (마실 때는 고개를 젖힘)
+    if (this.isSelf) P.headPitch = Math.max(P.headPitch, osName === 'drink' ? 0.0 : 0.3 + this.look.pitch);
+    // 부드럽게 따라가기
+    const C = this.cur;
+    const a = 1 - Math.exp(-dt * (os && (os.name === 'punish' || os.name === 'throw') ? 30 : 9)); // 내려치기·던지기는 빠르게 따라감
+    for (const k of Object.keys(P)) {
+      if (k === 'rH' || k === 'lH') C[k].lerp(P[k], a);
+      else if (k === 'cardHide' || k === 'cardPush') C[k] = P[k];
+      else C[k] += (P[k] - C[k]) * a;
+    }
+    this.apply(C, t, dt);
+  }
+
+  applyOneShot(os, u, P, t) {
+    const S = SEAT;
+    const restR = P.rH.clone(), restL = P.lH.clone();
+    const stackTop = (this.stackPos || S.stack).clone().add(v3(0.0, 0.07, -0.05));
+    switch (os.name) {
+      case 'check': {
+        // 손을 뻗어 카드 옆 테이블을 두 번 노크 → 다시 레일 위로 (뻗고 돌아오는 동작을 따로 보간)
+        const a = easeIO(seg(u, 0, 0.25)), c = easeIO(seg(u, 0.72, 1));
+        const kb = this.knockB || [-0.13, 0.06, 0.53], knock = v3(kb[0], TABLE_Y + kb[1] + 0.06 * Math.abs(Math.sin(seg(u, 0.27, 0.7) * Math.PI * 2)), kb[2]); // 카드 옆 펠트 위 (음료칸이 아니라)
+        P.rH = lerpV(lerpV(restR, knock, a), restR, c);
+        P.rCurl = 1; P.lean = 0.1 + 0.1 * a * (1 - c); P.rPitch = -0.2 * a * (1 - c);
+        break;
+      }
+      case 'call':
+      case 'raise': {
+        const big = os.name === 'raise';
+        const a = easeIO(seg(u, 0, 0.3)), b = easeIO(seg(u, 0.32, 0.7)), c = easeIO(seg(u, 0.78, 1));
+        // 칩이 왼쪽에 있으므로 왼손으로 집어서 밀기
+        let h = lerpV(restL, stackTop, a);
+        h.y += Math.sin(a * Math.PI) * 0.08 * (1 - b); // 레일에서 칩으로 갈 때 옆의 맥주잔을 넘어가게 들어 올림 (예전엔 손가락이 잔을 관통)
+        h = lerpV(h, S.reach.clone().add(v3(0.04, 0.052, -0.1)), b); // 베팅 자리까지 손으로 직접 밀어 놓음
+        h = lerpV(h, restL, c); h.y += Math.sin(c * Math.PI) * 0.05; // 돌아올 때 카드 위로 손을 들어서
+        P.lH = h; P.lCurl = 0.6;
+        P.push = b * (1 - c);
+        P.lean = 0.14 + (big ? 0.35 : 0.22) * b * (1 - c);
+        if (big) P.headPitch -= 0.25 * Math.sin(c * Math.PI); // 레이즈 뒤 고개를 들었다가 끝날 때 제자리로 (예전엔 든 채 끝나 동작이 끝나는 순간 고개가 툭 떨어져 1인칭 화면이 꺾였음)
+        break;
+      }
+      case 'allin': {
+        const a = easeIO(seg(u, 0, 0.25)), b = easeIO(seg(u, 0.3, 0.65)), c = easeIO(seg(u, 0.8, 1));
+        const sL = (this.stackPos || S.stack).clone().add(v3(0.1, 0.05, -0.05)), sR = (this.stackPos || S.stack).clone().add(v3(-0.08, 0.05, -0.08));
+        const eL = S.reach.clone().add(v3(0.12, 0.05, -0.06)), eR = S.reach.clone().add(v3(-0.1, 0.05, -0.06));
+        P.rH = lerpV(lerpV(lerpV(restR, sR, a), eR, b), restR, c);
+        P.lH = lerpV(lerpV(lerpV(restL, sL, a), eL, b), restL, c);
+        P.lH.y += Math.sin(a * Math.PI) * 0.08 * (1 - b); // 잔 넘어가기
+        P.rRoll = -0.9 * a * (1 - c); P.lRoll = 0.9 * a * (1 - c);
+        P.lean = 0.12 + 0.5 * b * (1 - c) + 0.1 * a;
+        P.headPitch -= 0.3 * b * (1 - c);
+        P.push = b * (1 - c);
+        break;
+      }
+      case 'fold': {
+        const a = easeIO(seg(u, 0, 0.3)), b = easeIO(seg(u, 0.32, 0.6)), c = easeIO(seg(u, 0.7, 1));
+        const cardsP = S.cards.clone().add(v3(0, 0.03, -0.06));
+        P.rH = lerpV(lerpV(lerpV(restR, cardsP, a), S.cards.clone().add(v3(0, 0.04, 0.28)), b), restR, c);
+        P.rCurl = 0.1;
+        P.cardPush = b;
+        P.cardHide = u > 0.62 ? 1 : 0;
+        P.lean = 0.15 + 0.15 * b * (1 - c) - 0.1 * c;
+        P.headYaw += 0.15 * Math.sin(seg(u, 0.6, 1) * Math.PI * 3) * (1 - c * 0.5);
+        break;
+      }
+      case 'win': {
+        const a = easeIO(seg(u, 0, 0.2)), b = easeIO(seg(u, 0.45, 0.65)), c = easeIO(seg(u, 0.8, 1));
+        const pump = Math.sin(seg(u, 0.15, 0.45) * Math.PI * 4) * 0.05;
+        const upR = v3(-0.32, 1.48 + pump, 0.05), upL = v3(0.32, 1.48 + pump, 0.05);
+        const potR = v3(-0.18, TABLE_Y + 0.04, 0.85), potL = v3(0.18, TABLE_Y + 0.04, 0.85);
+        P.rH = lerpV(lerpV(lerpV(restR, upR, a), potR, b), restR, c);
+        P.lH = lerpV(lerpV(lerpV(restL, upL, a), potL, b), restL, c);
+        P.rCurl = 1 - b; P.lCurl = 1 - b;
+        P.lean = 0.05 - 0.12 * a * (1 - b) + 0.4 * b * (1 - c);
+        P.headPitch -= 0.35 * a * (1 - b);
+        break;
+      }
+      case 'path': {
+        const ex = os.extra;
+        // 시작점은 '지금 손이 있는 곳' (이전 동작에서 이어서 움직이고, 순간이동하지 않게)
+        os.start ||= { r: this.cur.rH.clone(), l: this.cur.lH.clone() };
+        for (const k of ['r', 'l']) {
+          const pts = ex[k]; if (!pts) continue;
+          const all = [os.start[k], ...pts, k === 'r' ? restR : restL];
+          const n = all.length - 1, f = u * n, i = Math.min(n - 1, Math.floor(f));
+          P[k + 'H'] = lerpV(all[i], all[i + 1], easeIO(f - i));
+          if (ex.shift) { const e = Math.sin(Math.min(1, u * 1.15) * Math.PI) ** 0.5; P.shiftX = ex.shift * e; P[k + 'H'].x -= P.shiftX; } // 몸을 옆으로 옮긴 만큼 (경로는 원래 자리 기준)
+          P[k + 'Curl'] = ex.curl ?? 0.3;
+          if (ex.roll) P[k + 'Roll'] = ex.roll * (k === 'r' ? -1 : 1);
+        }
+        P.lean += (ex.lean ?? 0.25) * Math.sin(u * Math.PI);
+        if (ex.look) P.headPitch += ex.look * Math.sin(u * Math.PI);
+        break;
+      }
+      case 'fist': { // 주먹 불끈
+        const a = easeIO(seg(u, 0, 0.25)), c = easeIO(seg(u, 0.75, 1));
+        const pump = Math.sin(seg(u, 0.25, 0.75) * Math.PI * 3) * 0.07;
+        P.rH = lerpV(restR, v3(-0.2, 1.05 + pump, 0.25), a * (1 - c)); P.rCurl = 1; P.rPitch = 1.2 * a * (1 - c);
+        P.lean = 0.12 + 0.12 * a * (1 - c); P.headPitch -= 0.1 * a * (1 - c);
+        break;
+      }
+      case 'clap': {
+        const a = easeIO(seg(u, 0, 0.2)), c = easeIO(seg(u, 0.85, 1)), k = a * (1 - c);
+        const gap = 0.03 + Math.abs(Math.sin(u * Math.PI * 7)) * 0.09;
+        P.rH = lerpV(restR, v3(-gap, 1.02, 0.3), k); P.lH = lerpV(restL, v3(gap, 1.02, 0.3), k);
+        P.rRoll = -1.4 * k; P.lRoll = 1.4 * k; P.rCurl = 0.1; P.lCurl = 0.1;
+        P.lean = 0.05; P.headPitch -= 0.15 * k;
+        break;
+      }
+      case 'slap': { // 테이블 탕
+        const a = easeIO(seg(u, 0, 0.3)), b = seg(u, 0.3, 0.4), c = easeIO(seg(u, 0.7, 1));
+        const up = v3(-0.12, TABLE_Y + 0.28, 0.5), hit = v3(-0.1, TABLE_Y + 0.02, 0.55);
+        P.rH = lerpV(lerpV(lerpV(restR, up, a), hit, b), restR, c); P.rCurl = 0.05;
+        P.lean = 0.15 + 0.15 * b * (1 - c);
+        break;
+      }
+      case 'cool': { // 덤덤하게 끄덕 + 등 기대기
+        const k = easeIO(seg(u, 0, 0.3)) * (1 - easeIO(seg(u, 0.8, 1)));
+        P.lean = 0.12 - 0.18 * k; P.headPitch += 0.15 * Math.sin(seg(u, 0.3, 0.6) * Math.PI);
+        P.headYaw += 0.1 * k;
+        break;
+      }
+      case 'rake': { // 칩을 양팔로 끌어오기
+        const a = easeIO(seg(u, 0, 0.35)), b = easeIO(seg(u, 0.4, 0.75)), c = easeIO(seg(u, 0.8, 1));
+        const far = S.reach.clone().add(v3(0, 0.05, -0.05)), near = (this.stackPos || S.stack).clone().add(v3(0.06, 0.05, 0.06)); // 손가락이 펠트·잔에 닿지 않는 높이·위치
+        P.rH = lerpV(lerpV(lerpV(restR, far.clone().add(v3(-0.12, 0, 0)), a), near.clone().add(v3(-0.05, 0, 0)), b), restR, c);
+        P.lH = lerpV(lerpV(lerpV(restL, far.clone().add(v3(0.12, 0, 0)), a), near.clone().add(v3(0.1, 0, 0.03)), b), restL, c);
+        P.rRoll = -1.0 * a * (1 - c); P.lRoll = 1.0 * a * (1 - c); P.lean = 0.12 + 0.35 * a * (1 - b * 0.7);
+        break;
+      }
+      case 'pushin': { // 자기 앞의 칩·카드를 손가락으로 앞(가운데)으로 밀어 넣기
+        const ex = os.extra, k = ex.hand || 'l';
+        const a = easeIO(seg(u, 0, 0.3)), b = easeIO(seg(u, 0.32, 0.68)), c = easeIO(seg(u, 0.72, 1));
+        const rest = k === 'r' ? restR : restL;
+        const dir = ex.to.clone().sub(ex.from).setY(0).normalize();
+        const s0 = ex.from.clone().addScaledVector(dir, -0.09).add(v3(0, 0.06, 0)), s1 = ex.to.clone().addScaledVector(dir, -0.09).add(v3(0, 0.06, 0));
+        const h = lerpV(lerpV(lerpV(rest, s0, a), s1, b), rest, c); h.y += Math.sin(c * Math.PI) * 0.04;
+        P[k + 'H'] = h; P[k + 'Curl'] = 0.45; P.lean = 0.14 + 0.25 * a * (1 - c);
+        break;
+      }
+      case 'throw': {
+        // 쓰레기 던지기 (오른손): 어깨 뒤로 젖혀 → 앞으로 휙 (0.45에서 손을 펴며 놓음) → 제자리
+        const rest = P.rH.clone();
+        const wind = v3(-0.26, TABLE_Y + 0.42, 0.14), rel = v3(-0.1, TABLE_Y + 0.36, 0.66);
+        const a = easeIO(seg(u, 0, 0.32)), f = seg(u, 0.32, 0.47), c = easeIO(seg(u, 0.55, 1));
+        const fw = 1 - Math.pow(1 - f, 3); // 빠르게 뻗고 끝에서 멈춤
+        P.rH = lerpV(lerpV(lerpV(rest, wind, a), rel, fw), rest, c);
+        P.rCurl = u < 0.44 ? 0.85 : 0.85 - 0.75 * Math.min(1, (u - 0.44) / 0.06) * (1 - c) - 0.0; // 쥐고 있다가 놓을 때 쫙 폄
+        P.rPitch = -0.4 * a * (1 - fw) + 0.25 * fw * (1 - c); P.rRoll = -0.6;
+        P.lean = (P.lean || 0) - 0.08 * a * (1 - fw) + 0.18 * fw * (1 - c); // 젖혔다가 앞으로 실림
+        P.headPitch -= 0.05 * fw * (1 - c);
+        break;
+      }
+      case 'punish': {
+        // 배드비트 응징: 일어나 테이블 위로 몸을 숙이고 → 왼손으로 딜러 손목을 잡고 → 무기를 크게 치켜들어 한 번 힘껏 내려찍음 → 놓고 다시 앉음
+        const E = os.extra || {}, M = E.M || v3(0, TABLE_Y, 0.9), L = E.len || 0.35, T = os.t;
+        const st = easeIO(seg(T, 0, 0.8)) * (1 - easeIO(seg(T, 3.9, 4.9)));
+        const reach = easeIO(seg(T, 0.8, 1.4)) * (1 - easeIO(seg(T, 3.3, 3.8)));
+        const raise = easeIO(seg(T, 1.0, 1.95)) * (1 - easeIO(seg(T, 3.3, 3.9)));
+        // 한 번: 2.05~2.25 내려찍음(가속) → 2.25~2.9 찍은 채 누름 → 2.9~3.3 들어 올림
+        const strike = T < 2.05 ? 0 : T < 2.25 ? Math.pow((T - 2.05) / 0.2, 2) : T < 2.9 ? 1 : 1 - easeIO(seg(T, 2.9, 3.3));
+        const wind = easeIO(seg(T, 1.5, 2.05)) * (1 - strike); // 찍기 직전 더 크게 젖힘
+        P.stand = st; P.fwd = 0.38 * st; P.lean = 0.25 + 0.45 * reach - 0.2 * wind + 0.15 * strike;
+        const restL = P.lH.clone(), restR = P.rH.clone();
+        P.lH = lerpV(restL, M.clone().add(v3(0.03, 0.035, -0.05)), reach); P.lCurl = 0.3 + 0.6 * reach; P.lGrip = reach; P.lRoll = 0.4; P.lPitch = 0.2;
+        const hi = v3(-0.14, TABLE_Y + 0.66 + L * 0.35 + 0.12 * wind, Math.max(0.3, M.z * 0.45) - 0.12 * wind);
+        const hit = M.clone().add(v3(-0.02, 0.06 + L * 0.55, -L * 0.6));
+        P.rH = lerpV(lerpV(restR, hi, raise), hit, strike); P.rCurl = 0.9 * raise; P.rGrip = raise; P.rRoll = -0.9; P.rPitch = 0.3 * strike - 0.4 * (1 - strike) * raise;
+        this.punish = { raise, strike, M, L, weapon: E.weapon };
+        P.headPitch += 0.35 * reach; P.headYaw += Math.atan2(M.x, Math.max(0.2, M.z)) * 0.5 * reach;
+        if (T >= os.dur - 0.05) this.punish = null;
+        break;
+      }
+      case 'nod': P.headPitch += 0.22 * Math.sin(u * Math.PI * 4) * (1 - u); break;
+      case 'shake': P.headYaw += 0.35 * Math.sin(u * Math.PI * 4) * (1 - u * 0.6); break;
+      case 'think': {
+        const a = easeIO(seg(u, 0, 0.2)), c = easeIO(seg(u, 0.85, 1));
+        const chin = this.headPoint(v3(-0.01, 0.0, 0.13));
+        chin.y -= 0.05; chin.z += 0.02;
+        P.rH = lerpV(lerpV(restR, chin, a), restR, c);
+        P.rPitch = 1.2 * a * (1 - c); P.rRoll = -0.6 * a * (1 - c); P.rCurl = 0.8;
+        P.headRoll += 0.12 * a * (1 - c); P.headPitch -= 0.1 * a * (1 - c);
+        P.headYaw += 0.15 * Math.sin(t * 0.8) * a * (1 - c);
+        P.lean = 0.25;
+        break;
+      }
+      case 'drink': {
+        // 잔 옆(몸 쪽이 아닌 옆)에서 위로 다가가 잡고 → 레일보다 높이 똑바로 들어 올린 뒤 → 입으로 (내려놓을 땐 역순)
+        const m0 = (this.mugPos || S.mug).clone();
+        const grab = m0.clone().add(v3(this.mugGX ?? 0.065, this.mugGY ?? 0.065, 0)), above = grab.clone().add(v3(this.mugAX ?? 0.06, this.mugAY ?? 0.03, 0)), lift = grab.clone().add(v3(0, 0.15, -0.03)); // 잔 바깥쪽 옆에서 손바닥을 잔 쪽으로 세워 감싸 쥠 (엄지가 위)
+        const mouth = this.headPoint(this.isSelf ? v3(0.06, -0.09, 0.3) : v3(0.02, -0.01, 0.24)); // 내 시점: 잔을 입 아래·옆으로 (거품이 화면 가운데를 가리지 않게) // 잔 입구가 입에 닿도록 손은 입보다 아래·앞
+        if (this.mugCorr && this.useMugCorr) { const cc = this.mugCorr; grab.add(cc); above.add(cc); lift.add(cc); } // 손 안 잔 자리 = 컵홀더 잔 (월드에서 계산한 보정)
+        const back = grab.clone().add(v3(0.05, 0.01, -0.01)); // 놓은 뒤엔 잔에서 바깥쪽으로 손을 뺌
+        const over = m0.clone().add(v3(0.12, 0.22, -0.03)); // 잔 위를 높이 넘어 바깥쪽으로 → 옆에서 수평으로 다가가 감싸 쥠 (손마디가 잔 입구 위로 안 내려오게)
+        // 잡을 땐 C자로 오므린 손이 잔 바로 위에서 수직으로 내려와 감싸고, 놓을 땐 수직으로 들어 올려 뺌
+        const K = [[0, restL], [0.06, over], [0.11, above], [0.17, grab], [0.26, lift], [0.4, mouth], [0.66, mouth], [0.76, lift], [0.82, grab], [0.86, grab], [0.91, above], [0.95, over], [1, restL]];
+        let k = 0; while (k < K.length - 2 && u > K[k + 1][0]) k++;
+        const h = lerpV(K[k][1], K[k + 1][1], easeIO(seg(u, K[k][0], K[k + 1][0])));
+        const hold = easeIO(seg(u, 0.1, 0.17)) * (1 - easeIO(seg(u, 0.83, 0.87)));
+        P.lH = h; P.lRoll = (this.mugRoll ?? 1.8) * hold + 0.4 * (1 - hold) * Math.sin(Math.min(1, u * 8) * Math.PI / 2) * (u < 0.5 ? 1 : 0); P.lCurl = 0.3 + (this.mugCurl ?? 0.45) * easeIO(seg(u, 0.04, 0.11)) * (1 - easeIO(seg(u, 0.9, 0.96))); // 잔에 닿기 전에 손을 C자로 오므리고, 뺀 다음에 폄 (손가락이 잔 속으로 들어가지 않게)
+        P.lThumb = (this.mugThumb ?? 0) * hold;
+        P.lGrip = hold; // 손가락이 잔을 감싸 쥠
+        P.mugHeld = easeIO(seg(u, 0.15, 0.19)) * (1 - easeIO(seg(u, 0.81, 0.84))); // 손이 잔에 닿은 뒤 쥐고, 내려놓은 뒤 놓음
+        const b = easeIO(seg(u, 0.26, 0.4)), c = easeIO(seg(u, 0.66, 0.76));
+        P.headPitch -= (this.isSelf ? 0.5 : 0.6) * b * (1 - c); // 잔을 들어 올리면 고개를 젖히고, 내리면 원래대로
+        P.headYaw *= 1 - 0.8 * b * (1 - c);
+        P.lean = 0.1 - 0.12 * b * (1 - c);
+        break;
+      }
+    }
+  }
+
+  apply(C, t, dt) {
+    // 딜러: 멀리 있는 카드에 손이 닿도록 옆으로 한 걸음 옮김
+    this.basePos ||= this.root.position.clone();
+    if (this.dealer) {
+      this.root.position.x = this.basePos.x + (C.shiftX || 0);
+      this.root.position.z = this.basePos.z + (C.shiftZ || 0); // 손목이 잡혀 테이블 쪽으로 끌려옴
+    } else {
+      // 일어섬: 골반이 올라가고 테이블 쪽으로 다가감 (좌석 기준 +z가 테이블 방향)
+      this.root.position.y = this.basePos.y + (C.stand || 0) * 0.38;
+      this.root.position.z = this.basePos.z + (C.fwd || 0);
+    }
+    this.spine.rotation.x = C.lean;
+    this.head.rotation.set(C.headPitch, C.headYaw, C.headRoll, 'YXZ');
+    // 눈 깜빡임
+    this.blinkT -= dt;
+    const bl = this.blinkT < 0.12 ? 0.1 : 1;
+    if (this.blinkT < 0) this.blinkT = 2 + Math.random() * 4;
+    for (const e of this.eyes) e.scale.y = bl;
+
+    this.spine.updateMatrix();
+    for (const k of ['r', 'l']) {
+      const A = this.arms[k];
+      const S = A.shoulderLocal.clone().applyMatrix4(this.spine.matrix);
+      const T = C[k + 'H'].clone();
+      this.solveArm(A, S, T, C[k + 'Pitch'], C[k + 'Roll'], C[k + 'Curl'], k === 'r' ? C.tap : 0, t, k === 'r' ? C.thumb : (C.lThumb || 0));
+    }
+    if (this.body) this.body.drive(this, C, t, dt);
+  }
+
+  // 실사 아바타 장착: 기존 도형 몸은 숨기고(포즈 계산용으로만 유지) 아바타 뼈대를 움직임
+  attachBody(body) {
+    this.root.traverse(m => { if (m.isMesh) m.visible = false; });
+    this.body = body;
+    this.root.add(body.model);
+  }
+
+  solveArm(A, S, T, pitch, roll, curl, tap, t, thumb = 0) {
+    const d = T.clone().sub(S);
+    let dist = d.length();
+    const max = UA + FA - 0.002;
+    if (dist > max) { d.setLength(max); dist = max; T = S.clone().add(d); }
+    if (dist < 0.08) { d.setLength(0.08); dist = 0.08; T = S.clone().add(d); }
+    const dir = d.clone().normalize();
+    const x = (UA * UA - FA * FA + dist * dist) / (2 * dist);
+    const h = Math.sqrt(Math.max(0, UA * UA - x * x));
+    const pole = v3(A.sx * 0.9, -1, -0.35).normalize();
+    const perp = pole.sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
+    const E = S.clone().add(dir.clone().multiplyScalar(x)).add(perp.multiplyScalar(h));
+    place(A.upper, S, E);
+    place(A.fore, E, T);
+    A.elbow.position.copy(E);
+    A.shoulderBall.position.copy(S);
+    const fdir = T.clone().sub(E).normalize();
+    A.cuff.position.copy(T).addScaledVector(fdir, -0.03);
+    A.cuff.quaternion.setFromUnitVectors(v3(0, 1, 0), fdir);
+    // 손 방향
+    const f = fdir.clone(); f.y *= 0.25; f.normalize();
+    const z = f, xA = v3(0, 1, 0).cross(z).normalize(), y = z.clone().cross(xA);
+    const m = new THREE.Matrix4().makeBasis(xA, y, z);
+    const hq = new THREE.Quaternion().setFromRotationMatrix(m);
+    hq.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, 0, -roll))); // +roll = 손바닥이 몸 안쪽(가운데)을 향함
+    A.hand.group.position.copy(T);
+    A.hand.group.quaternion.copy(hq);
+    A.hand.fingers.forEach((fp, i) => {
+      let r = curl * 1.3;
+      if (tap > 0.5) r = -Math.max(0, Math.sin(t * 16 - i * 0.9)) * 0.7 + 0.15;
+      fp.rotation.x = r;
+    });
+    A.hand.thumb.rotation.x = curl * 0.6 - thumb * 0.9;
+    A.hand.thumb.position.y = -0.002 - thumb * 0.012;
+  }
+}
+
+const _up = new THREE.Vector3(0, 1, 0);
+function place(mesh, a, b) {
+  mesh.position.copy(a).add(b).multiplyScalar(0.5);
+  mesh.quaternion.setFromUnitVectors(_up, b.clone().sub(a).normalize());
+}

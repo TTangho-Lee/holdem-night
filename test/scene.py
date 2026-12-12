@@ -1,0 +1,36 @@
+import asyncio, subprocess, sys
+from playwright.async_api import async_playwright
+W,H = (int(x) for x in (sys.argv[1] if len(sys.argv)>1 else '960x540').split('x'))
+async def main():
+    async with async_playwright() as p:
+        b = await p.chromium.launch(args=['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist','--no-proxy-server'])
+        a = await b.new_page(viewport={'width':W,'height':H})
+        a.set_default_timeout(90000)
+        a.on('pageerror', lambda e: print('ERR',e))
+        a.on('console', lambda m: print('C',m.text[:200]) if m.type=='error' else None)
+        await a.goto('http://localhost:3000/?q=low', wait_until='commit'); await a.wait_for_selector('#createBtn')
+        await a.fill('#name','승호'); await a.click('#createBtn'); await a.wait_for_selector('#hud:not(.hidden)')
+        code = await a.inner_text('#roomCode b')
+        bot = subprocess.Popen(['node','test/bot.js',code], stdin=subprocess.PIPE, text=True)
+        def cmd(x): bot.stdin.write(x+'\n'); bot.stdin.flush()
+        async def shot(n, wait=4000):
+            await a.wait_for_timeout(wait); await a.screenshot(path=f'/tmp/v_{n}.png'); print('shot',n)
+        await a.wait_for_timeout(1500)
+        await a.evaluate("document.querySelector('#startBtn').click()")
+        await shot('1deal', 9000)
+        cmd('g peek'); await shot('2botpeek', 7000); cmd('goff peek')
+        await a.dispatch_event('#peekBtn','pointerdown'); await shot('3selfpeek', 6000); await a.dispatch_event('#peekBtn','pointerup')
+        await a.evaluate("document.querySelector('#callBtn').click()"); await a.wait_for_timeout(1500); cmd('a check'); await shot('3bflop', 9000)
+        cmd('g shuffle'); await shot('4shuffle', 6000); cmd('goff shuffle')
+        cmd('g think'); await shot('5think', 5000)
+        cmd('g drink'); await shot('6drink', 7000)
+        await a.evaluate("document.querySelector('#callBtn').click()")  # SB call
+        await a.wait_for_timeout(1500)
+        cmd('a raise 60'); await shot('7botraise', 4000)
+        await a.evaluate("document.querySelector('#callBtn').click()")
+        await shot('8flop', 9000)
+        cmd('a allin'); await shot('9allin', 5000)
+        await a.evaluate("document.querySelector('#callBtn').click()")
+        await shot('10showdown', 16000)
+        bot.kill(); await b.close()
+asyncio.run(main())
