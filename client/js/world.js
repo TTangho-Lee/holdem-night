@@ -447,8 +447,10 @@ class SeatView {
   }
   handWorld(k) {
     const ch = this.char;
-    if (ch.body) return this.group.localToWorld(ch.body.palm(ch, k).p);
-    return this.group.localToWorld(ch.cur[k + 'H'].clone());
+    // palm·cur 좌표는 캐릭터 root 기준 (일어서거나 앞으로 나오면 root가 자리 group에서 움직임)
+    ch.root.updateWorldMatrix(true, false);
+    if (ch.body) return ch.root.localToWorld(ch.body.palm(ch, k).p);
+    return ch.root.localToWorld(ch.cur[k + 'H'].clone());
   }
 
   update(dt, t) {
@@ -1622,23 +1624,42 @@ export class World {
     if (!sv || !sv.char || !D) return;
     const p = sv.group.getWorldPosition(v3()), d = (D.basePos || D.root.position).clone();
     const dir = p.clone().sub(d).setY(0), dist = dir.length(); dir.normalize();
-    const Mw = d.clone().addScaledVector(dir, Math.max(0.55, Math.min(1.0, dist * 0.42))); Mw.y = TABLE_Y + 0.02;
+    // 찍을 자리(딜러 손등): 응징하는 사람이 일어나 몸을 숙여 닿는 거리(최대 약 0.95m) 안에서 고르고,
+    // 나머지는 딜러가 손목을 끌려와 채움. 늘 펠트 위(가장자리에서 10cm 안쪽)에 오게 함 → 테이블 밖 허공에 피가 튀지 않음
+    const Mw = p.clone().addScaledVector(dir, -Math.min(1.2, Math.max(0.55, dist - 0.95)));
+    { const cx = Math.max(-A, Math.min(A, Mw.x)), R = RF - 0.1, r = Math.hypot(Mw.x - cx, Mw.z); if (r > R) { Mw.x = cx + (Mw.x - cx) * R / r; Mw.z *= R / r; } }
+    Mw.y = TABLE_Y + 0.02;
+    // Mw = 왼손으로 잡는 딜러 손목, Sw = 그보다 8cm 응징하는 사람 쪽의 손등(찍는 자리)
+    const Sw = Mw.clone().addScaledVector(dir, 0.08);
+        // 딜러가 닿지 않으면 그쪽으로 살짝 끌려오고(딜러 자리 파임 안에서만) 테이블 위로 몸을 깊이 숙임
+    const toM = Sw.clone().sub(d).setY(0), far = toM.length();
+    toM.setLength(Math.min(0.12, Math.max(0, far - 0.8))); const pull = v3(toM.x, 0, Math.min(0.05, Math.max(0, toM.z)));
+    const dLean = Math.max(0, Math.min(0.6, (far - 0.8) * 1.2));
     const { g: W, len } = this.makeWeapon(weapon);
     W.visible = false; this.scene.add(W);
     later(t0, () => {
       sv.char.held.peek = false; sv.char.held.shuffle = false; sv.char.held.tap = false;
-      sv.char.oneShot = null; sv.char.play('punish', { M: sv.group.worldToLocal(Mw.clone()), len, weapon });
+      sv.char.oneShot = null; sv.char.punishLive = null; sv.char.play('punish', { M: sv.group.worldToLocal(Mw.clone()), S: sv.group.worldToLocal(Sw.clone()), len, weapon });
       sfx.whoosh?.(0.2);
     });
-    later(t0 + 1.2, () => { D.grabbed = { t: 0, dur: 2.6, Mw: Mw.clone(), pull: Math.min(0.25, Math.max(0, 1.0 - (dist - 1.0) * 0.1)) }; });
+    later(t0 + 1.2, () => { D.grabbed = { t: 0, dur: 2.6, Mw: Sw.clone(), pull, lean: dLean }; });
     // 무기를 오른손에 붙이고 휘두르는 방향으로 회전
-    const _m = new THREE.Matrix4();
+    const _m = new THREE.Matrix4(), liveS = Sw.clone();
     let wt = -t0; // 무기는 손 위치가 확정된 뒤(같은 프레임) 붙임
     (this.post ||= []).push(() => {
       wt += this.lastDt || 0.016; if (wt < 0) return; const u = wt / 5.0; if (u >= 1) { this.scene.remove(W); return false; }
-      const pu = sv.char.punish; W.visible = u > 0.1 && u < 0.92;
+      const pu = sv.char.punish;
+      // 무기는 손을 들어 올리기 시작할 때 꺼내 들고(빠르게 커짐), 다 내리면 넣음 → 쉬는 손에서 늘어진 무기가 테이블을 뚫지 않음
+      const show = pu ? Math.min(1, pu.raise * 5) : 0; W.visible = show > 0.01; W.scale.setScalar(Math.max(0.01, show));
+      // 딜러 손이 실제로 끌려온 자리를 따라감 (팔 길이 때문에 목표에 못 미쳐도 그 손을 잡고 그 손을 찍음)
+      const G = D.grabbed;
+      if (G && D.body && G.k) {
+        const k = Math.min(1, G.t / 0.45), live = D.root.localToWorld(D.body.palm(D, G.k).p).setY(TABLE_Y + 0.02);
+        liveS.copy(Sw).lerp(live, k);
+        sv.char.punishLive = { S: sv.group.worldToLocal(liveS.clone()), M: sv.group.worldToLocal(liveS.clone().addScaledVector(dir, -0.08)) };
+      }
       const grip = sv.handWorld('r');
-      const tgt = Mw.clone(), raise = pu ? pu.raise : 0, strike = pu ? pu.strike : 0;
+      const tgt = liveS.clone(), raise = pu ? pu.raise : 0, strike = pu ? pu.strike : 0;
       const up = v3(0, 1, 0).add(p.clone().sub(Mw).setY(0).normalize().multiplyScalar(0.35)).normalize(); // 머리 위로 들면 약간 뒤로 젖힘
       const toT = tgt.clone().sub(grip).normalize();
       const y = up.clone().lerp(toT, strike).normalize();
@@ -1652,7 +1673,7 @@ export class World {
     later(t0 + 2.25, () => {
       sfx.thud?.(0); sfx.hit?.(weapon); sfx.yelp?.(0.05); sfx.yelp?.(0.5);
       D.flinch = { t: 0, side: -1 }; later(0.45, () => { D.flinch = { t: 0, side: 1 }; });
-      this.bloodBurst(Mw.clone().add(v3(0, 0.03, 0)), p.clone().sub(Mw).setY(0).normalize());
+      this.bloodBurst(liveS.clone().add(v3(0, 0.03, 0)), dir.clone());
     });
   }
   // 피 튀김: 맞은 자리에서 핏방울이 사방(특히 위·바깥)으로 튀고, 떨어진 자리에 핏자국이 남았다가 천천히 사라짐

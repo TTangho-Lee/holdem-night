@@ -196,10 +196,14 @@ export class AvatarBody {
     const L = this.len;
 
     // 상체 숙이기 (팔이 안 닿으면 조금 더 숙임)
-    const lean = C.lean + this.extraLean;
-    rotateWorld(B.Spine, X, lean * 0.3);
-    rotateWorld(B.Spine1, X, lean * 0.35);
-    rotateWorld(B.Spine2, X, lean * 0.35);
+    const lean = Math.min(1.5, C.lean + this.extraLean);
+    // 서서 숙일 때는 허리(골반)부터 접혀야 자연스러움 → 앉아 있을 땐 등만, 서면 절반 가까이를 골반이 맡음
+    const hipK = B.Pelvis ? 0.6 * Math.min(1, C.stand || 0) : 0;
+    if (hipK) rotateWorld(B.Pelvis, X, lean * hipK);
+    const sk = 1 - hipK;
+    rotateWorld(B.Spine, X, lean * 0.3 * sk);
+    rotateWorld(B.Spine1, X, lean * 0.35 * sk);
+    rotateWorld(B.Spine2, X, lean * 0.35 * sk);
     const qLean = new THREE.Quaternion().setFromAxisAngle(v3(1, 0, 0), lean);
     const headQ = (f, bone) => rq.clone().multiply(qLean).multiply(_q2.setFromEuler(_e.set(C.headPitch * f, C.headYaw * f, C.headRoll * f, 'YXZ'))).multiply(this.restRel.get(bone));
     setWorldQuat(B.Neck, headQ(0.4, B.Neck));
@@ -224,12 +228,22 @@ export class AvatarBody {
     let deficit = 0;
     for (const [k, S, sx] of [['r', 'R', -1], ['l', 'L', 1]]) {
       const up = B[`${S}_UpperArm`], fore = B[`${S}_Forearm`], hand = B[`${S}_Hand`];
-      const Sp = up.getWorldPosition(new THREE.Vector3());
+      let Sp = up.getWorldPosition(new THREE.Vector3());
       // 실제 손은 도형 손보다 길어서 손목을 손 길이 차이만큼 뒤로 (손끝 위치를 맞춤)
       const canonW = ch.arms[k].hand.group.getWorldQuaternion(new THREE.Quaternion());
       let T = root.localToWorld(C[k + 'H'].clone()).addScaledVector(v3(0, 0, 1).applyQuaternion(canonW), -0.055);
-      const d = T.clone().sub(Sp); let dist = d.length();
+      let d = T.clone().sub(Sp), dist = d.length();
       const max = (L.ua + L.fa) * 0.995;
+      // 팔이 모자라면 어깨(쇄골)를 목표 쪽으로 내밀어 조금 더 뻗음 (사람이 멀리 있는 걸 잡을 때처럼, 최대 약 25°)
+      const clav = B[`${S}_Clavicle`];
+      if (dist > max && clav) {
+        const Cp = clav.getWorldPosition(new THREE.Vector3()), cu = Sp.clone().sub(Cp), ct = T.clone().sub(Cp);
+        const ax = cu.clone().cross(ct), cl = cu.length();
+        if (ax.lengthSq() > 1e-8 && cl > 0.01) {
+          rotateWorld(clav, ax.normalize(), Math.min(0.45, cu.angleTo(ct), (dist - max) / cl));
+          Sp = up.getWorldPosition(new THREE.Vector3()); d = T.clone().sub(Sp); dist = d.length();
+        }
+      }
       if (dist > max) { deficit = Math.max(deficit, dist - max); d.setLength(max); dist = max; T = Sp.clone().add(d); }
       if (dist < 0.08) { d.setLength(0.08); dist = 0.08; T = Sp.clone().add(d); }
       const dir = d.clone().normalize();

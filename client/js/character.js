@@ -338,10 +338,14 @@ export class Character {
       if (G.t >= G.dur) this.grabbed = null;
       else {
         this.root.updateMatrixWorld(true);
-        const loc = this.root.worldToLocal(G.Mw.clone());
-        P.rH = lerpV(P.rH, loc.add(v3(0, 0.03, 0)), k); P.rCurl = 0.55; P.rRoll = 0.6;
-        P.lean = (P.lean || 0) + 0.35 * k; P.shiftZ = (G.pull || 0.2) * k;
-        P.rH.x += Math.sin(G.t * 40) * 0.004 * k; // 빼려고 버둥
+        const pl0 = G.pull || v3(0, 0, 0.2);
+        // 몸이 끌려 옮겨질 최종 자리 기준으로 손 목표를 잡음 (옮겨지는 중에도 손이 그 자리에 머묾)
+        const loc = this.root.worldToLocal(G.Mw.clone()).add(this.root.position).sub(this.basePos).sub(v3(pl0.x * k, 0, pl0.z * k));
+        G.k ||= loc.x > 0 ? 'l' : 'r'; // 잡힌 자리에 가까운 쪽 손 (오른손은 -x 쪽)
+        const k2 = G.k, sg = k2 === 'r' ? 1 : -1, pl = pl0;
+        P[k2 + 'H'] = lerpV(P[k2 + 'H'], loc.add(v3(0, 0.03, 0)), k); P[k2 + 'Curl'] = 0.55; P[k2 + 'Roll'] = 0.6 * sg;
+        P.lean = (P.lean || 0) + (0.35 + (G.lean || 0)) * k; P.shiftX = (P.shiftX || 0) + pl.x * k; P.shiftZ = (P.shiftZ || 0) + pl.z * k;
+        P[k2 + 'H'].x += Math.sin(G.t * 40) * 0.004 * k; // 빼려고 버둥
         P.headYaw += 0.25 * k * Math.sin(G.t * 3);
       }
     }
@@ -532,21 +536,25 @@ export class Character {
       }
       case 'punish': {
         // 배드비트 응징: 일어나 테이블 위로 몸을 숙이고 → 왼손으로 딜러 손목을 잡고 → 무기를 크게 치켜들어 한 번 힘껏 내려찍음 → 놓고 다시 앉음
-        const E = os.extra || {}, M = E.M || v3(0, TABLE_Y, 0.9), L = E.len || 0.35, T = os.t;
+        const E = os.extra || {}, M0 = E.M || v3(0, TABLE_Y, 0.9), S0 = E.S || M0, L = E.len || 0.35, T = os.t;
         const st = easeIO(seg(T, 0, 0.8)) * (1 - easeIO(seg(T, 3.9, 4.9)));
         const reach = easeIO(seg(T, 0.8, 1.4)) * (1 - easeIO(seg(T, 3.3, 3.8)));
         const raise = easeIO(seg(T, 1.0, 1.95)) * (1 - easeIO(seg(T, 3.3, 3.9)));
         // 한 번: 2.05~2.25 내려찍음(가속) → 2.25~2.9 찍은 채 누름 → 2.9~3.3 들어 올림
         const strike = T < 2.05 ? 0 : T < 2.25 ? Math.pow((T - 2.05) / 0.2, 2) : T < 2.9 ? 1 : 1 - easeIO(seg(T, 2.9, 3.3));
         const wind = easeIO(seg(T, 1.5, 2.05)) * (1 - strike); // 찍기 직전 더 크게 젖힘
-        P.stand = st; P.fwd = 0.38 * st; P.lean = 0.25 + 0.45 * reach - 0.2 * wind + 0.15 * strike;
+        // 멀리 있는 손을 잡을수록 더 깊이 숙임
+        const far = Math.max(0, Math.min(0.6, (Math.hypot(M0.x, M0.z) - 0.5) * 1.2));
+        P.stand = st; P.fwd = 0.22 * st; P.lean = 0.25 + (0.45 + far) * reach - 0.2 * wind + 0.15 * strike; // fwd: 골반이 레일 바깥에 머물게 (더 나오면 다리가 레일·앞판을 뚫음)
+        // M은 자리 기준 좌표 → 일어서며 앞으로 나온 root 기준으로 바꿔야 손이 정확히 그 자리에 닿음
+        const off = v3(0, 0.38 * st, 0.22 * st), PL = this.punishLive, M = (PL ? PL.M : M0).clone().sub(off), S = (PL ? PL.S : S0).clone().sub(off);
         const restL = P.lH.clone(), restR = P.rH.clone();
-        P.lH = lerpV(restL, M.clone().add(v3(0.03, 0.035, -0.05)), reach); P.lCurl = 0.3 + 0.6 * reach; P.lGrip = reach; P.lRoll = 0.4; P.lPitch = 0.2;
+        P.lH = lerpV(restL, M.clone().add(v3(0, 0.035, 0)), reach); P.lCurl = 0.3 + 0.6 * reach; P.lGrip = reach; P.lRoll = 0.4; P.lPitch = 0.2;
         const hi = v3(-0.14, TABLE_Y + 0.66 + L * 0.35 + 0.12 * wind, Math.max(0.3, M.z * 0.45) - 0.12 * wind);
-        const hit = M.clone().add(v3(-0.02, 0.06 + L * 0.55, -L * 0.6));
+        const hit = S.clone().add(v3(-0.02, 0.06 + L * 0.55, -L * 0.6));
         P.rH = lerpV(lerpV(restR, hi, raise), hit, strike); P.rCurl = 0.9 * raise; P.rGrip = raise; P.rRoll = -0.9; P.rPitch = 0.3 * strike - 0.4 * (1 - strike) * raise;
-        this.punish = { raise, strike, M, L, weapon: E.weapon };
-        P.headPitch += 0.35 * reach; P.headYaw += Math.atan2(M.x, Math.max(0.2, M.z)) * 0.5 * reach;
+        this.punish = { raise, strike, M: M0, L, weapon: E.weapon };
+        P.headPitch += 0.35 * reach - 0.95 * Math.max(0, P.lean - 0.5); P.headYaw += Math.atan2(M.x, Math.max(0.2, M.z)) * 0.5 * reach; // 깊이 숙여도 고개는 들어 손을 봄
         if (T >= os.dur - 0.05) this.punish = null;
         break;
       }
