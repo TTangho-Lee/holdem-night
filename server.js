@@ -6,7 +6,10 @@ const { Game, eval5, cmp } = require('./engine');
 
 const fs = require('fs');
 const { WindowLimiter, TokenBucket, Counter } = require('./src/security/rateLimit');
-const { isValidToken, newToken, cleanName, cleanColor, escapeHtml, clientIp, originAllowed } = require('./src/security/guards');
+const { isValidToken, newToken, cleanName, cleanColor, escapeHtml, clientIp, originAllowed, isLocalAddr } = require('./src/security/guards');
+const { issueInvite, checkInvite } = require('./src/security/invite');
+const { PROTOCOL, APP_VERSION } = require('./src/protocol');
+const os = require('os');
 
 // ---------- 보안 설정 (환경 변수로 조절) ----------
 const envInt = (k, d) => { const v = parseInt(process.env[k], 10); return Number.isFinite(v) && v > 0 ? v : d; };
@@ -24,9 +27,14 @@ const connRate = new WindowLimiter(60, 60000);   // IP당 새 접속 1분 60회
 const createRate = new WindowLimiter(10, 600000); // IP당 방 만들기 10분 10회
 const knockRate = new WindowLimiter(10, 60000);  // IP당 입장 요청 1분 10회
 const missRate = new WindowLimiter(30, 60000);   // IP당 없는 방 코드 조회 1분 30회 (방 코드 훑기 방지)
+const inviteMiss = new WindowLimiter(20, 60000); // IP당 틀린 초대 토큰 1분 20회 (토큰 맞히기 방지)
+const peekRate = new WindowLimiter(60, 60000);   // IP당 참가 전 방 정보 조회 1분 60회
 const connsByIp = new Counter();
 let connsTotal = 0;
-setInterval(() => { for (const l of [connRate, createRate, knockRate, missRate]) l.sweep(); }, 60000).unref();
+setInterval(() => { for (const l of [connRate, createRate, knockRate, missRate, inviteMiss, peekRate]) l.sweep(); }, 60000).unref();
+// 새로 들어오는 사람은 방장이 보낸 초대 링크(초대 토큰)가 있어야 입장 요청 가능. 0이면 예전처럼 방 코드만으로 요청 (방장 허락은 그대로)
+// 방장·이미 허락받은 사람·앉아 있던 사람은 토큰 없이 /r/ABCD 로 그대로 돌아옴
+const REQUIRE_INVITE = process.env.HN_REQUIRE_INVITE !== '0';
 
 const app = express();
 app.disable('x-powered-by');
@@ -70,6 +78,17 @@ const io = new Server(server, {
   allowRequest: (req, cb) => cb(null, originAllowed(req.headers, ALLOWED_ORIGINS)),
   maxHttpBufferSize: 16 * 1024, // 메시지 하나 16KB (예전 기본 1MB). 가장 큰 클라이언트 메시지도 1KB 미만
 });
+// 화면과 서버의 규격 번호 확인: 화면이 번호를 보냈는데 다르면 접속 거절 → 화면이 업데이트 안내
+// (번호를 안 보내는 연결은 예전 화면·테스트 봇으로 보고 받아 줌. 대신 서버가 hello 로 번호를 알려서 화면이 스스로 확인)
+io.use((socket, next) => {
+  const pv = socket.handshake.auth && socket.handshake.auth.pv;
+  if (pv !== undefined && pv !== PROTOCOL) {
+    const e = new Error('version');
+    e.data = { code: 'version', server: PROTOCOL, app: APP_VERSION };
+    return next(e);
+  }
+  next();
+});
 // 접속 제한: 서버 전체·IP별 동시 접속 수, IP별 새 접속 빈도
 io.use((socket, next) => {
   const ip = clientIp(socket.handshake.address, socket.handshake.headers, TRUST_PROXY);
@@ -80,6 +99,8 @@ io.use((socket, next) => {
   next();
 });
 
+const PORT = process.env.PORT || 3000;
+const HOST = process.env.HOST || undefined; // 예: 127.0.0.1 (터널로만 내보낼 때). 비우면 예전처럼 모든 주소
 const TURN_MS = +process.env.TURN_MS || 30000;
 const NEXT_HAND_MS = 9000; // 쇼다운으로 끝난 판: 결과·팟 전달·카드 수거까지
 const NEXT_FOLD_MS = 7000;
@@ -172,8 +193,72 @@ function broadcast(room) {
   for (const [sid, c] of room.sockets) {
     const st = publicState(room, seatOfToken(room, c.token));
     st.isHost = c.token === room.hostToken;
+    if (st.isHost) st.invite = inviteState(room);
     io.to(sid).emit('state', st);
   }
+}
+
+// ---------- 초대 링크 ----------
+// 방장 화면에 보여 줄 초대 상태 (토큰 원문은 없음. id로 방장 화면이 저장해 둔 링크가 지금 것인지 확인)
+function inviteState(room) {
+  const v = room.invite;
+  return { on: !!(v && !v.revokedAt), id: v ? v.id : null, required: REQUIRE_INVITE && !OPEN_ROOMS };
+}
+// 새 초대 토큰 발급 (예전 것은 무효). 원문은 요청한 방장 소켓에만 한 번 보냄
+function newInvite(room, socket) {
+  const { token, invite } = issueInvite(room.invite ? room.invite.gen : 0);
+  dropInvited(room);
+  room.invite = invite;
+  socket.emit('invite', { code: room.code, id: invite.id, token });
+}
+// 초대가 바뀌거나 꺼지면: 그 링크로 들어와 아직 허락을 기다리던 사람은 정리 (이미 입장한 사람은 그대로)
+function dropInvited(room) {
+  room.invited = new Map();
+  if (!REQUIRE_INVITE || OPEN_ROOMS) return;
+  for (const [sid, q] of room.pending) {
+    if (room.approved.has(q.token)) continue;
+    room.pending.delete(sid);
+    io.to(sid).emit('inviteBad', { code: room.code, reason: 'revoked' });
+  }
+  sendReqs(room);
+}
+// 이 플레이어 토큰이 이 방 사람인지 (방장·허락받음·앉아 있음)
+function isMember(room, token) { return token === room.hostToken || room.approved.has(token) || room.tokens.has(token); }
+// 참가 전 확인 화면에 보여 줄 방 정보 (초대 토큰이 맞을 때만)
+function roomInfo(room) {
+  const g = room.game, seated = g.seats.filter(Boolean);
+  const hs = room.tokens.get(room.hostToken);
+  const hostName = (hs != null && g.seats[hs] ? g.seats[hs].name : room.names?.get(room.hostToken)) || '';
+  return {
+    code: room.code, hostName, seated: seated.length, maxSeats: 9,
+    mode: room.tourney ? 'tourney' : 'cash', sb: g.sb, bb: g.bb, startChips: g.startChips,
+    started: g.stage !== 'waiting' || !!room.autoRun, tourneyStarted: !!(room.tourney && room.tourney.started),
+    paused: !!room.paused, approval: !OPEN_ROOMS,
+  };
+}
+// 방장이 게임 끝내기: 모두에게 알리고 방을 지움 (초대 토큰도 같이 사라짐)
+function closeRoom(room) {
+  if (room.closed) return;
+  room.closed = true;
+  clearTimers(room); clearTimeout(room.hostTimer);
+  for (const sid of room.pending.keys()) io.to(sid).emit('closed', { code: room.code });
+  io.to(room.code).emit('closed', { code: room.code });
+  rooms.delete(room.code);
+  // 알림이 먼저 도착하도록 조금 뒤에 이 방 연결을 끊음 (화면은 로비로 돌아가 다시 접속)
+  setTimeout(() => io.in(room.code).disconnectSockets(true), 300);
+}
+// 같은 와이파이: 방장이 서버 PC에서 localhost 로 열었을 때만 그 PC의 사설망 주소를 알려 줌 (인터넷·터널로 온 연결엔 안 알려 줌)
+function lanUrls(socket) {
+  const h = socket.handshake.headers;
+  if (!isLocalAddr(socket.handshake.address) || h['x-forwarded-for'] || h['cf-connecting-ip']) return [];
+  if (!/^(127\.|::1$|::ffff:127\.)/.test(String(socket.handshake.address))) return []; // 루프백만 (같은 PC)
+  if (HOST && !/^(0\.0\.0\.0|::)$/.test(HOST)) return []; // 127.0.0.1 등 한 주소에만 열었으면 다른 기기는 못 들어옴
+  const port = server.address()?.port;
+  const out = [];
+  for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) {
+    if (a.family === 'IPv4' && !a.internal && isLocalAddr(a.address) && !a.address.startsWith('169.254.')) out.push(`http://${a.address}:${port}`);
+  }
+  return out.slice(0, 4);
 }
 
 function clearTimers(room) {
@@ -471,6 +556,9 @@ io.on('connection', socket => {
     try { fn(ev === 'disconnect' ? arg : (arg && typeof arg === 'object' && !Array.isArray(arg) ? arg : {}), ...rest); } catch (e) { console.error('handler error', ev, e); }
   });
 
+  // 규격 번호·앱 버전 알림 (화면이 다르면 업데이트 안내). 같은 PC에서 연 방장에겐 같은 와이파이 주소도
+  socket.emit('hello', { pv: PROTOCOL, app: APP_VERSION, lan: lanUrls(socket) });
+
   let token = '';
   // 플레이어 토큰 확인: 형식이 맞지 않거나 없으면 서버가 안전한 난수로 새로 만들어 알려 줌 (브라우저가 저장)
   // (예전: 빈 토큰도 받아서, 빈 토큰으로 만든 방은 빈 토큰을 보낸 누구나 방장이 될 수 있었음)
@@ -481,11 +569,21 @@ io.on('connection', socket => {
     return t;
   }
   // 방 입장(관전 상태로). 이미 앉아 있던 사람이면 자리 복귀
-  function watch(r, tok) {
+  function watch(r, tok, inv) {
     token = useToken(tok);
     for (const o of rooms.values()) if (o !== r && o.pending.delete(socket.id)) sendReqs(o); // 다른 방에 걸어 둔 입장 대기는 정리
     // 허가제: 방장·이미 허락받은 사람·앉아 있던 사람만 바로 입장, 나머지는 방장에게 입장 요청
-    if (!OPEN_ROOMS && r.hostToken && token !== r.hostToken && !r.approved.has(token) && !r.tokens.has(token)) {
+    if (!OPEN_ROOMS && r.hostToken && !isMember(r, token)) {
+      // 새로 오는 사람: 방장이 보낸 초대 링크의 토큰이 맞아야 입장 요청 가능
+      // (한 번 맞힌 사람은 이 초대가 살아 있는 동안 토큰 없이 다시 요청 가능: 거절 1분 뒤·새로고침)
+      if (REQUIRE_INVITE && r.invited?.get(token) !== r.invite?.gen) {
+        const res = checkInvite(r.invite, inv);
+        if (res !== 'ok') {
+          if (res === 'bad' && !inviteMiss.take(ip)) return socket.emit('err', '잠시 후 다시 시도해 주세요');
+          return socket.emit('inviteBad', { code: r.code, reason: res });
+        }
+        (r.invited ||= new Map()).set(token, r.invite.gen);
+      }
       const until = r.deniedUntil.get(token) || 0;
       if (until > Date.now()) { socket.emit('denied', { wait: Math.ceil((until - Date.now()) / 1000) }); return; } // 거절당한 사람은 1분간 다시 요청 못 함
       if (!r.pending.has(socket.id) && r.pending.size >= LIM.pending) return socket.emit('err', '입장 요청이 너무 많아요. 잠시 후 다시 시도해 주세요');
@@ -526,6 +624,41 @@ io.on('connection', socket => {
     r.game.dealAway = tour; // 토너먼트: 자리 비운 사람도 블라인드를 내며 자동 체크/폴드 (안 그러면 칩이 묶여 우승자가 안 나오고 멈춤)
     rooms.set(r.code, r);
     watch(r, tok);
+    newInvite(r, socket); // 초대 링크용 토큰 (원문은 방장에게 지금 한 번만)
+    broadcast(r);
+  });
+
+  // 참가 전 확인 화면: 방에 들어가지 않고 방 정보만 확인. 초대 토큰이 맞거나 이미 이 방 사람이어야 정보를 보여 줌
+  socket.on('peek', ({ code, token: tok, inv } = {}) => {
+    if (!peekRate.take(ip)) return socket.emit('err', '잠시 후 다시 시도해 주세요');
+    const c = String(code || '').slice(0, 8).toUpperCase();
+    const r = rooms.get(c);
+    if (!r) { if (!missRate.take(ip)) return socket.emit('err', '잠시 후 다시 시도해 주세요'); return socket.emit('peeked', { code: c, ok: false, reason: 'noroom' }); }
+    const member = isValidToken(tok) && isMember(r, tok);
+    let res = 'ok';
+    if (!member && !OPEN_ROOMS && REQUIRE_INVITE) {
+      res = isValidToken(tok) && r.invite && r.invited?.get(tok) === r.invite.gen ? 'ok' : checkInvite(r.invite, inv);
+      if (res === 'bad' && !inviteMiss.take(ip)) return socket.emit('err', '잠시 후 다시 시도해 주세요');
+    }
+    if (res !== 'ok') return socket.emit('peeked', { code: r.code, ok: false, reason: res });
+    socket.emit('peeked', { code: r.code, ok: true, member, room: roomInfo(r) });
+  });
+
+  // 방장: 초대 링크 끄기 (새 사람 입장 요청 막음, 이미 들어온 사람은 그대로) / 새 링크 만들기 (예전 링크는 무효) / 게임 끝내기
+  socket.on('revokeInvite', () => {
+    if (!room || token !== room.hostToken || !room.invite || room.invite.revokedAt) return;
+    room.invite.revokedAt = Date.now();
+    dropInvited(room);
+    broadcast(room);
+  });
+  socket.on('rotateInvite', () => {
+    if (!room || token !== room.hostToken) return;
+    newInvite(room, socket);
+    broadcast(room);
+  });
+  socket.on('closeSession', () => {
+    if (!room || token !== room.hostToken) return;
+    closeRoom(room);
   });
 
   // 입장 요청 (이름과 함께) → 방장에게 알림
@@ -545,11 +678,11 @@ io.on('connection', socket => {
     sendReqs(room);
   });
 
-  socket.on('watch', ({ code, token: tok } = {}) => {
+  socket.on('watch', ({ code, token: tok, inv } = {}) => {
     if (room) return;
     const r = rooms.get(String(code || '').slice(0, 8).toUpperCase());
     if (!r) { if (!missRate.take(ip)) return socket.emit('err', '잠시 후 다시 시도해 주세요'); return socket.emit('noroom'); }
-    watch(r, tok);
+    watch(r, tok, inv);
   });
 
   // 원하는 자리에 앉기
@@ -725,7 +858,7 @@ io.on('connection', socket => {
 
   socket.on('disconnect', () => {
     for (const r of rooms.values()) if (r.pending.delete(socket.id)) sendReqs(r);
-    if (!room) return;
+    if (!room || room.closed) return;
     room.sockets.delete(socket.id);
     const g = room.game;
     const p = seat >= 0 ? g.seats[seat] : null;
@@ -757,6 +890,4 @@ io.on('connection', socket => {
   });
 });
 
-const PORT = process.env.PORT || 3000;
-const HOST = process.env.HOST || undefined; // 예: 127.0.0.1 (터널로만 내보낼 때). 비우면 예전처럼 모든 주소
 server.listen(PORT, HOST, () => console.log(`홀덤 서버: http://localhost:${PORT}`));

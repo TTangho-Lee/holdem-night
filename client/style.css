@@ -319,3 +319,30 @@ body.panelOpen #seatBar { display: none !important; }
 .ha .ps { display: inline-block; width: 44px; }
 #fpsHint { position: fixed; left: 50%; bottom: 120px; transform: translateX(-50%); width: min(360px, 92vw); background: rgba(12,9,7,0.95); border: 1px solid #e0a640; border-radius: 14px; padding: 12px; display: flex; flex-wrap: wrap; gap: 8px; z-index: 40; pointer-events: auto; font-size: 14px; }
 #fpsHint span { width: 100%; } #fpsHint button { flex: 1; padding: 10px; border-radius: 10px; font-weight: 800; margin: 0 !important; }
+
+/* 초대 링크 (방장) · 참가 전 확인 · 버전 안내 */
+#inviteModal, #verModal { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,0.6); z-index: 20; pointer-events: auto; overflow-y: auto; }
+#verModal { z-index: 40; }
+#inviteModal.hidden, #verModal.hidden { display: none; }
+#inviteModal .panel, #verModal .panel { width: min(360px, 92vw); text-align: center; }
+#inviteModal h2, #verModal h2 { margin: 0 0 4px; color: #ffd98f; }
+#inviteModal .sub { margin-bottom: 10px; line-height: 1.45; }
+#inviteQR { display: block; margin: 6px auto 10px; width: 200px; height: 200px; border-radius: 10px; image-rendering: pixelated; }
+#inviteQR.hidden { display: none; }
+#invBases { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-bottom: 8px; }
+#invBases:empty { display: none; }
+#invBases button { padding: 6px 10px; border-radius: 9px; font-size: 13px; background: rgba(255,255,255,0.08); }
+#invBases button.on { background: #e0a640; color: #1a0f05; font-weight: 700; }
+#invLinkRow { display: flex; gap: 6px; }
+#invLinkRow.hidden { display: none; }
+#invLinkRow input { flex: 1; min-width: 0; font-size: 12px; }
+#invLinkRow button { margin: 0; white-space: nowrap; padding: 0 14px; }
+#invShare { width: 100%; margin-top: 8px; padding: 10px; border-radius: 12px; background: rgba(255,255,255,0.1); }
+#invShare.hidden, #invOff.hidden, #invNew.hidden { display: none; }
+#inviteModal .askRow button { height: 42px; font-size: 14px; }
+#knockInfo { display: grid; gap: 4px; margin: 8px 0 10px; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,0.06); font-size: 14px; }
+#knockInfo.hidden { display: none; }
+#knockInfo div { display: flex; justify-content: space-between; gap: 10px; }
+#knockInfo span { opacity: 0.6; white-space: nowrap; }
+#knockInfo b { text-align: right; word-break: break-all; }
+#invLinkRow input { padding: 10px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.4); color: #fff; }

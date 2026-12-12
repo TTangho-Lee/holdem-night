@@ -29,7 +29,7 @@
       <label>시작 칩<input id="chips" type="number" value="10000" min="1000"></label>
     </div>
     <button id="createBtn" class="primary">방 만들기</button>
-    <div class="joinRow"><input id="code" maxlength="4" placeholder="방 코드" style="text-transform:uppercase"><button id="joinBtn">들어가기</button></div>
+    <div class="joinRow"><input id="code" maxlength="600" placeholder="방 코드 또는 초대 링크" autocapitalize="characters" autocomplete="off"><button id="joinBtn">들어가기</button></div>
     <div id="lobbyErr" class="err"></div>
   </div>
 </div>
@@ -38,6 +38,7 @@
 <div id="knockModal" class="hidden">
   <div class="panel">
     <h2>입장 요청</h2>
+    <div id="knockInfo" class="hidden"></div>
     <p class="sub" id="knockSub">방장이 허락하면 들어갈 수 있어요</p>
     <label id="knockNameL">닉네임<input id="knockName" maxlength="12" placeholder="이름"></label>
     <button id="knockGo" class="primary">입장 요청 보내기</button>
@@ -52,6 +53,25 @@
   </div>
 </div>
 <div id="joinReqs"></div>
+<div id="inviteModal" class="hidden">
+  <div class="panel">
+    <h2>친구 초대</h2>
+    <p class="sub" id="invNote"></p>
+    <div id="invBases"></div>
+    <canvas id="inviteQR" class="hidden" width="232" height="232"></canvas>
+    <div id="invLinkRow"><input id="invLink" readonly><button id="invCopy" class="primary">링크 복사</button></div>
+    <button id="invShare">📤 공유하기</button>
+    <div class="askRow"><button id="invNew">🔄 새 링크로 바꾸기</button><button id="invOff" class="danger">링크 끄기</button></div>
+    <button id="invClose" class="ghost">닫기</button>
+  </div>
+</div>
+<div id="verModal" class="hidden">
+  <div class="panel">
+    <h2>게임 버전이 서버와 달라요</h2>
+    <p class="sub" id="verSub"></p>
+    <button id="verReload" class="primary">새로고침</button>
+  </div>
+</div>
 <div id="seatBar" class="hidden"></div>
 <div id="sitModal" class="hidden">
   <div class="panel">
@@ -83,6 +103,7 @@
     <button id="standBtn" class="hidden">🚶 일어나기</button>
     <button id="pauseBtn" class="hidden">⏸ 일시정지</button>
     <button id="settleBtn" class="hidden">💰 정산</button>
+    <button id="closeBtn" class="hidden">🛑 게임 끝내기</button>
   </div>
   <div id="tableInfo"><div id="lvlTxt" class="hidden"></div><div id="potTxt" class="hidden"></div><div id="turnTxt" class="hidden"></div></div>
   <div id="toast"></div>
@@ -154,6 +175,7 @@
 </div>
 
 <script src="./server-config.js"></script>
+<script src="./vendor/qrcode.js"></script>
 <script src="./vendor/socket.io/socket.io.min.js"></script>
 <script type="module" src="./js/main.js"></script>
 </body>

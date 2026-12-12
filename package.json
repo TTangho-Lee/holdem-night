@@ -5,8 +5,9 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/sim.js && node test/security.js && node test/client.js",
+    "test": "node test/sim.js && node test/security.js && node test/invite.js && node test/client.js",
     "test:security": "node test/security.js",
+    "test:invite": "node test/invite.js",
     "test:client": "node test/client.js",
     "build:client": "node scripts/build-client.js"
   },

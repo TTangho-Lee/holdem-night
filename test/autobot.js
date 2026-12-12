@@ -1,4 +1,5 @@
 // 자동 봇: node test/autobot.js <방코드> <이름> <전략> [자리]
+// 초대 토큰이 필요한 서버면 INVITE=<초대 링크의 token 값> 을 붙이거나 서버를 HN_OPEN=1 로 띄움
 // 전략: normal | allin | minraise | timeout | spam | calling | tight(카드 보고 판단·올인 드묾 → 토너먼트가 오래 감)
 const { io } = require('socket.io-client');
 const [code, name = '봇', strat = 'normal', seatArg] = process.argv.slice(2);
@@ -6,7 +7,7 @@ const s = io(process.env.URL || 'http://localhost:3000', { transports: ['websock
 const token = 'auto_' + name + Math.random();
 let sat = false, lastKey = '', st = null;
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), name, ...a);
-s.on('connect', () => s.emit('watch', { code, token }));
+s.on('connect', () => s.emit('watch', { code, token, inv: process.env.INVITE }));
 s.on('needKnock', () => s.emit('knock', { code, name })); // 허가제: 방장이 허락해야 들어옴
 const tried = new Set();
 s.on('err', e => { log('ERR', e); if (/자리/.test(e) && st) { sat = false; setTimeout(() => sitNow(st), 100 + Math.random() * 300); } }); // 여러 봇이 같은 자리를 동시에 고르면 다른 자리로 다시
