@@ -423,10 +423,11 @@ class SeatView {
       this.group.add(ch.root);
       const enter = anim && !isSelf;
       let go = null;
-      if (enter) {
-        // 실사 아바타를 받는 동안엔 숨겨 두었다가(도형 몸이 잠깐 보이는 것 방지) 받으면 그 몸으로 앉음
+      // 실사 아바타를 받는 동안엔 숨겨 두었다가(도형 몸이 잠깐 보였다 바뀌는 것 방지) 받으면 그 몸으로 나타남
+      // 새로 앉는 사람은 서서 나타나 앉고, 처음 방에 들어올 때 이미 앉아 있던 사람은 앉은 채로 스르르 나타남
+      if (enter || avatarsEnabled) {
         ch.root.visible = false;
-        go = () => { if (go && this.char === ch) { go = null; ch.startEnter(1); } };
+        go = () => { if (go && this.char === ch) { go = null; if (enter) ch.startEnter(1); else if (isSelf) ch.root.visible = true; else ch.startEnter(0); } };
         if (avatarsEnabled) later(6, () => go?.()); else go();
       }
       if (avatarsEnabled) {
@@ -839,7 +840,13 @@ export class World {
     d.rest = { r: v3(-0.13, TABLE_Y + 0.05, rz + 0.02), l: v3(0.11, TABLE_Y + 0.05, rz) }; // 트레이(매립) 앞 펠트 위
     this.scene.add(d.root);
     this.scene.add(this.makeChair(d.root));
-    if (avatarsEnabled) loadAvatar(DEALER_AVATAR).then(src => d.attachBody(new AvatarBody(src, { back: 0.17 }))).catch(e => console.warn('avatar', e));
+    if (avatarsEnabled) {
+      // 실사 딜러를 받는 동안엔 숨겨 두었다가 받으면 스르르 나타남 (도형 딜러가 잠깐 보였다 바뀌지 않게)
+      d.root.visible = false;
+      let show = () => { if (show) { show = null; d.startEnter(0); } };
+      later(6, () => show?.());
+      loadAvatar(DEALER_AVATAR).then(src => { d.attachBody(new AvatarBody(src, { back: 0.17 })); show?.(); }).catch(e => { console.warn('avatar', e); show?.(); });
+    }
     const edge = new THREE.MeshStandardMaterial({ color: '#eee8da', roughness: 0.6 });
     this.deck = new THREE.Mesh(new THREE.BoxGeometry(CW, 0.022, CL), [edge, edge, backMat, edge, edge, edge]);
     this.deck.castShadow = true; this.deck.scale.setScalar(0.75); // 손에 쥐는 크기 (테이블 카드는 1.5배라 덱도 그대로면 손보다 큼)

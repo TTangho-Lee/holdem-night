@@ -365,12 +365,14 @@ export class Character {
     if (EN) {
       EN.t += dt;
       const u = Math.min(1, EN.t / EN.dur);
-      const k = EN.dir > 0 ? 1 - easeIO(seg(u, 0.22, 0.85)) : easeIO(seg(u, 0.0, 0.5)); // 일어선 정도
-      const vis = EN.dir > 0 ? easeIO(seg(u, 0, 0.3)) : 1 - easeIO(seg(u, 0.62, 1));
-      P.stand = Math.max(P.stand || 0, k); P.fwd = Math.max(P.fwd || 0, 0.18 * k); // 의자와 테이블 사이에 섬 (응징 때와 같은 자리)
-      P.rH = lerpV(P.rH, v3(-0.22, 0.42, 0.02), k); P.lH = lerpV(P.lH, v3(0.22, 0.42, 0.02), k); // 서 있을 땐 팔을 옆으로 내림
-      P.rCurl += (0.3 - P.rCurl) * k; P.lCurl += (0.3 - P.lCurl) * k; P.rPitch *= 1 - k; P.lPitch *= 1 - k; P.rRoll *= 1 - k; P.lRoll *= 1 - k;
-      P.lean = P.lean * (1 - k) + 0.04 * k;
+      const k = EN.dir > 0 ? 1 - easeIO(seg(u, 0.22, 0.85)) : EN.dir < 0 ? easeIO(seg(u, 0.0, 0.5)) : 0; // 일어선 정도 (0: 앉은 채로 나타나기만)
+      const vis = EN.dir > 0 ? easeIO(seg(u, 0, 0.3)) : EN.dir < 0 ? 1 - easeIO(seg(u, 0.62, 1)) : easeIO(u);
+      if (k > 0) {
+        P.stand = Math.max(P.stand || 0, k); P.fwd = Math.max(P.fwd || 0, 0.18 * k); // 의자와 테이블 사이에 섬 (응징 때와 같은 자리)
+        P.rH = lerpV(P.rH, v3(-0.22, 0.42, 0.02), k); P.lH = lerpV(P.lH, v3(0.22, 0.42, 0.02), k); // 서 있을 땐 팔을 옆으로 내림
+        P.rCurl += (0.3 - P.rCurl) * k; P.lCurl += (0.3 - P.lCurl) * k; P.rPitch *= 1 - k; P.lPitch *= 1 - k; P.rRoll *= 1 - k; P.lRoll *= 1 - k;
+        P.lean = P.lean * (1 - k) + 0.04 * k;
+      }
       if (!EN.started) { EN.started = true; this.cur = this.clonePose(P); this.trans = {}; this.prevT = {}; } // 첫 프레임은 바로 선 자세로
       this.setFade(vis);
       if (u >= 1) { this.enter = null; this.setFade(1); EN.done?.(); }
@@ -653,12 +655,12 @@ export class Character {
   }
 
   // 실사 아바타 장착: 기존 도형 몸은 숨기고(포즈 계산용으로만 유지) 아바타 뼈대를 움직임
-  // dir 1: 나타나 앉음, -1: 일어나 사라짐
+  // dir 1: 서서 나타나 앉음, -1: 일어나 사라짐, 0: 앉은 채로 스르르 나타남
   startEnter(dir = 1, done) {
     this.root.visible = true;
-    this.oneShot = null; this.punish = null;
-    this.enter = { t: 0, dur: dir > 0 ? 1.5 : 1.3, dir, done };
-    if (dir > 0) this.setFade(0);
+    if (dir) { this.oneShot = null; this.punish = null; }
+    this.enter = { t: 0, dur: dir > 0 ? 1.5 : dir < 0 ? 1.3 : 0.5, dir, done };
+    if (dir >= 0) this.setFade(0);
   }
 
   // 몸 전체 투명도 (등장·퇴장 때만 반투명; 재질은 이 캐릭터 것만 바뀌게 처음 한 번 복제)
