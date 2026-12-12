@@ -976,7 +976,8 @@ export class World {
     if (portrait) {
       // 세로 화면: 위에서 내려다보며 테이블 긴 쪽을 세로로
       cam.up.set(-1, 0, 0); cam.position.set(0.0, 6.0, 0.9); cam.lookAt(0, 0.7, 0.05);
-      this.specFov = 64;
+      // 좁은 폰(가로/세로 0.5 미만)에선 양옆 자리 이름표가 화면 밖으로 잘리지 않게 화각을 넓힘
+      this.specFov = Math.max(64, 2 * Math.atan(Math.tan(20 * Math.PI / 180) / cam.aspect) * 180 / Math.PI);
     } else {
       cam.up.set(0, 1, 0); cam.position.set(0, 3.2, 2.7); cam.lookAt(0, 0.7, 0.1);
       this.specFov = 52;
