@@ -171,7 +171,7 @@ export class Character {
     const hm = mat(hairCol, 0.95);
     if (kind === 0 || kind === 3) {
       const hair = new THREE.Mesh(new THREE.SphereGeometry(0.155, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), hm);
-      hair.position.y = 0.15; hair.scale.set(0.98, 1.1, 1.04); hair.rotation.x = -0.25;
+      hair.position.y = 0.15; hair.scale.set(0.98, 1.1, 1.04); hair.rotation.x = -0.65; // 앞머리 끝이 눈썹 위에 오게 (예전엔 눈 가운데까지 덮어 눈썹이 머리카락을 뚫고 보였음)
       this.headParts.add(hair);
     }
     if (kind === 1) { // 페도라
@@ -184,11 +184,13 @@ export class Character {
       band.position.y = 0.275;
       this.headParts.add(brim, crown, band);
     } else if (kind === 2) { // 비니
+      // 뒤로 젖혀 써서 앞쪽 끝이 눈썹 위에 오게 (예전엔 눈을 덮어 눈동자가 비니를 뚫고 보였음)
+      const g = new THREE.Group(); g.position.y = 0.16; g.rotation.x = -0.65;
       const b = new THREE.Mesh(new THREE.SphereGeometry(0.158, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), mat(shade(color, 0.7), 1));
-      b.position.y = 0.16; b.scale.set(1, 1.15, 1);
+      b.scale.set(1, 1.15, 1);
       const pom = new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 8), mat('#eee', 1));
-      pom.position.y = 0.33;
-      this.headParts.add(b, pom);
+      pom.position.y = 0.17;
+      g.add(b, pom); this.headParts.add(g);
     } else if (kind === 3) { // 선글라스
       const g = mat('#0c0c0c', 0.1);
       for (const sx of [-1, 1]) {
@@ -201,9 +203,9 @@ export class Character {
     } else if (kind === 4) { // 캡모자
       const cap = mat(shade(color, 1.2), 0.9);
       const top = new THREE.Mesh(new THREE.SphereGeometry(0.156, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), cap);
-      top.position.y = 0.17;
+      top.position.y = 0.17; top.rotation.x = -0.35; // 챙 위 모자 끝이 눈썹 위에 오게
       const bill = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.012, 18, 1, false, -Math.PI / 2, Math.PI), cap);
-      bill.position.set(0, 0.19, 0.12); bill.scale.set(1, 1, 0.9); bill.rotation.x = 0.1;
+      bill.position.set(0, 0.222, 0.115); bill.scale.set(1, 1, 0.9); bill.rotation.x = 0.18;
       this.headParts.add(top, bill);
     }
   }
