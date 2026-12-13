@@ -254,11 +254,15 @@ function closeRoom(room) {
   // 알림이 먼저 도착하도록 조금 뒤에 이 방 연결을 끊음 (화면은 로비로 돌아가 다시 접속)
   setTimeout(() => io.in(room.code).disconnectSockets(true), 300);
 }
+// 이 서버를 띄운 PC에서 바로 연 화면인지 (루프백 + 터널·프록시를 거치지 않음). 터널로 온 연결도 주소는 루프백이라 헤더로 가림
+function fromThisPc(socket) {
+  const h = socket.handshake.headers;
+  if (h['x-forwarded-for'] || h['cf-connecting-ip']) return false;
+  return /^(127\.|::1$|::ffff:127\.)/.test(String(socket.handshake.address));
+}
 // 같은 와이파이: 방장이 서버 PC에서 localhost 로 열었을 때만 그 PC의 사설망 주소를 알려 줌 (인터넷·터널로 온 연결엔 안 알려 줌)
 function lanUrls(socket) {
-  const h = socket.handshake.headers;
-  if (!isLocalAddr(socket.handshake.address) || h['x-forwarded-for'] || h['cf-connecting-ip']) return [];
-  if (!/^(127\.|::1$|::ffff:127\.)/.test(String(socket.handshake.address))) return []; // 루프백만 (같은 PC)
+  if (!fromThisPc(socket)) return [];
   if (HOST && !/^(0\.0\.0\.0|::)$/.test(HOST)) return []; // 127.0.0.1 등 한 주소에만 열었으면 다른 기기는 못 들어옴
   const port = server.address()?.port;
   const out = [];
@@ -564,7 +568,11 @@ io.on('connection', socket => {
   });
 
   // 규격 번호·앱 버전 알림 (화면이 다르면 업데이트 안내). 같은 PC에서 연 방장에겐 같은 와이파이 주소도
-  socket.emit('hello', { pv: PROTOCOL, app: APP_VERSION, lan: lanUrls(socket) });
+  socket.emit('hello', { pv: PROTOCOL, app: APP_VERSION, lan: lanUrls(socket), ...(tunnel && fromThisPc(socket) ? { tunnel } : {}) });
+  // PC 앱: 방장 화면의 '다시 시도' → 앱이 외부 접속 링크(터널)를 새로 엶
+  if (tunnel && fromThisPc(socket)) socket.on('tunnelRetry', () => toApp({ type: 'tunnelRetry' }));
+  appConns();
+  socket.once('disconnect', appConns);
 
   let token = '';
   // 플레이어 토큰 확인: 형식이 맞지 않거나 없으면 서버가 안전한 난수로 새로 만들어 알려 줌 (브라우저가 저장)
@@ -909,4 +917,56 @@ io.on('connection', socket => {
   });
 });
 
-server.listen(PORT, HOST, () => console.log(`홀덤 서버: http://localhost:${PORT}`));
+// ---------- PC 앱(desktop/) 연동 ----------
+// PC 앱이 이 서버를 따로 띄우면(Electron utilityProcess): 열린 포트와 다른 기기 접속 수를 앱에 알리고,
+// 앱이 만든 외부 접속 링크(Cloudflare 터널) 상태를 받아 이 PC에서 연 화면(방장)에게만 알려 줌.
+// 그냥 npm start 로 띄우면 아무것도 하지 않음
+const parentPort = process.parentPort || null;
+const viaFork = !parentPort && typeof process.send === 'function' && process.env.HN_DESKTOP === '1'; // 시험(test/desktop.js)용
+function toApp(m) { try { if (parentPort) parentPort.postMessage(m); else if (viaFork) process.send(m); } catch (e) {} }
+// tunnel: null(앱이 아님) | { state: 'starting'|'ready'|'retrying'|'failed'|'off', url, slow }
+let tunnel = parentPort || viaFork ? { state: 'starting', url: '', slow: false } : null;
+const TUNNEL_URL_RE = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com$/;
+let tunnelPid = 0; // 앱이 띄운 cloudflared (앱이 갑자기 죽으면 이 서버가 대신 끔)
+function onApp(m) {
+  if (m && m.type === 'tunnelPid' && Number.isInteger(m.pid) && m.pid > 0) { tunnelPid = m.pid; return; }
+  if (!m || typeof m !== 'object' || m.type !== 'tunnel' || !tunnel) return;
+  const state = ['starting', 'ready', 'retrying', 'failed', 'off'].includes(m.state) ? m.state : 'failed';
+  const url = typeof m.url === 'string' && TUNNEL_URL_RE.test(m.url) ? m.url : '';
+  tunnel = { state: state === 'ready' && !url ? 'failed' : state, url: state === 'ready' ? url : '', slow: !!m.slow };
+  for (const s of io.sockets.sockets.values()) if (fromThisPc(s)) s.emit('netinfo', { tunnel, lan: lanUrls(s) });
+}
+if (parentPort) parentPort.on('message', e => onApp(e && e.data));
+else if (viaFork) process.on('message', onApp);
+// 앱이 갑자기 꺼지면(강제 종료 등) 서버와 cloudflared 가 남아 계속 열려 있지 않게: 앱 프로세스가 사라지면 둘 다 끔
+const appPid = +process.env.HN_PARENT_PID || 0;
+if (tunnel && appPid > 0) setInterval(() => {
+  try { process.kill(appPid, 0); } catch (e) {
+    if (e.code === 'EPERM') return; // 살아 있음 (권한만 없음)
+    console.error('앱이 꺼져서 서버도 끕니다');
+    if (tunnelPid) { try { process.kill(tunnelPid); } catch (e2) {} }
+    process.exit(0);
+  }
+}, 2000).unref();
+// 다른 기기에서 들어온 연결 수 (앱 창을 닫을 때 '친구들이 접속해 있어요' 확인용)
+let connsTimer = null;
+function appConns() {
+  if (!tunnel || connsTimer) return;
+  connsTimer = setTimeout(() => {
+    connsTimer = null;
+    let others = 0;
+    for (const s of io.sockets.sockets.values()) if (s.connected && !fromThisPc(s)) others++;
+    toApp({ type: 'conns', others });
+  }, 200);
+}
+
+server.on('error', e => {
+  console.error('서버를 열지 못했어요:', e.code || e.message);
+  toApp({ type: 'error', code: e.code || 'error' });
+  setTimeout(() => process.exit(1), 50);
+});
+server.listen(PORT, HOST, () => {
+  const port = server.address().port;
+  console.log(`홀덤 서버: http://localhost:${port}`);
+  toApp({ type: 'listening', port });
+});

@@ -1,0 +1,83 @@
+# PC 앱(Hold'em Night) 설치 파일을 윈도·맥 컴퓨터에서 만들고, 진짜 인터넷 링크(cloudflared)까지 켜 보는 확인을 함.
+# 만든 설치 파일과 확인 화면은 이 실행의 Artifacts 에서 받을 수 있음.
+name: PC 앱 설치 파일
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [desktop-app]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: PC 앱 테스트
+        run: node test/desktop.js
+      - name: 설치 파일 만들기
+        run: npm run dist:win -- --publish never
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: 설치 파일로 설치해 보기
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist/app -Filter 'HoldemNight-*-win-x64.exe' | Select-Object -First 1
+          Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter "Hold'em Night.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { $exe = Get-ChildItem dist/app/win-unpacked -Filter "Hold'em Night.exe" | Select-Object -First 1 }
+          "APP_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "설치된 앱: $($exe.FullName)"
+      - name: 진짜 인터넷 링크 + 설치된 앱 확인
+        run: node desktop/scripts/smoke.cjs "$env:APP_EXE"
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: HoldemNight-windows
+          path: |
+            dist/app/HoldemNight-*.exe
+            dist/smoke/
+          if-no-files-found: warn
+
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: PC 앱 테스트
+        run: node test/desktop.js
+      - name: 설치 파일 만들기 (애플 실리콘 + 인텔)
+        run: npm run dist:mac -- --publish never
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: 진짜 인터넷 링크 + 앱 확인
+        run: node desktop/scripts/smoke.cjs "dist/app/mac-arm64/Hold'em Night.app/Contents/MacOS/Hold'em Night"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: HoldemNight-mac
+          path: |
+            dist/app/HoldemNight-*.dmg
+            dist/app/HoldemNight-*.zip
+            dist/smoke/
+          if-no-files-found: warn

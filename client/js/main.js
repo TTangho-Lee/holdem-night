@@ -381,6 +381,37 @@ function toast(msg, big) {
 // ---------- 초대 링크 (방장) ----------
 // 서버는 초대 토큰 원문을 만들 때 한 번만 보내 줌 → 이 기기에 방 코드별로 저장 (id 로 지금 링크인지 확인)
 let lanUrls = [], lanPick = 0;
+// PC 앱으로 띄운 서버: 앱이 만든 외부 접속 링크(Cloudflare 터널) 상태. 이 PC에서 연 화면(방장)만 받음. 웹 서버면 null
+let tunnel = null;
+const TUNNEL_RE = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com$/;
+function setNet(h) {
+  if (Array.isArray(h.lan)) lanUrls = h.lan.filter(u => typeof u === 'string' && /^http:\/\/[\d.]+:\d+$/.test(u));
+  if (h.tunnel && typeof h.tunnel === 'object') {
+    const t = h.tunnel, ready = t.state === 'ready' && TUNNEL_RE.test(t.url || '');
+    const changed = !tunnel || ready !== (tunnel.state === 'ready') || (ready && t.url !== tunnel.url);
+    tunnel = { state: ready ? 'ready' : String(t.state || ''), url: ready ? t.url : '', slow: !!t.slow };
+    if (changed) lanPick = 0; // 고를 수 있는 주소 목록이 바뀜 → 맨 위(인터넷 링크)로
+  }
+  renderHostNet();
+  if (!$('#inviteModal').classList.contains('hidden')) renderInvite();
+}
+socket.on('netinfo', h => { if (h && typeof h === 'object') setNet(h); });
+// 로비의 '방장 서버' 칸 (PC 앱으로 띄운 서버를 이 PC에서 열었을 때만)
+function renderHostNet() {
+  const box = $('#hostNet');
+  if (!box) return;
+  if (!tunnel || !isLoopbackPage()) { box.classList.add('hidden'); return; }
+  const st = tunnel.state;
+  const net = st === 'ready' ? `<b class="ok">준비됨</b> · ${esc(serverLabel(tunnel.url))}${tunnel.slow ? ' <span class="dim">(연결 확인이 늦었어요)</span>' : ''}`
+    : st === 'failed' ? '<b class="bad">못 만들었어요</b> <button id="tunnelRetry">다시 시도</button>'
+    : st === 'off' ? '<b class="bad">꺼져 있어요</b>'
+    : `<span class="dim">${st === 'retrying' ? '끊겨서 다시 여는 중…' : '만드는 중… (보통 10초 안쪽)'}</span>`;
+  const lan = lanUrls.length ? esc(serverLabel(lanUrls[0])) : '<span class="dim">이 PC의 내부 네트워크 주소를 찾지 못했어요</span>';
+  box.innerHTML = `<div>🌐 인터넷 링크: ${net}</div><div>📶 같은 와이파이: ${lan}</div><div class="dim">방을 만들면 초대 링크와 QR이 나와요</div>`;
+  box.classList.remove('hidden');
+  const b = $('#tunnelRetry');
+  if (b) b.onclick = () => { socket.emit('tunnelRetry'); tunnel.state = 'starting'; renderHostNet(); };
+}
 socket.on('invite', ({ code, id, token: t } = {}) => {
   if (!code || !id || !t) return;
   ls.set('hn_hostinv:' + code, JSON.stringify({ id, token: t }));
@@ -394,6 +425,7 @@ function hostInvite() {
 // 링크 앞부분: 보통은 이 서버 주소. 방장이 서버 PC에서 localhost 로 열었으면 같은 와이파이 주소를 고를 수 있게
 function inviteBases() {
   const list = [];
+  if (isLoopbackPage() && tunnel?.state === 'ready') list.push({ base: tunnel.url, label: `인터넷 (${serverLabel(tunnel.url)})` });
   if (isLoopbackPage()) lanUrls.forEach(u => list.push({ base: u, label: `같은 와이파이 (${serverLabel(u)})` }));
   list.push({ base: SERVER_ORIGIN, label: isLoopbackPage() ? `이 PC만 (${serverLabel(SERVER_ORIGIN)})` : serverLabel(SERVER_ORIGIN) });
   return list;
@@ -430,7 +462,10 @@ function renderInvite(force) {
   else if (!iv.on) note = '초대 링크가 꺼져 있어요. 새 링크를 만들면 다시 친구를 부를 수 있어요';
   else if (!link) note = '이 기기에는 지금 초대 링크가 없어요. 새 링크를 만들면 예전에 보낸 링크는 더 이상 안 돼요';
   else note = '링크를 받은 사람은 누구나 입장 요청을 보낼 수 있고, 들어오는 건 방장이 허락해야 해요. 게임을 끝내거나 링크를 끄면 더는 안 돼요';
-  if (isLoopbackPage() && bases.length === 1) note += '. 지금 주소(localhost)는 이 PC에서만 열려요. 친구가 들어오려면 터널 주소나 같은 와이파이 주소로 이 화면을 열어 주세요';
+  if (isLoopbackPage() && tunnel && tunnel.state !== 'ready') note += tunnel.state === 'failed' || tunnel.state === 'off'
+    ? '. 인터넷 링크를 못 만들었어요. 같은 와이파이 친구는 들어올 수 있고, 로비 화면에서 다시 시도할 수 있어요'
+    : '. 인터넷 링크를 만드는 중이에요. 준비되면 여기 맨 위에 나와요';
+  else if (isLoopbackPage() && bases.length === 1) note += '. 지금 주소(localhost)는 이 PC에서만 열려요. 친구가 들어오려면 터널 주소나 같은 와이파이 주소로 이 화면을 열어 주세요';
   $('#invNote').textContent = note;
   $('#invLink').value = link || '';
   $('#invLinkRow').classList.toggle('hidden', !link);
@@ -476,7 +511,8 @@ socket.on('disconnect', () => clearTimeout(helloTimer));
 socket.on('hello', h => {
   clearTimeout(helloTimer);
   if (!h || h.pv !== PROTOCOL) return showVersion(h?.pv || '?');
-  lanUrls = Array.isArray(h.lan) ? h.lan.filter(u => typeof u === 'string' && /^http:\/\/[\d.]+:\d+$/.test(u)) : [];
+  lanUrls = [];
+  setNet(h);
 });
 socket.on('connect_error', e => { if (e?.data?.code === 'version') showVersion(e.data.server); });
 $('#soundBtn').onclick = () => { muted = !muted; $('#soundBtn').textContent = muted ? '🔇 소리 꺼짐' : '🔊 소리 켜짐'; Object.keys(sfx).forEach(k => { if (!sfx['_' + k]) sfx['_' + k] = sfx[k]; sfx[k] = muted ? () => {} : sfx['_' + k]; }); };
@@ -866,7 +902,9 @@ const CAM_TXT = { starting: '카메라 켜는 중…', loading: '얼굴 인식 �
 const CAM_ERR = {
   insecure: '카메라는 https 주소나 이 컴퓨터(localhost)로 연 화면에서만 쓸 수 있어요',
   nodevice: '이 브라우저에서는 카메라를 쓸 수 없어요', old: '이 브라우저에서는 카메라 시선을 쓸 수 없어요',
-  denied: '카메라 사용이 막혀 있어요. 주소창 왼쪽 아이콘에서 카메라를 허용해 주세요', nocamera: '카메라를 찾지 못했어요',
+  denied: /Electron\//.test(navigator.userAgent) // PC 앱: 주소창이 없고, 막혔다면 운영체제 설정에서 막힌 것
+    ? "카메라 사용이 막혀 있어요. 컴퓨터 설정의 개인정보 보호 > 카메라에서 Hold'em Night 를 허용해 주세요"
+    : '카메라 사용이 막혀 있어요. 주소창 왼쪽 아이콘에서 카메라를 허용해 주세요', nocamera: '카메라를 찾지 못했어요',
   camera: '카메라를 켜지 못했어요. 다른 앱이 카메라를 쓰고 있을 수 있어요', model: '얼굴 인식을 불러오지 못했어요', worker: '얼굴 인식을 불러오지 못했어요',
   slow: '화면이 느려져서 카메라 시선을 껐어요. 다시 마우스 드래그로 돌려요',
 };

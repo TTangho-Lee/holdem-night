@@ -19,6 +19,16 @@ npm run test:invite    # 초대 링크 테스트만 (토큰, 참가 전 확인, 
 npm run test:client    # 화면 분리 테스트만 (웹 화면 파일, 앱 출처 접속, 앱용 묶음)
 ```
 
+### PC 앱 (명령어 없이 방장 하기)
+앱을 켜면 게임 서버, 인터넷 링크(Cloudflare 무료 터널), 같은 와이파이 주소가 저절로 열리고 바로 게임 화면이 나와요.
+친구들은 초대 링크나 QR을 폰·태블릿 브라우저로 열면 되고, 홈 화면에 추가하면 앱처럼 쓸 수 있어요.
+설치 파일 만드는 법과 주의할 점은 [desktop/README.md](desktop/README.md)에 있어요.
+```bash
+npm run app        # 개발 중 PC 앱으로 실행 (cloudflared 가 없으면 같은 와이파이 링크만)
+npm run dist:win   # 윈도 설치 파일 (dist/app/)
+npm run dist:mac   # 맥 설치 파일 (맥에서)
+```
+
 ### 화면(client/)과 서버의 분리
 게임 화면은 `client/` 폴더에 서버와 따로 있습니다.
 - **웹으로 할 때 (지금과 같음)**: 빌드 없이 `npm start` → 서버가 `client/`를 그대로 보내 주고, 화면은 같은 주소의 서버에 접속합니다. three.js와 socket.io 클라이언트는 서버가 `node_modules`에서 `/vendor/...`로 보내 줍니다.

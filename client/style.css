@@ -339,10 +339,11 @@ body.panelOpen #seatBar { display: none !important; }
 #invLinkRow { display: flex; gap: 6px; }
 #invLinkRow.hidden { display: none; }
 #invLinkRow input { flex: 1; min-width: 0; font-size: 12px; }
-#invLinkRow button { margin: 0; white-space: nowrap; padding: 0 14px; }
+#invLinkRow button { margin: 0; white-space: nowrap; padding: 0 14px; flex: none; width: auto; }
 #invShare { width: 100%; margin-top: 8px; padding: 10px; border-radius: 12px; background: rgba(255,255,255,0.1); }
 #invShare.hidden, #invOff.hidden, #invNew.hidden { display: none; }
 #inviteModal .askRow button { height: 42px; font-size: 14px; }
+#invNew { background: rgba(255,255,255,0.1); }
 #knockInfo { display: grid; gap: 4px; margin: 8px 0 10px; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,0.06); font-size: 14px; }
 #knockInfo.hidden { display: none; }
 #knockInfo div { display: flex; justify-content: space-between; gap: 10px; }
@@ -375,3 +376,9 @@ body.panelOpen #seatBar { display: none !important; }
   #afterHand > div { padding: 4px 6px; }
   #afterHand button { padding: 6px 8px; font-size: 12px; }
 }
+/* PC 앱으로 띄운 서버: 로비의 외부 접속 링크·같은 와이파이 상태 */
+#hostNet { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,0.06); font-size: 13px; line-height: 1.7; text-align: left; overflow-wrap: anywhere; }
+#hostNet .ok { color: #7fe08a; }
+#hostNet .bad { color: #ff7a6a; }
+#hostNet .dim { color: rgba(255,255,255,0.55); }
+#hostNet button { margin-left: 6px; padding: 3px 10px; font-size: 12px; border-radius: 8px; background: rgba(255,255,255,0.12); }
