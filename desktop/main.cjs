@@ -85,7 +85,7 @@ function startServer() {
       if (quitting) return;
       // 서버가 갑자기 꺼짐 → 한 번은 같은 포트로 다시 띄우고 화면을 새로 불러옴 (방은 사라짐)
       if (srvRestarts++ < 2) {
-        startServer().then(() => win?.loadURL(gameUrl())).catch(e => fatal('게임 서버를 다시 열지 못했어요', e));
+        startServer().then(() => loadGame()).catch(e => fatal('게임 서버를 다시 열지 못했어요', e));
       } else fatal('게임 서버가 계속 멈춰요', new Error('exit ' + code));
     });
   });
@@ -158,7 +158,22 @@ function showStatus(msg, detail = '') {
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const html = `<!doctype html><meta charset="utf-8"><title>${TITLE}</title><body style="margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0a0605;color:#f3e9d8;font-family:system-ui,sans-serif">
 <h1 style="font-weight:600">Hold'em <span style="color:#e2c478">Night</span></h1><p>${esc(msg)}</p><p style="opacity:.6;max-width:520px;text-align:center;font-size:14px">${esc(detail)}</p></body>`;
-  win?.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+  return win?.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html)).catch(() => {}); // 다른 화면으로 넘어가며 끊기는 건 괜찮음
+}
+// 게임 화면 열기. 앞의 안내 화면을 읽던 중이면 '중단됨(-3)'으로 실패할 수 있어서, 실제로 게임 화면이 떴는지 보고 다시 시도
+async function loadGame() {
+  let last;
+  for (let i = 0; i < 4 && win && !win.isDestroyed(); i++) {
+    try { await win.loadURL(gameUrl()); return; }
+    catch (e) {
+      last = e;
+      await new Promise(r => setTimeout(r, 400));
+      if (!win || win.isDestroyed()) return;
+      if (win.webContents.getURL().startsWith(gameUrl())) return;
+      log('게임 화면 다시 열기', e.code || e.errno || e.message);
+    }
+  }
+  if (last) throw last;
 }
 function fatal(msg, e) {
   log('오류', msg, e?.stack || e);
@@ -169,7 +184,7 @@ function buildMenu() {
   const t = [
     ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
     { label: '게임', submenu: [
-      { label: '처음 화면으로', accelerator: 'CmdOrCtrl+R', click: () => port && win?.loadURL(gameUrl()) },
+      { label: '처음 화면으로', accelerator: 'CmdOrCtrl+R', click: () => port && loadGame().catch(e => log('처음 화면', e.message)) },
       { label: '인터넷 링크 다시 만들기', click: () => tunnel?.retry() },
       { type: 'separator' },
       { label: '기록 폴더 열기', click: () => shell.openPath(app.getPath('logs')) },
@@ -199,7 +214,7 @@ app.whenReady().then(async () => {
     log('게임 서버', gameUrl());
     // 서버 주소는 정해졌으니 터널을 열고(수 초 걸림) 그동안 화면을 먼저 보여 줌
     tunnel.start();
-    await win?.loadURL(gameUrl());
+    await loadGame();
   } catch (e) { fatal('게임 서버를 열지 못했어요', e); }
 });
 
