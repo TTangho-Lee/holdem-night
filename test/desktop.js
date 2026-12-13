@@ -18,7 +18,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const until = async (fn, ms = 4000) => { const t = Date.now(); while (Date.now() - t < ms) { if (fn()) return true; await sleep(20); } return !!fn(); };
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return false; } };
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'hn-desktop-'));
-const fast = { urlTimeout: 800, probeEvery: 30, probeGiveUp: 400, backoff: [40, 60, 80], maxFails: 3 };
+const fast = { urlTimeout: 800, probeEvery: 30, probeGiveUp: 400, backoff: [40, 60, 80], maxFails: 3, rateBackoff: [150, 300], rateMaxFails: 4 };
 
 function manager(mode, extra = {}) {
   process.env.FAKE_CF = mode;
@@ -59,7 +59,9 @@ async function tunnelTests() {
   m.start();
   ok(await until(() => m.state === 'failed'), '계속 실패하면 failed 로 멈춤');
   ok(m.info().error === 'ratelimit', '429 기록을 읽어 이유를 ratelimit 으로 남김');
-  ok(m.logLines.filter(l => l.includes('cloudflared 종료')).length === 3, '멈추기 전까지 정해진 횟수(3번)만 실행');
+  ok(m.logLines.filter(l => l.includes('cloudflared 종료')).length === 4, 'Cloudflare 가 막을 때는 정해진 횟수(4번)만 실행');
+  const waits = m.logLines.filter(l => l.includes('Cloudflare 가 잠시 막음'));
+  ok(waits.length === 3, '막혔을 때는 더 오래 기다렸다 다시 (기록에 남김)');
   process.env.FAKE_CF = 'ok';
   m.retry();
   ok(m.state === 'starting', 'retry() → 처음부터 다시');

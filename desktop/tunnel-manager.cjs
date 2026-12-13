@@ -36,6 +36,8 @@ class TunnelManager extends EventEmitter {
       probeGiveUp: 40000,  // 이만큼 확인이 안 돼도 주소는 알림 (slow 표시)
       backoff: [2000, 5000, 10000, 20000], // 실패 뒤 기다리는 시간
       maxFails: 4,         // 연속 실패가 이만큼이면 failed 로 멈춤
+      rateBackoff: [20000, 40000, 60000, 90000, 120000], // Cloudflare 가 잠시 막았을 때(429)는 더 길게 기다림
+      rateMaxFails: 7,
       ...timing,
     };
     this.probe = probe || (url => probeUrl(url));
@@ -134,8 +136,11 @@ class TunnelManager extends EventEmitter {
     if (why === 'notfound') { this.set('failed', { url: '', slow: false, error: 'notfound' }); return; }
     const wasReady = this.state === 'ready';
     this.fails++;
-    if (this.fails >= this.t.maxFails) { this.set('failed', { url: '', slow: false, error: why }); return; }
-    const wait = this.t.backoff[Math.min(this.fails - 1, this.t.backoff.length - 1)];
+    const rate = why === 'ratelimit';
+    if (this.fails >= (rate ? this.t.rateMaxFails : this.t.maxFails)) { this.set('failed', { url: '', slow: false, error: why }); return; }
+    const list = rate ? this.t.rateBackoff : this.t.backoff;
+    const wait = list[Math.min(this.fails - 1, list.length - 1)];
+    if (rate) this.log(`Cloudflare 가 잠시 막음, ${Math.round(wait / 1000)}초 뒤 다시`);
     this.set(wasReady || this.state === 'retrying' ? 'retrying' : 'starting', { url: '', slow: false, error: why });
     this.later(wait, () => { if (!this.stopped) this.spawnOnce(this.state === 'retrying' ? 'retrying' : 'starting'); });
   }
