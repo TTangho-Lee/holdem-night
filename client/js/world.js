@@ -532,8 +532,12 @@ class SeatView {
         tilt = Math.max(0, Math.min(1, (p.y - 0.95) / 0.25)); // 입 높이에 가까울수록 잔을 기울임
         hp.copy(p).addScaledVector(n, this.world.mugN ?? 0.065); hp.y -= this.world.mugY ?? 0.065;
       } else { const h = C.lH; hp.set(h.x - 0.02, h.y - 0.07, h.z + 0.03); tilt = Math.max(0, Math.min(1, (h.y - 0.95) / 0.25)); }
-      this.mug.position.copy(this.mugLocal).lerp(hp, mw);
+      // 잔은 손이 쥔 곳(잔 가운데 높이)을 축으로 기울임 → 기울여도 잔이 손에서 빠져나가거나 손가락을 뚫고 들어가지 않음
+      // (예전엔 잔 바닥을 축으로 기울여, 마실 때 잔 몸통이 손에서 5cm쯤 밀려나 손과 잔이 겹쳐 보였음)
+      const gy = this.world.mugY ?? 0.065;
       this.mug.rotation.set(-1.0 * tilt * mw, 0, 0);
+      hp.y += gy; hp.sub(v3(0, gy, 0).applyEuler(this.mug.rotation));
+      this.mug.position.copy(this.mugLocal).lerp(hp, mw);
       this.mugLast = hp.clone();
       this.mugMw = mw;
     } else {

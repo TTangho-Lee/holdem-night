@@ -621,7 +621,7 @@ export class Character {
         // 잔 옆(몸 쪽이 아닌 옆)에서 위로 다가가 잡고 → 레일보다 높이 똑바로 들어 올린 뒤 → 입으로 (내려놓을 땐 역순)
         const m0 = (this.mugPos || S.mug).clone();
         const grab = m0.clone().add(v3(this.mugGX ?? 0.065, this.mugGY ?? 0.065, 0)), above = grab.clone().add(v3(this.mugAX ?? 0.06, this.mugAY ?? 0.03, 0)), lift = grab.clone().add(v3(0, 0.15, -0.03)); // 잔 바깥쪽 옆에서 손바닥을 잔 쪽으로 세워 감싸 쥠 (엄지가 위)
-        const mouth = this.headPoint(this.isSelf ? v3(0.06, -0.09, 0.3) : v3(0.02, -0.01, 0.24)); // 내 시점: 잔을 입 아래·옆으로 (거품이 화면 가운데를 가리지 않게) // 잔 입구가 입에 닿도록 손은 입보다 아래·앞
+        const mouth = this.headPoint(this.isSelf ? (this.mouthS || v3(0.05, -0.05, 0.38)) : v3(0.02, -0.01, 0.24)); // 내 시점: 잔을 입 아래·옆으로 (거품이 화면 가운데를 가리지 않게) // 잔 입구가 입에 닿도록 손은 입보다 아래·앞
         if (this.mugCorr && this.useMugCorr) { const cc = this.mugCorr; grab.add(cc); above.add(cc); lift.add(cc); } // 손 안 잔 자리 = 컵홀더 잔 (월드에서 계산한 보정)
         const back = grab.clone().add(v3(0.05, 0.01, -0.01)); // 놓은 뒤엔 잔에서 바깥쪽으로 손을 뺌
         const over = m0.clone().add(v3(0.12, 0.22, -0.03)); // 잔 위를 높이 넘어 바깥쪽으로 → 옆에서 수평으로 다가가 감싸 쥠 (손마디가 잔 입구 위로 안 내려오게)
@@ -635,9 +635,9 @@ export class Character {
         P.lGrip = hold; // 손가락이 잔을 감싸 쥠
         P.mugHeld = easeIO(seg(u, 0.15, 0.19)) * (1 - easeIO(seg(u, 0.81, 0.84))); // 손이 잔에 닿은 뒤 쥐고, 내려놓은 뒤 놓음
         const b = easeIO(seg(u, 0.26, 0.4)), c = easeIO(seg(u, 0.66, 0.76));
-        P.headPitch -= (this.isSelf ? 0.5 : 0.6) * b * (1 - c); // 잔을 들어 올리면 고개를 젖히고, 내리면 원래대로
+        P.headPitch -= (this.isSelf ? (this.drinkTilt ?? 0.1) : 0.6) * b * (1 - c); // 내 시점은 고개를 조금만 젖힘 (많이 젖히면 화면이 천장을 보고 잔이 화면 밖으로 사라짐) // 잔을 들어 올리면 고개를 젖히고, 내리면 원래대로
         P.headYaw *= 1 - 0.8 * b * (1 - c);
-        P.lean = 0.1 - 0.12 * b * (1 - c);
+        P.lean = 0.1 - (this.isSelf ? (this.drinkLean ?? 0.03) : 0.12) * b * (1 - c); // 내 시점: 몸을 뒤로 젖히지 않음 → 잔이 화면 아래 가운데에 보임
         break;
       }
     }
