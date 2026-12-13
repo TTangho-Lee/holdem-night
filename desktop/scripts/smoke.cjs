@@ -78,7 +78,7 @@ async function appRun(exe) {
   const base = await c.evalp(`({ url: location.href, secure: isSecureContext, lobby: !document.querySelector('#lobby').classList.contains('hidden') })`);
   ok(base?.secure && base?.lobby, `첫 화면(로비) 표시, 보안 연결로 인정됨 (${base?.url})`);
   let net = '';
-  for (let i = 0; i < 90; i++) { net = await c.evalp(`document.querySelector('#hostNet').innerText`) || ''; if (/준비됨|못 만들었어요/.test(net)) break; await sleep(1000); }
+  for (let i = 0; i < 300; i++) { net = await c.evalp(`document.querySelector('#hostNet').innerText`) || ''; if (/준비됨|못 만들었어요/.test(net)) break; await sleep(1000); }
   console.log('    ' + net.replace(/\n/g, ' | '));
   ok(/준비됨/.test(net), '로비에 인터넷 링크 준비됨 표시');
   ok(!/늦었어요/.test(net), '링크로 게임이 열리는 것까지 확인됨');
@@ -94,7 +94,7 @@ async function appRun(exe) {
   ok(inv?.qr, '초대 QR 표시');
   await c.shot('2-invite.png');
   // 친구 폰처럼 인터넷 링크로 들어가 보기
-  if (inv?.link) {
+  if (/^https:/.test(inv?.link || '')) {
     const r = await httpsGet(inv.link.split('#')[0]);
     ok(r.status === 200, `인터넷 링크로 들어가기 ${r.status || r.error}`);
   }

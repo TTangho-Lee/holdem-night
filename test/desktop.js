@@ -116,9 +116,12 @@ async function serverTests() {
     ok(remote.last.hello.tunnel === undefined && remote.last.hello.lan.length === 0, '터널로 온 화면에는 터널 상태·와이파이 주소를 안 알림');
     ok(await until(() => msgs.some(m => m.type === 'conns' && m.others === 1)), '다른 기기 접속 수를 앱에 알림 (1)');
 
+    srv.send({ type: 'tunnel', state: 'starting', url: '', error: 'ratelimit' });
+    ok(await until(() => host.last.netinfo?.tunnel?.limited === true), 'Cloudflare 가 막아 기다리는 중이면 방장 화면에 알림');
     srv.send({ type: 'tunnel', state: 'ready', url: 'https://happy-tiger-abc.trycloudflare.com', slow: false });
     ok(await until(() => host.last.netinfo?.tunnel?.state === 'ready'), '앱이 터널 준비를 알리면 방장 화면에 netinfo');
     ok(host.last.netinfo.tunnel.url === 'https://happy-tiger-abc.trycloudflare.com', 'netinfo 에 인터넷 주소');
+    ok(!host.last.netinfo.tunnel.limited, '열리면 막힘 표시는 사라짐');
     await sleep(100);
     ok(remote.last.netinfo === undefined, '터널로 온 화면은 netinfo 를 못 받음');
 

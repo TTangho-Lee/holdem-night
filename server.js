@@ -934,6 +934,7 @@ function onApp(m) {
   const state = ['starting', 'ready', 'retrying', 'failed', 'off'].includes(m.state) ? m.state : 'failed';
   const url = typeof m.url === 'string' && TUNNEL_URL_RE.test(m.url) ? m.url : '';
   tunnel = { state: state === 'ready' && !url ? 'failed' : state, url: state === 'ready' ? url : '', slow: !!m.slow };
+  if (state !== 'ready' && (m.limited === true || m.error === 'ratelimit')) tunnel.limited = true; // Cloudflare 가 잠시 막음 (기다렸다 다시)
   for (const s of io.sockets.sockets.values()) if (fromThisPc(s)) s.emit('netinfo', { tunnel, lan: lanUrls(s) });
 }
 if (parentPort) parentPort.on('message', e => onApp(e && e.data));

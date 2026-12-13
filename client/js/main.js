@@ -389,7 +389,7 @@ function setNet(h) {
   if (h.tunnel && typeof h.tunnel === 'object') {
     const t = h.tunnel, ready = t.state === 'ready' && TUNNEL_RE.test(t.url || '');
     const changed = !tunnel || ready !== (tunnel.state === 'ready') || (ready && t.url !== tunnel.url);
-    tunnel = { state: ready ? 'ready' : String(t.state || ''), url: ready ? t.url : '', slow: !!t.slow };
+    tunnel = { state: ready ? 'ready' : String(t.state || ''), url: ready ? t.url : '', slow: !!t.slow, limited: !ready && t.limited === true };
     if (changed) lanPick = 0; // 고를 수 있는 주소 목록이 바뀜 → 맨 위(인터넷 링크)로
   }
   renderHostNet();
@@ -403,8 +403,9 @@ function renderHostNet() {
   if (!tunnel || !isLoopbackPage()) { box.classList.add('hidden'); return; }
   const st = tunnel.state;
   const net = st === 'ready' ? `<b class="ok">준비됨</b> · ${esc(serverLabel(tunnel.url))}${tunnel.slow ? ' <span class="dim">(연결 확인이 늦었어요)</span>' : ''}`
-    : st === 'failed' ? '<b class="bad">못 만들었어요</b> <button id="tunnelRetry">다시 시도</button>'
+    : st === 'failed' ? `<b class="bad">못 만들었어요</b> <button id="tunnelRetry">다시 시도</button>${tunnel.limited ? '<div class="dim">Cloudflare가 잠시 막았어요. 몇 분 뒤에 다시 시도해 주세요</div>' : ''}`
     : st === 'off' ? '<b class="bad">꺼져 있어요</b>'
+    : tunnel.limited ? '<span class="dim">Cloudflare가 잠시 막아서 기다렸다 다시 여는 중… (같은 와이파이는 지금도 돼요)</span>'
     : `<span class="dim">${st === 'retrying' ? '끊겨서 다시 여는 중…' : '만드는 중… (보통 10초 안쪽)'}</span>`;
   const lan = lanUrls.length ? esc(serverLabel(lanUrls[0])) : '<span class="dim">이 PC의 내부 네트워크 주소를 찾지 못했어요</span>';
   box.innerHTML = `<div>🌐 인터넷 링크: ${net}</div><div>📶 같은 와이파이: ${lan}</div><div class="dim">방을 만들면 초대 링크와 QR이 나와요</div>`;

@@ -41,12 +41,12 @@ class TunnelManager extends EventEmitter {
       ...timing,
     };
     this.probe = probe || (url => probeUrl(url));
-    this.proc = null; this.state = 'off'; this.url = ''; this.slow = false; this.error = '';
+    this.proc = null; this.state = 'off'; this.url = ''; this.slow = false; this.error = ''; this.limited = false;
     this.fails = 0; this.stopped = true; this.timers = new Set(); this.gen = 0;
     this.logLines = [];
   }
 
-  info() { return { state: this.state, url: this.state === 'ready' ? this.url : '', slow: this.slow, error: this.error }; }
+  info() { return { state: this.state, url: this.state === 'ready' ? this.url : '', slow: this.slow, error: this.error, limited: this.state !== 'ready' && this.limited }; }
   set(state, extra = {}) {
     Object.assign(this, { state }, extra);
     this.emit('state', this.info());
@@ -68,7 +68,7 @@ class TunnelManager extends EventEmitter {
     this.stopped = true;
     this.clearTimers();
     this.kill();
-    if (this.state !== 'off') this.set('off', { url: '', slow: false });
+    if (this.state !== 'off') this.set('off', { url: '', slow: false, limited: false });
   }
 
   configFile() {
@@ -96,7 +96,7 @@ class TunnelManager extends EventEmitter {
         const m = !url && line.match(URL_RE);
         if (m && m[1] !== 'api') url = `https://${m[1]}.trycloudflare.com`;
         if (REGISTERED_RE.test(line)) registered = true;
-        if (/429|Too Many Requests/i.test(line)) this.error = 'ratelimit';
+        if (/429|Too Many Requests/i.test(line)) { this.error = 'ratelimit'; this.limited = true; }
         if (url && registered && !checking) { checking = true; this.verify(gen, url); }
       }
     };
@@ -122,7 +122,7 @@ class TunnelManager extends EventEmitter {
       if (ok || slow) {
         this.fails = 0;
         this.log(ok ? `외부 링크 준비됨 ${url}` : `확인이 늦지만 주소를 알림 ${url}`);
-        this.set('ready', { url, slow, error: '' });
+        this.set('ready', { url, slow, error: '', limited: false });
         return;
       }
       await new Promise(r => this.later(this.t.probeEvery, r));
