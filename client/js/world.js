@@ -853,7 +853,7 @@ export class World {
     this.deck.castShadow = true; this.deck.scale.setScalar(0.75); // 손에 쥐는 크기 (테이블 카드는 1.5배라 덱도 그대로면 손보다 큼)
     this.scene.add(this.deck);
   }
-  deckWorld() { return this.deck.position.clone().add(v3(0, 0.011 * this.deck.scale.y + 0.003, 0)); }
+  deckWorld() { return this.deck.position.clone().add(v3(0, 1, 0).applyQuaternion(this.deck.quaternion).multiplyScalar(0.011 * this.deck.scale.y + 0.003)); } // 덱 윗면 (손바닥 기울기를 따라)
   dLocal(w) { this.dealer.root.updateMatrixWorld(true); return this.dealer.root.worldToLocal(w.clone()); }
   dealerPath(pts, { hand = 'r', dur = 0.8, delay = 0, lean = 0.3, curl, minY = TABLE_Y + 0.07 } = {}) {
     later(delay, () => {
@@ -1536,11 +1536,13 @@ export class World {
     const d = this.dealer;
     d.root.updateMatrixWorld(true);
     if (d.body) { // 실사 딜러: 왼손 손바닥 위에 덱
-      // 덱은 손바닥 면에 맞춰 기울여 얹음 (손바닥 위에 납작하게 놓이고 손가락이 옆을 감싸게)
-      const { p, n } = d.body.palm(d, 'l');
-      const nw = n.clone().applyQuaternion(d.root.getWorldQuaternion(new THREE.Quaternion())).normalize().add(v3(0, 1.2, 0)).normalize(); // 손바닥 기울기의 절반 정도만 (거의 수평, 오른쪽으로 살짝)
-      this.deck.position.copy(d.root.localToWorld(p.addScaledVector(n, this.deckOff ?? (0.011 * this.deck.scale.y + 0.018))));
-      this.deck.quaternion.setFromUnitVectors(v3(0, 1, 0), nw).multiply(new THREE.Quaternion().setFromAxisAngle(v3(0, 1, 0), 0.15));
+      // 덱을 손바닥 면에 평행하게, 긴 쪽을 손가락 방향으로 놓고 손바닥 두께만큼 띄움 → 손가락은 덱 아래·앞 가장자리를 감싸고 덱을 뚫지 않음
+      // (예전엔 덱을 거의 수평으로 손가락 뿌리 쪽에 얹어, 기울어진 손바닥·구부린 손가락이 덱 속으로 파고들어 손과 덱이 붙어 보였음)
+      const B = d.body.B, h = B.L_Hand.getWorldPosition(new THREE.Vector3()), f = B.L_Finger2.getWorldPosition(new THREE.Vector3());
+      const n = v3(0, -1, 0).applyQuaternion(d.arms.l.hand.group.getWorldQuaternion(new THREE.Quaternion()));
+      const fwd = f.clone().sub(h); fwd.addScaledVector(n, -fwd.dot(n)).normalize();
+      this.deck.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(n, fwd), n, fwd));
+      this.deck.position.copy(h.lerp(f, this.deckF ?? 0.5)).addScaledVector(n, this.deckOff ?? 0.02);
       return;
     } else {
       const h = d.root.localToWorld(d.cur.lH.clone());
