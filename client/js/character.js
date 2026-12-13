@@ -562,7 +562,7 @@ export class Character {
       }
       case 'rake': { // 칩을 양팔로 끌어오기
         const a = easeIO(seg(u, 0, 0.35)), b = easeIO(seg(u, 0.4, 0.75)), c = easeIO(seg(u, 0.8, 1));
-        const far = S.reach.clone().add(v3(0, 0.05, -0.05)), near = (this.stackPos || S.stack).clone().add(v3(0.06, 0.05, 0.06)); // 손가락이 펠트·잔에 닿지 않는 높이·위치
+        const far = S.reach.clone().add(v3(0, 0.05, this.body ? -0.05 : -0.14)), /* 도형 몸(화질 낮음)은 손 기준점이 손목이라 손가락이 13cm 더 나감 → 덜 뻗어야 실사와 같은 자리까지 닿고 앞에 펼친 내 카드를 덮지 않음 */ near = (this.stackPos || S.stack).clone().add(v3(0.06, 0.05, 0.06)); // 손가락이 펠트·잔에 닿지 않는 높이·위치
         P.rH = lerpV(lerpV(lerpV(restR, far.clone().add(v3(-0.12, 0, 0)), a), near.clone().add(v3(-0.05, 0, 0)), b), restR, c);
         P.lH = lerpV(lerpV(lerpV(restL, far.clone().add(v3(0.12, 0, 0)), a), near.clone().add(v3(0.1, 0, 0.03)), b), restL, c);
         P.rRoll = -1.0 * a * (1 - c); P.lRoll = 1.0 * a * (1 - c); P.lean = 0.12 + 0.35 * a * (1 - b * 0.7);
