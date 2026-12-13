@@ -12,6 +12,7 @@ const { EventEmitter } = require('events');
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
+const dns = require('dns');
 
 const URL_RE = /https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.trycloudflare\.com\b/;
 const REGISTERED_RE = /Registered tunnel connection/;
@@ -154,22 +155,48 @@ class TunnelManager extends EventEmitter {
 }
 
 // 주소가 바깥에서 실제로 열리는지: 게임 첫 화면을 받아 봄 (새 주소는 DNS가 퍼질 때까지 몇 초 걸리기도 함)
-function probeUrl(url, timeout = 5000) {
+// 새 터널 주소는 몇 초 뒤에야 DNS 에 퍼짐. 그 전에 컴퓨터(OS) DNS 로 물어보면 '없음'이 한동안 저장돼서
+// (맥에서 특히) 확인이 계속 실패함. 그래서 터널 주소는 공용 DNS 에 직접 물어보고, 공용 DNS 가 막힌 네트워크면 OS 로.
+const pubDns = new dns.Resolver({ timeout: 2500, tries: 1 });
+pubDns.setServers(['1.1.1.1', '1.0.0.1', '8.8.8.8']);
+let pubDnsBroken = false;
+function lookup(host, opts, cb) {
+  if (typeof opts === 'function') { cb = opts; opts = {}; }
+  if (typeof opts === 'number') opts = { family: opts };
+  if (pubDnsBroken || !/\.trycloudflare\.com$/.test(host)) return dns.lookup(host, opts, cb);
+  pubDns.resolve4(host, (err, addrs) => {
+    if (err) {
+      if (err.code === 'ENOTFOUND' || err.code === 'ENODATA' || err.code === 'NXDOMAIN') return cb(err); // 아직 안 퍼짐
+      pubDnsBroken = true; // 공용 DNS 가 막힘 → 앞으로는 OS DNS
+      return dns.lookup(host, opts, cb);
+    }
+    if (opts.all) return cb(null, addrs.map(address => ({ address, family: 4 })));
+    cb(null, addrs[0], 4);
+  });
+}
+
+function httpsGet(url, timeout = 5000) {
   return new Promise(resolve => {
     let done = false;
     const end = v => { if (!done) { done = true; resolve(v); } };
     try {
-      const req = https.get(url + '/', { timeout, headers: { 'User-Agent': 'HoldemNight-Desktop' } }, res => {
+      const req = https.get(url, { timeout, lookup, headers: { 'User-Agent': 'HoldemNight-Desktop' } }, res => {
         let body = '';
         res.setEncoding('utf8');
         res.on('data', c => { if (body.length < 20000) body += c; });
-        res.on('end', () => end(res.statusCode === 200 && /Hold.?em Night/.test(body)));
-        res.on('error', () => end(false));
+        res.on('end', () => end({ status: res.statusCode, body }));
+        res.on('error', e => end({ status: 0, error: e.code || e.message }));
       });
-      req.on('timeout', () => { req.destroy(); end(false); });
-      req.on('error', () => end(false));
-    } catch (e) { end(false); }
+      req.on('timeout', () => { req.destroy(); end({ status: 0, error: 'timeout' }); });
+      req.on('error', e => end({ status: 0, error: e.code || e.message }));
+    } catch (e) { end({ status: 0, error: e.message }); }
   });
 }
 
-module.exports = { TunnelManager, probeUrl };
+async function probeUrl(url, timeout = 5000) {
+  const r = await httpsGet(url + '/', timeout);
+  return r.status === 200 && /Hold.?em Night/.test(r.body);
+}
+
+
+module.exports = { TunnelManager, probeUrl, httpsGet };

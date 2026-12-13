@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const { fork, spawn, execFileSync } = require('child_process');
-const { TunnelManager } = require('../tunnel-manager.cjs');
+const { TunnelManager, httpsGet } = require('../tunnel-manager.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
 const OUT = path.join(ROOT, 'dist', 'smoke');
@@ -39,12 +39,10 @@ async function tunnelOnly() {
   ok(st.state === 'ready', `인터넷 링크 열림: ${st.url || st.error} (${((Date.now() - started) / 1000).toFixed(1)}초)`);
   ok(!st.slow, '링크로 실제 게임 화면이 열리는 것까지 확인됨');
   if (st.state === 'ready') {
-    try {
-      const html = await (await fetch(st.url)).text();
-      ok(/Hold.?em Night/.test(html), '링크 첫 화면이 게임');
-      const r = await fetch(st.url + '/socket.io/?EIO=4&transport=polling');
-      ok(r.ok, `실시간 연결(socket.io) 응답 ${r.status}`);
-    } catch (e) { ok(false, '링크로 접속: ' + (e.cause?.code || e.message)); }
+    const a = await httpsGet(st.url + '/');
+    ok(a.status === 200 && /Hold.?em Night/.test(a.body), `링크 첫 화면이 게임 (${a.status || a.error})`);
+    const b = await httpsGet(st.url + '/socket.io/?EIO=4&transport=polling');
+    ok(b.status === 200, `실시간 연결(socket.io) 응답 ${b.status || b.error}`);
   }
   t.stop();
   await sleep(3000);
@@ -97,8 +95,8 @@ async function appRun(exe) {
   await c.shot('2-invite.png');
   // 친구 폰처럼 인터넷 링크로 들어가 보기
   if (inv?.link) {
-    try { const r = await fetch(inv.link.split('#')[0]); ok(r.ok, `인터넷 링크로 들어가기 ${r.status}`); }
-    catch (e) { ok(false, '인터넷 링크로 들어가기: ' + (e.cause?.code || e.message)); }
+    const r = await httpsGet(inv.link.split('#')[0]);
+    ok(r.status === 200, `인터넷 링크로 들어가기 ${r.status || r.error}`);
   }
   c.ws.close();
   // 정상 종료: 창 닫기와 같은 경로 (Browser.close → 앱 종료 절차)
@@ -112,6 +110,13 @@ async function appRun(exe) {
   let portOpen = true;
   try { await fetch('http://127.0.0.1:3000/'); } catch { portOpen = false; }
   if (app.exitCode == null) app.kill();
+  // 앱 기록 (문제 찾기용)
+  const home = require('os').homedir(), name = "Hold'em Night";
+  const logf = process.platform === 'win32' ? path.join(process.env.APPDATA || '', name, 'logs', 'holdem-night.log')
+    : process.platform === 'darwin' ? path.join(home, 'Library', 'Logs', name, 'holdem-night.log')
+    : path.join(home, '.config', name, 'logs', 'holdem-night.log');
+  try { fs.copyFileSync(logf, path.join(OUT, 'app.log')); console.log('\n앱 기록 (끝부분):\n' + fs.readFileSync(logf, 'utf8').split('\n').slice(-40).join('\n')); }
+  catch (e) { console.log('앱 기록 없음: ' + logf); }
   ok(!portOpen, '앱 끄면 게임 서버(3000번)도 닫힘');
 }
 
