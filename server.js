@@ -105,14 +105,17 @@ io.use((socket, next) => {
 
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || undefined; // 예: 127.0.0.1 (터널로만 내보낼 때). 비우면 예전처럼 모든 주소
+// 검수용 시간 배율 (HN_TEST=1 일 때만, 예: 0.1이면 연출 대기 시간이 10분의 1). 실제 서버는 항상 1
+const TS = process.env.HN_TEST === '1' ? Math.min(1, Math.max(0.02, +process.env.HN_TIME_SCALE || 1)) : 1;
+const T = ms => Math.round(ms * TS);
 const TURN_MS = +process.env.TURN_MS || 30000;
-const NEXT_HAND_MS = 9000; // 쇼다운으로 끝난 판: 결과·팟 전달·카드 수거까지
-const NEXT_FOLD_MS = 7000;
+const NEXT_HAND_MS = T(9000); // 쇼다운으로 끝난 판: 결과·팟 전달·카드 수거까지
+const NEXT_FOLD_MS = T(7000);
 const OPEN_ROOMS = process.env.HN_OPEN === '1'; // 테스트용: 입장 허가 생략 (봇 자동 테스트)  // 다 폴드해서 끝난 판
 if (OPEN_ROOMS) console.warn('주의: HN_OPEN=1 이라 방장 허락 없이 누구나 입장해요. 테스트할 때만 쓰세요');
-const HOLD_MS = 1600;    // 마지막 베팅 칩이 앞에 놓이는 걸 보여주는 시간
-const COLLECT_MS = 2100; // 딜러가 칩을 팟으로 모으는 연출 시간 (끝난 뒤 다음 카드)
-const dealMs = n => 1300 + n * 2 * 340 + 600; // 클라이언트 딜링 연출 시간과 맞춤
+const HOLD_MS = T(1600);    // 마지막 베팅 칩이 앞에 놓이는 걸 보여주는 시간
+const COLLECT_MS = T(2100); // 딜러가 칩을 팟으로 모으는 연출 시간 (끝난 뒤 다음 카드)
+const dealMs = n => T(1300 + n * 2 * 340 + 600); // 클라이언트 딜링 연출 시간과 맞춤
 const GESTURES = new Set(['peek', 'board', 'shuffle', 'tap', 'think', 'nod', 'shake', 'drink', 'stretch', 'throw']);
 const CEREMONIES = new Set(['arms', 'fist', 'clap', 'slap', 'cool', 'rake']);
 const rooms = new Map();
@@ -181,7 +184,7 @@ function holdBets(room, then) {
   broadcast(room);
   room.timerKind = 'hold';
   const n = bets.filter(b => b > 0).length;
-  room.streetTimer = setTimeout(() => { room.hold = null; then(COLLECT_MS + (n - 1) * 180); }, HOLD_MS);
+  room.streetTimer = setTimeout(() => { room.hold = null; then(COLLECT_MS + T((n - 1) * 180)); }, HOLD_MS);
 }
 
 // 방장에게 대기 중인 입장 요청 목록 보내기
@@ -280,7 +283,7 @@ function handleStatus(room, status) {
     const start = Math.max(now, room.readyAt || 0);
     room.turnFull = start + TURN_MS; // 이 차례의 원래 마감 (잠깐 끊겼다 돌아오면 이 시간으로 되돌림)
     // 자리비움: 끊긴 직후엔 돌아올 시간 10초, 이미 10초 넘게 비운 사람은 1.5초 만에 자동 체크/폴드 (게임은 그대로 진행)
-    const ms = p && p.connected && p.sitOut ? 1500 : p && !p.connected ? (p.awaySince && now - p.awaySince > 10000 ? 1500 : Math.min(TURN_MS, 10000)) : TURN_MS; // 자리비움(직접·연속 시간 초과)은 1.5초 만에 자동 체크/폴드
+    const ms = p && p.connected && p.sitOut ? T(1500) : p && !p.connected ? (p.awaySince && now - p.awaySince > T(10000) ? T(1500) : Math.min(TURN_MS, T(10000))) : TURN_MS; // 자리비움(직접·연속 시간 초과)은 1.5초 만에 자동 체크/폴드
     armTurn(room, start + ms);
   } else if (status === 'street') {
     holdBets(room, collectMs => {
@@ -290,11 +293,11 @@ function handleStatus(room, status) {
       broadcast(room);
       // 딜러가 칩을 다 모으고, 이전 보드 연출도 끝난 뒤에 다음 카드
       const t = Date.now();
-      const wait = Math.max(collectMs || 1100, (room.readyAt || 0) - t + 500);
+      const wait = Math.max(collectMs || T(1100), (room.readyAt || 0) - t + T(500));
       room.timerKind = 'street';
       room.streetTimer = setTimeout(() => {
         const st = g.nextStreet();
-        room.readyAt = Date.now() + (g.stage === 'flop' ? 3400 : g.stage === 'showdown' ? 0 : 2000);
+        room.readyAt = Date.now() + T(g.stage === 'flop' ? 3400 : g.stage === 'showdown' ? 0 : 2000);
         io.to(room.code).emit('street', { stage: g.stage, board: g.board });
         handleStatus(room, st);
       }, wait);
@@ -322,7 +325,7 @@ function armTurn(room, deadline) {
 
 // 배드비트: 올인으로 카드가 공개된 그 순간(쇼다운 시점) 더 높았던 사람이 남은 보드 때문에 짐 → 그 사람이 딜러 손목을 응징
 const WEAPONS = ['claw', 'dagger', 'sledge', 'wrench']; // 장도리·단검·오함마·몽키스패너
-const BADBEAT_MS = 6000;
+const BADBEAT_MS = T(6000);
 const RANKV = c => '23456789TJQKA'.indexOf(c[0]) + 2;
 function bestOf(cards) { // 5~6장 중 최고 패
   if (cards.length === 5) return eval5(cards);
@@ -354,7 +357,7 @@ function endHand(room) {
     // 승자가 여럿이면(나눠 먹기·사이드팟 승자가 다름) 딜러가 한 명씩 1.6초 간격으로 밀어 주므로 그만큼 늦게 다음 판 (클라이언트 world.pushPot과 맞춤)
     const winners = new Set((g.results?.pots || []).flatMap(p => p.winners)).size;
     // (클라이언트: 팟 전달이 0.8+1.6×(승자-1)+2.9초에 끝나고 5.6초 전엔 수거를 시작하지 않음 → 승자 3명부터 늦어짐)
-    const nextMs = (reveal ? NEXT_HAND_MS : NEXT_FOLD_MS) + Math.max(0, winners * 1600 - 3500) + (g.results?.badbeat ? BADBEAT_MS : 0); // 응징 연출 시간만큼 늦춤
+    const nextMs = (reveal ? NEXT_HAND_MS : NEXT_FOLD_MS) + T(Math.max(0, winners * 1600 - 3500)) + (g.results?.badbeat ? BADBEAT_MS : 0); // 응징 연출 시간만큼 늦춤
     // 칩을 다 잃은 사람: 15초 동안 리바인 결정 대기
     const busted = room.tourney ? [] : g.players.filter(p => p.inHand && p.chips === 0).map(p => p.seat); // 토너먼트는 리바인 없음
     room.bust = busted.length ? { seats: new Set(busted), until: now + REBUY_MS } : null;
@@ -365,7 +368,7 @@ function endHand(room) {
     if (room.tourney && room.tourney.started && alive.length === 1 && room.tourney.winner == null) {
       const t = room.tourney; t.winner = alive[0].seat; t.winnerName = alive[0].name; tRun(room, false);
       broadcast(room); io.to(room.code).emit('handEnd', g.results);
-      setTimeout(() => io.to(room.code).emit('tourneyEnd', { seat: t.winner, name: t.winnerName }), 6000); // 팟 전달 연출을 본 뒤
+      setTimeout(() => io.to(room.code).emit('tourneyEnd', { seat: t.winner, name: t.winnerName }), T(6000)); // 팟 전달 연출을 본 뒤
       return;
     }
     if (room.pauseAfterHand) { room.pauseAfterHand = false; room.paused = true; tRun(room, false); io.to(room.code).emit('paused', { on: true }); }
@@ -375,7 +378,7 @@ function endHand(room) {
   }
 }
 
-const REBUY_MS = 15000;
+const REBUY_MS = T(15000);
 // 토너먼트: 지정한 시간(분)마다 블라인드 100/200 → 200/400 → … → 1000/2000(최대). 일시정지 시간은 빼고 계산
 const T_MAX_LV = 9;
 function tElapsed(room) { const t = room.tourney; return t ? t.elapsed + (t.since ? Date.now() - t.since : 0) : 0; }
@@ -390,7 +393,7 @@ function tInfo(room) {
 function scheduleNext(room) {
   clearTimeout(room.nextTimer);
   room.timerKind = 'next';
-  room.nextTimer = setTimeout(() => { room.bust = null; startHand(room); }, Math.max(1500, (room.nextAt || 0) - Date.now()));
+  room.nextTimer = setTimeout(() => { room.bust = null; startHand(room); }, Math.max(T(1500), (room.nextAt || 0) - Date.now()));
 }
 // 리바인 결정이 다 끝났으면 기다리지 않고 진행
 function bustDecided(room, seat) {
@@ -399,7 +402,7 @@ function bustDecided(room, seat) {
   if (room.bust.seats.size === 0) {
     room.bust = null;
     const g = room.game;
-    room.nextAt = Math.min(room.nextAt || 0, Math.max(Date.now() + 2500, room.nextAtNormal || 0)); // 예전엔 2.5초 뒤 바로 딜링 → 팟 전달·카드 수거 도중 새 카드가 나감
+    room.nextAt = Math.min(room.nextAt || 0, Math.max(Date.now() + T(2500), room.nextAtNormal || 0)); // 예전엔 2.5초 뒤 바로 딜링 → 팟 전달·카드 수거 도중 새 카드가 나감
     if (!room.paused && g.stage === 'showdown') scheduleNext(room);
   }
 }
@@ -439,7 +442,7 @@ function resumeIfIdle(room) {
   if (!room.autoRun || room.paused || g.stage !== 'waiting' || room.tourney?.winner != null) return;
   if (g.players.filter(q => q.chips > 0 && (g.dealAway || (q.connected && !q.sitOut))).length < 2) return;
   clearTimeout(room.nextTimer);
-  room.nextTimer = setTimeout(() => startHand(room), 1500);
+  room.nextTimer = setTimeout(() => startHand(room), T(1500));
 }
 
 // ---------- 핸드 기록·통계 ----------
@@ -738,7 +741,7 @@ io.on('connection', socket => {
       else if (room.paused) {
         room.paused = false; tRun(room, true);
         io.to(room.code).emit('paused', { on: false });
-        if (g.stage === 'showdown') { room.nextAt = Math.max(room.nextAt || 0, Date.now() + 1500); scheduleNext(room); }
+        if (g.stage === 'showdown') { room.nextAt = Math.max(room.nextAt || 0, Date.now() + T(1500)); scheduleNext(room); }
       }
     }
     broadcast(room);
@@ -757,6 +760,16 @@ io.on('connection', socket => {
     }
     rows.sort((a, b) => b.net - a.net);
     io.to(room.code).emit('settlement', { rows, live });
+  });
+
+  // 검수용(HN_TEST=1 일 때만): 다음 핸드 카드 고정·칩 맞추기. 실제 서버에선 이벤트 자체가 없음
+  if (process.env.HN_TEST === '1') socket.on('testRig', ({ holes, board, chips } = {}) => {
+    if (!room) return;
+    const ok = c => typeof c === 'string' && /^[2-9TJQKA][shdc]$/.test(c);
+    const H = {}; for (const k in holes || {}) if (Array.isArray(holes[k]) && holes[k].every(ok)) H[+k] = holes[k].slice(0, 2);
+    room.game.rig = { holes: H, board: Array.isArray(board) && board.every(ok) ? board.slice(0, 5) : null };
+    for (const k in chips || {}) { const p = room.game.seats[+k]; if (p && room.game.stage !== 'preflop' && !(p.inHand && ['flop', 'turn', 'river'].includes(room.game.stage))) p.chips = clampInt(chips[k], 1, 1e8, p.chips); }
+    broadcast(room);
   });
 
   socket.on('start', () => {
@@ -874,7 +887,7 @@ io.on('connection', socket => {
     else if (p && p.id === socket.id) {
       // 자리비움: 자리와 칩은 그대로 두고 게임은 계속 (다음 핸드부터는 돌아올 때까지 빠짐)
       p.connected = false; p.awaySince = Date.now();
-      if (g.toAct === seat && room.timerKind === 'turn') armTurn(room, Math.min(room.turnFull || Infinity, Math.max(Date.now(), room.readyAt || 0) + Math.min(TURN_MS, 10000)));
+      if (g.toAct === seat && room.timerKind === 'turn') armTurn(room, Math.min(room.turnFull || Infinity, Math.max(Date.now(), room.readyAt || 0) + Math.min(TURN_MS, T(10000))));
     }
     const r = room;
     // 방장이 15초 안에 돌아오지 않으면 접속 중인 다른 사람(앉은 사람 우선)에게 방장을 넘김
@@ -889,7 +902,7 @@ io.on('connection', socket => {
         const nm = cand.seat >= 0 && g.seats[cand.seat] ? g.seats[cand.seat].name : '관전자';
         io.to(r.code).emit('notice', `방장이 나가서 ${nm}님이 방장이 됐어요`);
         broadcast(r); sendReqs(r);
-      }, 15000);
+      }, T(15000));
     }
     if (r.sockets.size === 0) setTimeout(() => { if (r.sockets.size === 0) { clearTimers(r); rooms.delete(r.code); } }, 600000);
     broadcast(r);

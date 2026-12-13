@@ -40,7 +40,7 @@ const DENOM_BY = Object.fromEntries(DENOMS.map(d => [d[0], d]));
 const CAM_OFF = new THREE.Vector3(0, 0.2, 0.32); // 눈 위치에서 조금 뒤·위 (뒤에서 보는 느낌)
 const BOARD_S = 1.8, BOARD_Z = -0.06;
 const POT_POS = v3(0, TABLE_Y, -0.3);
-const BURN_POS = v3(-0.17, TABLE_Y, -0.24); // 딜러 오른손 쪽 (덱 든 왼팔 위로 팔이 교차하지 않게)
+const BURN_POS = v3(-0.2, TABLE_Y, -0.265); // 딜러 오른손 쪽 (덱 든 왼팔 위로 팔이 교차하지 않게). 보드 칸 테두리에 걸치지 않게 조금 딜러 쪽으로
 const MUCK_POS = v3(-0.3, TABLE_Y, -0.33);
 const notchBulge = r => NOTCH_CY - (NOTCH_R0 + RO - r); // 해당 층의 딜러 쪽 가장 안쪽 (shape y)
 const DEALER_POS = v3(0, 0, -notchBulge(RO) - 0.12);
@@ -1153,7 +1153,7 @@ export class World {
     this.burns.forEach((c, i) => {
       const n = st.board.length >= 5 ? 3 : st.board.length >= 4 ? 2 : st.board.length >= 3 ? 1 : 0;
       if (!live || i >= n) return c.hide();
-      c.pos.copy(BURN_POS).add(v3(i * 0.006, i * 0.004, i * 0.004)); c.yaw = 0.2; c.flip = 0; c.apply(); c.group.visible = true;
+      c.pos.copy(BURN_POS).add(v3(i * 0.006, i * 0.004, -i * 0.004)); c.yaw = 0.2; c.flip = 0; c.apply(); c.group.visible = true;
     });
     this.shownBoard = live ? st.board.length : 0;
     this.placeDeck();
@@ -1205,7 +1205,7 @@ export class World {
   burn(k, delay) {
     const c = this.burns[k];
     c.setFace(null); c.flip = 0; c.yaw = 0.2;
-    this.pitchCard(c, BURN_POS.clone().add(v3(k * 0.006, k * 0.004, k * 0.004)), delay, { yaw: 0.15 + k * 0.05, dur: 0.35, arc: 0.01 });
+    this.pitchCard(c, BURN_POS.clone().add(v3(k * 0.006, k * 0.004, -k * 0.004)), delay, { yaw: 0.15 + k * 0.05, dur: 0.35, arc: 0.01 });
     sfx.card(delay, 0.35);
   }
 
@@ -1317,16 +1317,24 @@ export class World {
     // 위에서 내려다보는 연출 카메라는 쓰지 않음 (공개 카드는 화면 패널로 보여줌)
   }
 
-  // 공개 카드 위치: 보드 주변으로 모음 (세로 화면은 위아래로 더 바짝)
+  // 공개 카드 위치: 보드 주변에 자리마다 정해진 칸 (옆자리끼리 겹치지 않게, 세로 화면은 보드 가까이)
+  // 오른쪽 절반(0~4번)만 적고 왼쪽은 좌우 대칭 (k번 ↔ 8-k번)
   revealSpot(sv, i) {
     const portrait = this.camera.aspect < 0.9;
-    const C = v3(0, TABLE_Y, BOARD_Z);
-    const d = sv.group.position.clone().setY(0).sub(v3(0, 0, BOARD_Z)).normalize();
-    const rx = portrait ? 0.42 : 0.85, rz = portrait ? 0.5 : 0.42;
-    const base = C.clone().add(v3(Math.max(-rx, Math.min(rx, d.x * 1.2)), 0.002, d.z >= 0 ? Math.max(rz * 0.75, d.z * rz) : Math.min(-rz * 0.75, d.z * rz)));
+    const SPOTS = portrait
+      ? [[0.33, -0.31], [0.63, -0.09], [0.56, 0.21], [0.31, 0.33], [0, 0.36]]
+      : [[0.66, -0.30], [0.93, -0.03], [0.81, 0.21], [0.41, 0.28], [0, 0.31]];
+    const slot = this.seats.indexOf(sv);
+    let base;
+    if (slot >= 0 && slot < NSEAT) {
+      const k = slot <= 4 ? slot : 8 - slot, [x, z] = SPOTS[k];
+      base = v3(slot <= 4 ? x : -x, TABLE_Y + 0.002, z);
+    } else {
+      const d = sv.group.position.clone().setY(0).normalize();
+      base = v3(d.x * 0.6, TABLE_Y + 0.002, d.z * 0.3);
+    }
     const side = v3(Math.cos(sv.yaw), 0, -Math.sin(sv.yaw)); // 그 사람 기준 오른쪽(-x) 방향의 반대
     base.addScaledVector(side, i ? -0.058 : 0.058);
-    base.z = Math.max(base.z, POT_POS.z + 0.02); // 딜러 손(트레이 앞) 밑으로 들어가지 않게
     return base;
   }
 

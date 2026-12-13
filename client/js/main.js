@@ -540,7 +540,7 @@ function updateHud() {
   $('#pauseBtn').textContent = st.paused ? '▶ 재개' : st.pauseAfterHand ? '⏸ 이번 판 후 정지 (취소)' : '⏸ 일시정지';
   $('#settleBtn').textContent = st.paused ? '💰 정산' : '💰 정산 (일시정지 후)';
   updateRebuy();
-  $('#pauseOverlay').classList.toggle('hidden', !st.paused);
+  updPause();
   $('#specMsg').classList.toggle('hidden', mySeat >= 0);
   // 자리비움 표시
   const meS = st.seats[mySeat];
@@ -563,7 +563,8 @@ function updateHud() {
   $('#startBtn').disabled = players.filter(p => p.chips > 0).length < 2;
   $('#startBtn').textContent = players.length < 2 ? '친구 기다리는 중…' : players.filter(p => p.chips > 0).length < 2 ? '칩 있는 사람이 2명 이상 필요해요' : '게임 시작';
   const waiting = st.stage === 'waiting' && !canStart;
-  $('#waitMsg').classList.toggle('hidden', !waiting && !tWin);
+  $('#waitMsg').classList.toggle('hidden', !waiting && !tWin || tWin != null && cardsOnTable()); // 우승 안내는 마지막 판 카드를 다 걷은 뒤에 (예전엔 보드 카드 위에 반투명하게 겹침)
+  $('#waitMsg').classList.toggle('win', tWin != null);
   $('#waitMsg').textContent = tWin ? `🏆 ${tWin} 우승! 토너먼트가 끝났어요` : `방장이 시작하기를 기다리는 중 (${players.length}명)`;
   if (mySeat < 0 && !tWin) $('#waitMsg').classList.add('hidden');
   updateAfterHand();
@@ -710,6 +711,14 @@ setInterval(() => {
   bar.classList.toggle('hidden', !on);
   if (on) { const left = Math.max(0, world.turnEnd - Date.now()); bar.firstElementChild.style.width = Math.min(100, left / 300) + '%'; bar.classList.toggle('low', left < 8000); }
 }, 200);
+// 일시정지 안내: 쇼다운 공개 카드가 테이블에 있는 동안은 띄우지 않음 (예전엔 테이블 가운데에서 보드·공개 카드를 덮음)
+function cardsOnTable() { return !!state && state.stage === 'showdown' && !world.cardsCollected; }
+function updPause() {
+  $('#pauseOverlay').classList.toggle('hidden', !(state && state.paused) || cardsOnTable());
+  const tw = state && state.tourney && state.tourney.winner;
+  if (tw != null) $('#waitMsg').classList.toggle('hidden', cardsOnTable());
+}
+setInterval(updPause, 300);
 // 딜링 연출이 끝나면 버튼 활성화
 let lastUp = -1;
 setInterval(() => {

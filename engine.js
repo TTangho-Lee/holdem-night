@@ -142,12 +142,21 @@ class Game {
     this.sbSeat = sbS; this.bbSeat = bbS;
     this.post(sbS, this.sb); this.seats[sbS].lastAction = 'SB';
     this.post(bbS, this.bb); this.seats[bbS].lastAction = 'BB';
+    // 테스트용 카드 고정 (서버 HN_TEST=1 일 때만 rig 가 들어옴): 정한 자리의 홀카드·보드, 나머지는 섞인 덱에서
+    const rig = this.rig; this.rig = null;
+    const fixed = rig ? new Set([...Object.values(rig.holes || {}).flat(), ...(rig.board || [])]) : null;
+    if (fixed) this.deck = this.deck.filter(c => !fixed.has(c));
     for (let r = 0; r < 2; r++) {
       let s = sbS;
       for (let i = 0; i < eligible.length; i++) {
-        this.seats[s].hole.push(this.deck.pop());
+        const h = rig && rig.holes && rig.holes[s];
+        this.seats[s].hole.push(h && h[r] ? h[r] : this.deck.pop());
         s = this.next(s, inH);
       }
+    }
+    if (rig && rig.board && rig.board.length === 5) {
+      const b = rig.board, burn = () => this.deck.shift(); // 번 카드는 덱 바닥에서 (위쪽 순서를 흐트리지 않게)
+      this.deck.push(b[4], burn(), b[3], burn(), b[2], b[1], b[0], burn()); // pop 순서: 번, 플랍 3장, 번, 턴, 번, 리버
     }
     this.stage = 'preflop';
     this.currentBet = Math.max(...this.players.map(p => p.bet));

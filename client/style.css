@@ -190,6 +190,7 @@ label input { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; 
 }
 
 #waitMsg { max-width: 80vw; }
+#waitMsg.win { background: rgba(10,8,6,0.88); border: 1px solid #ffd27a; color: #ffd98f; font-size: 17px; font-weight: 800; padding: 12px 20px; }
 #actionPanel:has(#raisePanel:not(.hidden)) .btns, #actionPanel:has(#raisePanel:not(.hidden)) #myTimer { display: none !important; }
 
 /* 세로 폰: 동작 버튼은 오른쪽에 세로로 (팟 표시를 가리지 않게) */
@@ -243,6 +244,8 @@ button.danger { background: #b3262e; color: #fff; }
   #showPanel .nm { font-size: 11px; max-width: 46px; margin-right: 1px; }
   #showPanel .mc { font-size: 14px; padding: 1px 4px; }
   #showPanel em { font-size: 10px; margin-left: 2px; overflow: hidden; text-overflow: ellipsis; }
+  #showPanel .nm, #showPanel .mc { flex-shrink: 0; } /* 이름·카드는 그대로 두고 족보 글자만 줄임 (예전엔 '승호'가 '승..'으로 잘림) */
+  #showPanel em { min-width: 0; }
   #showPanel > div:only-child { grid-column: 1 / -1; justify-self: center; }
 }
 
@@ -360,3 +363,15 @@ body.panelOpen #seatBar { display: none !important; }
 #camMore small { color: #b9a98f; font-size: 11px; line-height: 1.35; }
 #camModal { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,0.6); z-index: 35; pointer-events: auto; }
 .camList { margin: 10px 0 4px 18px; padding: 0; font-size: 14px; line-height: 1.5; color: #e9dcc5; } .camList li { margin-bottom: 6px; }
+/* 폰 가로(낮은 화면): 쇼다운 공개 패널은 작게, 세리머니 줄은 오른쪽 아래로 (예전엔 화면 가운데에서 공개 패널과 내 공개 카드를 덮음) */
+@media (max-height: 500px) and (min-width: 641px) {
+  #showPanel { top: 78px !important; gap: 3px; }
+  #showPanel > div { padding: 2px 7px; gap: 3px; border-radius: 9px; }
+  #showPanel .nm { font-size: 12px; margin-right: 2px; }
+  #showPanel .mc { font-size: 14px; padding: 0 4px; line-height: 1.05; }
+  #showPanel em { font-size: 11px; margin-left: 3px; }
+  #afterHand { left: auto; right: 10px; transform: none; top: auto; bottom: max(10px, env(safe-area-inset-bottom)); max-width: calc(100vw - 340px); align-items: flex-end; }
+  #cerRow span { width: auto; }
+  #afterHand > div { padding: 4px 6px; }
+  #afterHand button { padding: 6px 8px; font-size: 12px; }
+}
