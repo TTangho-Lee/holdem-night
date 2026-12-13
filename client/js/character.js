@@ -523,12 +523,12 @@ export class Character {
         const a = easeIO(seg(u, 0, 0.2)), b = easeIO(seg(u, 0.45, 0.65)), c = easeIO(seg(u, 0.8, 1));
         const pump = Math.sin(seg(u, 0.15, 0.45) * Math.PI * 4) * 0.05;
         const upR = v3(-0.32, 1.48 + pump, 0.05), upL = v3(0.32, 1.48 + pump, 0.05);
-        const potR = v3(-0.18, TABLE_Y + 0.04, 0.74), potL = v3(0.18, TABLE_Y + 0.04, 0.74); // 팔이 닿는 자리까지만 (0.85는 팔 길이를 넘어 손이 뻗다가 뚝 멈췄음)
+        const potR = v3(-0.1, TABLE_Y + 0.04, 0.74), potL = v3(0.1, TABLE_Y + 0.04, 0.74); // 팔이 닿는 자리까지만 (0.85는 팔 길이를 넘어 손이 뻗다가 뚝 멈췄음), 두 손을 모아 팟을 감쌈 (벌리고 깊이 숙이면 왼쪽 팔꿈치가 맥주잔을 뚫었음)
         P.rH = lerpV(lerpV(lerpV(restR, upR, a), potR, b), restR, c);
         P.lH = lerpV(lerpV(lerpV(restL, upL, a), potL, b), restL, c);
         P.rCurl = 1 - b; P.lCurl = 1 - b;
-        P.lean = 0.05 - 0.12 * a * (1 - b) + (this.isSelf ? 0.25 : 0.4) * b * (1 - c); // 1인칭은 덜 숙임 (팟을 끌어올 때 화면이 확 꺾이지 않게)
-        P.headPitch -= 0.35 * a * (1 - b);
+        P.lean = 0.05 - 0.12 * a * (1 - b) + 0.25 * b * (1 - c); // 덜 숙임: 1인칭 화면이 확 꺾이지 않고, 왼쪽 팔꿈치가 맥주잔으로 내려가지 않게
+        if (!this.isSelf) P.headPitch -= 0.35 * a * (1 - b); // 1인칭은 고개를 들지 않음 (어차피 화면이 하늘로 안 가게 막혀 있어서, 막히는 순간 화면이 꺾이며 툭 튐)
         break;
       }
       case 'path': {
@@ -580,9 +580,9 @@ export class Character {
       case 'rake': { // 칩을 양팔로 끌어오기
         const a = easeIO(seg(u, 0, 0.35)), b = easeIO(seg(u, 0.4, 0.75)), c = easeIO(seg(u, 0.8, 1));
         const far = S.reach.clone().add(v3(0, 0.05, this.body ? -0.05 : -0.14)), /* 도형 몸(화질 낮음)은 손 기준점이 손목이라 손가락이 13cm 더 나감 → 덜 뻗어야 실사와 같은 자리까지 닿고 앞에 펼친 내 카드를 덮지 않음 */ near = (this.stackPos || S.stack).clone().add(v3(0.06, 0.05, 0.06)); // 손가락이 펠트·잔에 닿지 않는 높이·위치
-        // 두 손이 칩 더미를 양옆에서 감싸며 끌어옴. 왼손은 더미 바로 옆까지만 (예전엔 더미보다 10cm 바깥 = 맥주잔 바로 앞이라 왼팔이 잔을 뚫고 지나갔음)
-        P.rH = lerpV(lerpV(lerpV(restR, far.clone().add(v3(-0.12, 0, 0)), a), near.clone().add(v3(-0.08, 0, 0)), b), restR, c);
-        P.lH = lerpV(lerpV(lerpV(restL, far.clone().add(v3(0.12, 0, 0)), a), near.clone().add(v3(0.01, 0, 0.03)), b), restL, c);
+        // 두 손으로 칩을 내 앞으로 모아 끌어옴. 왼손은 칩 더미 안쪽까지만 (예전엔 더미보다 10cm 바깥 = 맥주잔 바로 앞이라, 숙인 채 왼쪽 팔꿈치·팔뚝이 잔을 뚫고 지나갔음)
+        P.rH = lerpV(lerpV(lerpV(restR, far.clone().add(v3(-0.12, 0, 0)), a), near.clone().add(v3(-0.22, 0, 0.03)), b), restR, c);
+        P.lH = lerpV(lerpV(lerpV(restL, far.clone().add(v3(0.12, 0, 0)), a), near.clone().add(v3(-0.12, 0, 0.06)), b), restL, c);
         P.rRoll = -1.0 * a * (1 - c); P.lRoll = 1.0 * a * (1 - c); P.lean = 0.12 + 0.35 * a * (1 - b * 0.7);
         break;
       }
