@@ -373,6 +373,7 @@ function toast(msg, big) {
   placeToast();
   const d = document.createElement('div');
   d.textContent = msg; if (big) d.className = 'big';
+  if (msg.length > 34) d.classList.add('wrap'); // 긴 알림은 줄을 바꿔 화면 안에 (예전엔 한 줄로 화면 밖까지 넘침)
   $('#toast').append(d);
   placeToast(); // 높이가 정해진 뒤 다시 자리 잡기
   setTimeout(() => d.remove(), 4600);
@@ -907,15 +908,26 @@ const CAM_ERR = {
     ? "카메라 사용이 막혀 있어요. 컴퓨터 설정의 개인정보 보호 > 카메라에서 Hold'em Night 를 허용해 주세요"
     : '카메라 사용이 막혀 있어요. 주소창 왼쪽 아이콘에서 카메라를 허용해 주세요', nocamera: '카메라를 찾지 못했어요',
   camera: '카메라를 켜지 못했어요. 다른 앱이 카메라를 쓰고 있을 수 있어요', model: '얼굴 인식을 불러오지 못했어요', worker: '얼굴 인식을 불러오지 못했어요',
+  detect: '이 브라우저에서는 얼굴 인식이 돌아가지 않아요. 크롬이나 엣지 최신 버전에서 다시 켜 주세요',
+  timeout: '얼굴 인식 파일을 받는 데 너무 오래 걸려요. 인터넷이 느린지 확인하고 다시 켜 주세요',
   slow: '화면이 느려져서 카메라 시선을 껐어요. 다시 마우스 드래그로 돌려요',
 };
+// 얼굴 인식 실패 이유를 짧게: 작업자/화면 × GPU/CPU 네 번 시도한 오류(콘솔에 전부 남김) 중 겹치는 건 한 번만, 흔한 건 쉬운 말로
+// (예전엔 네 오류를 그대로 이어 붙여 알림이 화면 밖으로 넘쳤음)
+function camWhy(msg) {
+  const parts = [...new Set(String(msg).split(' / ').map(x => x.replace(/^(작업자|화면): /, '').replace(/^(GPU|CPU): /, '').trim()).filter(Boolean))];
+  const plain = parts.map(x => /fetch|network|load failed|404/i.test(x) ? '인식 모델 파일을 내려받지 못함, 인터넷 연결을 확인해 주세요'
+    : /webgl|gpu|context/i.test(x) ? '이 브라우저에서 그래픽(WebGL)을 쓸 수 없음'
+    : /시간|timeout/i.test(x) ? '불러오는 데 너무 오래 걸림' : x.slice(0, 60));
+  return [...new Set(plain)].slice(0, 2).join(' / ');
+}
 function camState(s, info) {
   const on = s !== 'off' && s !== 'error';
   $('#camPill').classList.toggle('hidden', !on);
   $('#camPill').classList.toggle('live', s === 'tracking');
   $('#camTxt').textContent = CAM_TXT[s] || '';
   $('#camBtn').textContent = on ? '📷 카메라 시선 끄기' : '📷 고개로 시야 돌리기 (시험)';
-  if (s === 'error') toast(CAM_ERR[info] || CAM_ERR.camera, true);
+  if (s === 'error') toast((CAM_ERR[info] || CAM_ERR.camera) + (cam.errMsg && (info === 'model' || info === 'worker' || info === 'detect') ? ' (이유: ' + camWhy(cam.errMsg) + ')' : ''), true);
   if (info === 'slower') toast('화면이 조금 느려서 얼굴 인식 횟수를 줄였어요');
   if (!on) { look.yaw = 0; look.pitch = 0; const ch = world.selfChar(); if (ch) { ch.look.yaw = 0; ch.look.pitch = 0; ch.gaze.yaw = 0; ch.gaze.pitch = 0; } setTimeout(() => socket.emit('look', { ...look, ey: 0, ep: 0 }), 120); } // 서버가 0.08초 안에 온 두 번째 값을 버리므로 조금 뒤에 보냄
 }

@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
-import { softReach, elbowPole } from './character.js';
+import { softReach, elbowPole, limitWrist, elbowMinDist, softMin } from './character.js';
 
 export const PLAYER_AVATARS = ['Male_Adult_02', 'Female_Adult_01', 'Male_Adult_04', 'Female_Adult_04', 'Male_Adult_06',
   'Female_Adult_12', 'Male_Adult_09', 'Female_Adult_15', 'Male_Adult_12', 'Male_Adult_16'];
@@ -332,7 +332,8 @@ export class AvatarBody {
       if (dist > max) deficit = Math.max(deficit, dist - max);
       if (ch.softReach && dist > max - 0.07) { dist = softReach(dist, max); d.setLength(dist); T = Sp.clone().add(d); } // 세리머니 등: 팔 끝에서 손이 뚝 멈추지 않게
       if (dist > max) { d.setLength(max); dist = max; T = Sp.clone().add(d); }
-      if (dist < 0.08) { d.setLength(0.08); dist = 0.08; T = Sp.clone().add(d); }
+      const dmin = elbowMinDist(L.ua, L.fa); // 팔꿈치가 끝까지 접히지 않게 (안쪽 각 30°까지)
+      if (dist < dmin + 0.04) { dist = softMin(dist, dmin); d.setLength(dist); T = Sp.clone().add(d); }
       const dir = d.clone().normalize();
       const x = (L.ua * L.ua - L.fa * L.fa + dist * dist) / (2 * dist);
       const h = Math.sqrt(Math.max(0, L.ua * L.ua - x * x));
@@ -343,7 +344,10 @@ export class AvatarBody {
       aim(up, fore, E);
       rollToHinge(up, dir.clone().cross(perp));
       aimHinge(up, fore, hand, T);
-      // 손 방향: 기존 손 그룹 방향을 그대로 따름
+      // 손 방향: 기존 손 그룹 방향을 따르되, 이 아바타의 실제 아래팔 기준으로 손목이 갈 수 있는 범위 안으로 다시 맞춤
+      // (도형 팔과 아바타 팔은 길이·팔꿈치 자리가 달라 아래팔 방향이 조금 다름 → 도형에서 맞춘 손목이 아바타에선 더 꺾일 수 있음)
+      const Fav = hand.getWorldPosition(new THREE.Vector3()).sub(fore.getWorldPosition(new THREE.Vector3()));
+      limitWrist(canonW, Fav, sx);
       const want = canonW.clone().multiply(this.handOff[k]);
       // 손목 비틀림의 절반을 아래팔이 나눠 가짐 (사탕 포장지 꼬임 방지)
       const foreW = fore.getWorldQuaternion(new THREE.Quaternion());
@@ -360,7 +364,12 @@ export class AvatarBody {
       if (prev !== undefined) ph += TAU * Math.round((prev - ph) / TAU);
       if (prev === undefined || ph > 450 * D || ph < -350 * D) { while (ph < -110 * D) ph += TAU; while (ph >= 250 * D) ph -= TAU; } // 한 바퀴 넘게 쌓이지 않게
       this.twistPrev[k] = ph;
-      const phc = Math.min(200 * D, Math.max(-100 * D, ph));
+      // 실제로 돌리는 각은 초당 720°까지만 따라감: 한계를 넘는 비틀림을 요구받다가 반대쪽 풀이로 넘어가는 순간(응징 휘두르기 등)
+      // 아래팔이 한 프레임에 250° 휙 뒤집히던 것을 짧게 돌아가는 동작으로 바꿈
+      const tgtT = Math.min(200 * D, Math.max(-100 * D, ph)), eff = (this.twistEff ||= {});
+      const stepT = 720 * D * Math.max(dt || 0, 1 / 60);
+      eff[k] = eff[k] === undefined ? tgtT : eff[k] + Math.max(-stepT, Math.min(stepT, tgtT - eff[k]));
+      const phc = eff[k];
       const half = new THREE.Quaternion().setFromAxisAngle(axis, phc * sup * 0.5);
       setWorldQuat(fore, foreW.multiply(half));
       // 한계에 걸린 만큼은 손도 덜 돌림 (손목에서 꺾여 돌지 않게)

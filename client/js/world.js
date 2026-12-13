@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Character, SEAT, TABLE_Y, RAIL_Y, LEDGE_Y } from './character.js';
+import { Character, SEAT, TABLE_Y, RAIL_Y, LEDGE_Y, GRIP_G } from './character.js';
 import { LookInterp } from './headtrack-core.js';
 import * as TX from './textures.js';
 import { sfx } from './sound.js';
@@ -453,6 +453,7 @@ class SeatView {
 
   placeCardsInstant(show) {
     this.cards.forEach((c, i) => {
+      c.gen = (c.gen || 0) + 1; c.revealing = false; // 걸려 있던 딜·공개 동작이 바로 맞춘 자리를 다시 옮기지 않게
       if (!show) { c.hide(); return; }
       const s = this.cardSpot(i);
       c.pos.copy(s.pos); c.yaw = s.yaw; c.flip = 0; c.apply(); c.group.visible = true;
@@ -894,7 +895,9 @@ export class World {
     c.busy = true;
     const hold = Math.max(0.05, delay - start - T * 0.22);
     let y0;
+    const gen = c.gen; // 그사이 카드를 다시 쓰거나 치웠으면(gen 변경) 손에 다시 나타나지 않게
     anim(hold, delay - hold, (u, first) => {
+      if (c.gen !== gen) return;
       if (first) { c.group.visible = true; y0 = c.yaw; }
       const w = u * u * (3 - 2 * u);
       c.pos.copy(this.deckWorld()).lerp(this.dealerHold(), w);
@@ -1159,6 +1162,9 @@ export class World {
       sv.placeCardsInstant(true);
       if (st.stage === 'showdown' && p.hole && this.revealSelf(st)) sv.cards.forEach(c => { c.flip = 1; c.setBend(0); c.apply(); });
     });
+    // 상태를 한 번에 맞출 때(대기·재접속·첫 화면)는 걸려 있던 딜·뒤집기 동작을 모두 멈춤 (gen 변경)
+    // (예전엔 숨기기만 해서, 끊겼다 붙으며 받은 지난 핸드 쇼다운 상태가 걸어 둔 턴·리버 딜이 뒤늦게 카드를 다시 꺼내 다음 핸드 내내 보드에 남았음)
+    for (const c of [...this.board, ...this.burns]) { c.gen = (c.gen || 0) + 1; c.revealing = false; }
     this.board.forEach((c, i) => {
       const card = live ? st.board[i] : null;
       if (!card) return c.hide();
@@ -1218,6 +1224,7 @@ export class World {
 
   burn(k, delay) {
     const c = this.burns[k];
+    c.gen = (c.gen || 0) + 1; // 이 카드를 새로 던짐 → 예전에 걸어 둔 동작은 멈춤
     c.setFace(null); c.flip = 0; c.yaw = 0.2;
     this.pitchCard(c, BURN_POS.clone().add(v3(k * 0.006, k * 0.004, -k * 0.004)), delay, { yaw: 0.15 + k * 0.05, dur: 0.35, arc: 0.01 });
     sfx.card(delay, 0.35);
@@ -1230,6 +1237,7 @@ export class World {
       this.burn(0, 0.3);
       [0, 1, 2].forEach(i => {
         const c = this.board[i], t = 0.65 + i * 0.3;
+        c.gen = (c.gen || 0) + 1;
         c.setFace(st.board[i]); c.flip = 0; c.yaw = 0.15;
         this.pitchCard(c, this.boardSlot(i), t, { yaw: 0, dur: 0.3, arc: 0.012 });
         sfx.card(t, 0.3);
@@ -1264,7 +1272,9 @@ export class World {
     });
     let th = 0, on = false;
     c.busy = true;
+    const gen = c.gen;
     anim(D * 0.45, t0 + D * 0.42, (u) => {
+      if (c.gen !== gen) return;
       const tip = this.dealerTip('r');
       const edge = v3(slot.x - hw * Math.cos(th * Math.PI), TABLE_Y + Math.sin(th * Math.PI) * hw, slot.z);
       if (!on && tip.distanceTo(edge) < 0.05) on = true;
@@ -1272,19 +1282,22 @@ export class World {
       else if (u > 0.6) th = Math.max(th, (u - 0.6) * 1.2); // 손이 덜 닿아도 멈춰 있지 않게
       c.flip = th; c.pos.copy(slot); c.apply();
     }, () => {
+      if (c.gen !== gen) return;
       const th0 = th;
-      anim(0.22, 0, (u) => { c.flip = th0 + (1 - th0) * u * u; c.pos.copy(slot); c.apply(); }, () => { c.flip = 1; c.busy = false; c.apply(); });
+      anim(0.22, 0, (u) => { if (c.gen !== gen) return; c.flip = th0 + (1 - th0) * u * u; c.pos.copy(slot); c.apply(); }, () => { if (c.gen !== gen) return; c.flip = 1; c.busy = false; c.apply(); });
       sfx.flip(0.12);
     });
   }
   flipCard(c, delay, dur) {
-    let y0; anim(dur, delay, (u, f) => { if (f) { c.busy = true; y0 = c.pos.y; } c.flip = ease(u); c.pos.y = y0 + Math.sin(u * Math.PI) * 0.012; c.apply(); }, () => { c.busy = false; });
+    const gen = c.gen; // 뒤집기 전에 카드를 치웠으면(새 핸드·상태 다시 맞춤) 숨은 카드를 다시 뒤집거나 busy로 남기지 않음
+    let y0; anim(dur, delay, (u, f) => { if (c.gen !== gen) return; if (f) { c.busy = true; y0 = c.pos.y; } c.flip = ease(u); c.pos.y = y0 + Math.sin(u * Math.PI) * 0.012; c.apply(); }, () => { if (c.gen === gen) c.busy = false; });
   }
 
   turnCard(i, st, t0) {
     // 번 1장 → 엎어서 깔고 → 손이 지나가며 뒤집음
     this.burn(i - 2, t0 + 0.2);
     const c = this.board[i];
+    c.gen = (c.gen || 0) + 1;
     c.setFace(st.board[i]); c.flip = 0; c.yaw = 0.15;
     this.pitchCard(c, this.boardSlot(i), t0 + 0.55, { yaw: 0, dur: 0.3, arc: 0.01 });
     sfx.card(t0 + 0.55, 0.3);
@@ -1586,10 +1599,11 @@ export class World {
       // 덱을 손바닥 면에 평행하게, 긴 쪽을 손가락 방향으로 놓고 손바닥 두께만큼 띄움 → 손가락은 덱 아래·앞 가장자리를 감싸고 덱을 뚫지 않음
       // (예전엔 덱을 거의 수평으로 손가락 뿌리 쪽에 얹어, 기울어진 손바닥·구부린 손가락이 덱 속으로 파고들어 손과 덱이 붙어 보였음)
       const B = d.body.B, h = B.L_Hand.getWorldPosition(new THREE.Vector3()), f = B.L_Finger2.getWorldPosition(new THREE.Vector3());
-      const n = v3(0, -1, 0).applyQuaternion(d.arms.l.hand.group.getWorldQuaternion(new THREE.Quaternion()));
+      // 손바닥 방향은 실제 손 뼈 기준 (도형 손 방향을 쓰면 손목 한계·비틀림 한계로 실제 손이 덜 돈 만큼 덱이 손바닥을 뚫었음)
+      const n = v3(0, -1, 0).applyQuaternion(B.L_Hand.getWorldQuaternion(new THREE.Quaternion()).multiply(d.body.handOff.l.clone().invert()));
       const fwd = f.clone().sub(h); fwd.addScaledVector(n, -fwd.dot(n)).normalize();
       this.deck.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(n, fwd), n, fwd));
-      this.deck.position.copy(h.lerp(f, this.deckF ?? 0.5)).addScaledVector(n, this.deckOff ?? 0.02);
+      this.deck.position.copy(h.lerp(f, this.deckF ?? 0.5)).addScaledVector(n, this.deckOff ?? 0.015); // 0.02일 땐 덱 위를 감싼 손가락이 덱 속으로 4mm 들어갔음 (측정: 0.015에서 손바닥·손가락 모두 겹침 0)
       return;
     } else {
       const h = d.root.localToWorld(d.cur.lH.clone());
@@ -1739,19 +1753,30 @@ export class World {
         liveS.copy(Sw).lerp(live, k);
         sv.char.punishLive = { S: sv.group.worldToLocal(liveS.clone()), M: sv.group.worldToLocal(liveS.clone().addScaledVector(dir, -0.08)) };
       }
-      const grip = sv.handWorld('r');
-      const tgt = liveS.clone(), raise = pu ? pu.raise : 0, strike = pu ? pu.strike : 0;
-      const up = v3(0, 1, 0).add(p.clone().sub(Mw).setY(0).normalize().multiplyScalar(0.35)).normalize(); // 머리 위로 들면 약간 뒤로 젖힘
-      const toT = tgt.clone().sub(grip).normalize();
-      const y = up.clone().lerp(toT, strike).normalize();
-      if (raise < 0.05) y.copy(v3(0, -1, 0).lerp(toT, 0.4).normalize()); // 들기 전엔 늘어뜨림
-      let z = tgt.clone().sub(grip); z.addScaledVector(y, -z.dot(y)); if (z.lengthSq() < 1e-6) z.set(0, 0, 1); z.normalize();
+      const tgt = liveS.clone();
+      // 무기는 실제 손 방향을 따름: 손잡이가 주먹 안(손바닥 가운데)을 지나 엄지 쪽으로 뻗음 (character.js에서 손을 무기 방향으로 돌려 쥠)
+      // 예전엔 무기 방향을 손과 따로 정해, 손목 각도와 상관없이 무기가 주먹을 뚫거나 손등 위에 떠 보였음
+      const ch = sv.char, hq = ch.body ? ch.body.B.R_Hand.getWorldQuaternion(new THREE.Quaternion()).multiply(ch.body.handOff.r.clone().invert()) : ch.arms.r.hand.group.getWorldQuaternion(new THREE.Quaternion());
+      const fz = v3(0, 0, 1).applyQuaternion(hq), fy = v3(0, 1, 0).applyQuaternion(hq);
+      // 손잡이: 엄지 쪽(손 기준 +x)으로 나오되 손바닥을 비스듬히 가로질러 손가락 쪽으로 26° 기움 (실제로 망치를 쥔 손처럼)
+      const y = v3(1, 0, 0).applyQuaternion(hq).multiplyScalar(Math.cos(GRIP_G)).addScaledVector(fz, Math.sin(GRIP_G)).normalize();
+      // 찍는 동안 머리가 딜러 손등에 닿도록 무기를 주먹 안에서 조금(최대 26°) 돌려 맞춤 — 고화질 몸은 손목 한계·비틀림 제한 때문에
+      // 손 방향이 계획보다 조금 들려, 먼 자리에서 머리가 손등 10~20cm 앞에 떨어졌음 (주먹은 그대로, 손잡이만 그 안에서 기욺)
+      if (pu && pu.strike > 0 && pu.Lh) {
+        const g0 = ch.body ? sv.handWorld('r').addScaledVector(fy, -0.012) : ch.root.localToWorld(ch.cur.rH.clone()).addScaledVector(fz, 0.045);
+        const want = tgt.clone().add(v3(0, weapon === 'sledge' ? 0.085 : weapon === 'dagger' ? 0.025 : 0.045, 0)).sub(g0).normalize();
+        const a = y.angleTo(want);
+        if (a > 1e-4) y.applyQuaternion(new THREE.Quaternion().slerp(new THREE.Quaternion().setFromUnitVectors(y, want), Math.min(1, 0.45 / a) * pu.strike)).normalize();
+      }
+      const grip = ch.body ? sv.handWorld('r').addScaledVector(fy, -0.012) : ch.root.localToWorld(ch.cur.rH.clone()).addScaledVector(fz, 0.045);
+      let z = tgt.clone().sub(grip); z.addScaledVector(y, -z.dot(y)); if (z.lengthSq() < 1e-6) z.copy(fz); z.normalize();
       const x = y.clone().cross(z);
       _m.makeBasis(x, y, z); W.quaternion.setFromRotationMatrix(_m);
-      W.position.copy(grip);
+      // 손잡이 끝이 새끼손가락 쪽으로 조금 나오게. 긴 오함마는 머리 쪽으로 짧게 잡아(pu.Lh) 자루 뒤쪽이 주먹 밖으로 길게 나옴
+      W.position.copy(grip).addScaledVector(y, -(pu && pu.Lh ? len - pu.Lh : 0.045) * Math.max(0.01, show));
     });
     // 내려찍는 순간: 소리·💥·딜러 크게 움찔
-    later(t0 + 2.25, () => {
+    later(t0 + 2.33, () => {
       sfx.thud?.(0); sfx.hit?.(weapon); sfx.yelp?.(0.05); sfx.yelp?.(0.5);
       D.flinch = { t: 0, side: -1 }; later(0.45, () => { D.flinch = { t: 0, side: 1 }; });
       this.bloodBurst(liveS.clone().add(v3(0, 0.03, 0)), dir.clone());

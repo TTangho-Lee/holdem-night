@@ -50,6 +50,57 @@ export function elbowPole(pole, dir, alt) {
   return w > 0 ? pole.lerp(alt, w).normalize() : pole;
 }
 
+// ---------- 관절 한계 ----------
+// 손목: 아래팔 기준으로 손이 꺾이는 각도를 사람 손목이 실제로 가는 범위 안으로 (끝에서 부드럽게 멈춤)
+// 예전엔 손 방향을 '아래팔 방향에서 높이를 1/4로 눌러 거의 수평'으로만 정해서, 팔을 들거나(만세·주먹·응징·턱 괴기·잔 들기)
+// 아래로 뻗을 때 손목이 70~90° 꺾여 손이 따로 노는 것처럼 보였음
+export const WRIST = { flex: 62 * Math.PI / 180, ext: 52 * Math.PI / 180, rad: 16 * Math.PI / 180, uln: 28 * Math.PI / 180, knee: 14 * Math.PI / 180 };
+export function softLimit(a, lo, hi, knee) {
+  if (a > hi - knee) return hi - knee + knee * (1 - Math.exp(-(a - (hi - knee)) / knee));
+  if (a < lo + knee) return lo + knee - knee * (1 - Math.exp(-((lo + knee) - a) / knee));
+  return a;
+}
+const _wq = new THREE.Quaternion(), _wd = new THREE.Vector3(), _wd2 = new THREE.Vector3();
+// q: 손 기준 좌표계 (손가락 z, 손등 y, 엄지 쪽 = -sx·x), F: 아래팔 방향(같은 좌표계 기준의 세계/부모 공간). q를 고쳐 돌려줌
+export function limitWrist(q, F, sx, L = WRIST) {
+  const d = _wd.copy(F).normalize().applyQuaternion(_wq.copy(q).invert());
+  const thumb = -sx;
+  const flex = Math.atan2(d.y, d.z), rad = -Math.atan2(d.x * thumb, d.z);
+  const f2 = softLimit(flex, -L.ext, L.flex, L.knee), r2 = softLimit(rad, -L.uln, L.rad, L.knee);
+  if (Math.abs(f2 - flex) < 1e-4 && Math.abs(r2 - rad) < 1e-4) return q;
+  const d2 = _wd2.set(thumb * Math.tan(-r2), Math.tan(f2), 1).normalize();
+  return q.multiply(_wq.setFromUnitVectors(d2, d));
+}
+// 팔꿈치: 끝까지 접히지 않게 (사람 팔꿈치는 안쪽 각이 30° 아래로는 못 접힘 → 손을 어깨에 너무 가까이 당기면 그만큼만)
+export const ELBOW_MIN = 30 * Math.PI / 180;
+export function elbowMinDist(ua, fa, ang = ELBOW_MIN) { return Math.sqrt(ua * ua + fa * fa - 2 * ua * fa * Math.cos(ang)); }
+export function softMin(dist, min, knee = 0.04) {
+  const k0 = min + knee;
+  return dist >= k0 ? dist : min + knee * Math.exp(-(k0 - dist) / knee);
+}
+// 무기를 쥔 손: 손잡이는 주먹을 엄지 쪽으로 빠져나가되 손바닥을 비스듬히 가로질러 손가락 쪽으로 GRIP_G만큼 기욺 (실제 망치 쥔 손)
+// → axis(손잡이 방향)가 정해지면 손의 엄지 축 x와 손가락 축 z는 axis를 품는 평면 안에서 정해지고, 그 평면은 아래팔과 가장 가깝게 고름
+// (손목이 그만큼 꺾여야 하면 limitWrist가 한계 안으로 되돌림). 엄지 방향을 axis에서 바로 얻으므로 아래팔과의 각도에 따라 손이 뒤집히지 않음
+export const GRIP_G = 0.45;
+// 짧은 길로 뒤집지 않는 slerp (b의 부호를 그대로 따름)
+function slerpRaw(a, b, t) {
+  let c = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; c = Math.max(-1, Math.min(1, c));
+  const th = Math.acos(c), sn = Math.sin(th);
+  if (sn < 1e-4) return a.clone().slerp(b, t);
+  const wa = Math.sin((1 - t) * th) / sn, wb = Math.sin(t * th) / sn;
+  return new THREE.Quaternion(a.x * wa + b.x * wb, a.y * wa + b.y * wb, a.z * wa + b.z * wb, a.w * wa + b.w * wb).normalize();
+}
+export function gripQuat(axis, fdir, sx, prev) {
+  const A = axis.clone().normalize();
+  let u = fdir.clone().addScaledVector(A, -fdir.dot(A));
+  if (u.lengthSq() < 1e-4) u = prev ? prev.clone() : v3(0, 1, 0).addScaledVector(A, -A.y);
+  u.normalize();
+  const c = Math.cos(GRIP_G), sn = Math.sin(GRIP_G);
+  const th = A.clone().multiplyScalar(c).addScaledVector(u, -sn), z = A.clone().multiplyScalar(sn).addScaledVector(u, c);
+  const x = th.clone().multiplyScalar(-sx), y = z.clone().cross(x);
+  return { q: new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z)), thumb: u };
+}
+
 export class Character {
   constructor({ color = '#3a6ea5', seed = 0, isSelf = false, dealer = false } = {}) {
     this.isSelf = isSelf;
@@ -269,7 +320,7 @@ export class Character {
       lH: this.rest.l.clone().add(v3(-sway, Math.max(0, Math.sin(t * 0.31 + this.seed * 1.7)) * 0.012, Math.sin(t * 0.41 + this.seed * 2) * 0.01)),
       rPitch: 0, lPitch: this.dealer ? -0.15 : 0, rRoll: 0, lRoll: this.dealer ? (this.deckRoll ?? 2.6) * (1 - (this.noDeck || 0)) + 0.4 * (this.noDeck || 0) : 0, // 딜러 왼손: 손바닥을 위로 돌려 덱을 받치고 손가락이 덱 옆을 감쌈 // 딜러 왼손은 덱을 쥐도록 손바닥을 안쪽·위로
       rCurl: 0.35 + 0.12 * fid, lCurl: this.dealer ? (this.deckCurl ?? 0.15) + (0.35 - (this.deckCurl ?? 0.15)) * (this.noDeck || 0) : 0.35 - 0.12 * fid, thumb: this.dealer ? 0.3 + 0.3 * Math.max(0, Math.sin(t * 1.1)) : 0, // 딜러는 엄지로 덱 모서리를 만지작
-      cardLift: 0, mugHeld: 0, stand: 0, fwd: 0, shiftZ: 0, shuffle: 0, rShuf: 0, lShuf: 0, rGrip: 0, lGrip: 0, rFist: 0, lFist: 0, rAlign: 0, lAlign: 0, rGuard: 0, lGuard: 0, tap: 0, push: 0, cardPush: 0, cardHide: 0, shiftX: 0, lThumb: 0, rFwd: 0, lFwd: 0,
+      cardLift: 0, mugHeld: 0, stand: 0, fwd: 0, shiftZ: 0, shuffle: 0, rShuf: 0, lShuf: 0, rGrip: 0, lGrip: 0, rFist: 0, lFist: 0, rAlign: 0, lAlign: 0, rAxisW: 0, rGuard: 0, lGuard: 0, tap: 0, push: 0, cardPush: 0, cardHide: 0, shiftX: 0, lThumb: 0, rFwd: 0, lFwd: 0,
     };
   }
 
@@ -626,8 +677,9 @@ export class Character {
         const st = easeIO(seg(T, 0, 0.8)) * (1 - easeIO(seg(T, 3.9, 4.9)));
         const reach = easeIO(seg(T, 0.8, 1.4)) * (1 - easeIO(seg(T, 3.3, 3.8)));
         const raise = easeIO(seg(T, 1.0, 1.95)) * (1 - easeIO(seg(T, 3.3, 3.9)));
-        // 한 번: 2.05~2.25 내려찍음(가속) → 2.25~2.9 찍은 채 누름 → 2.9~3.3 들어 올림
-        const strike = T < 2.05 ? 0 : T < 2.25 ? Math.pow((T - 2.05) / 0.2, 2) : T < 2.9 ? 1 : 1 - easeIO(seg(T, 2.9, 3.3));
+        // 한 번: 2.05~2.33 내려찍음(가속) → 2.33~2.9 찍은 채 누름 → 2.9~3.3 들어 올림
+        // (예전 0.2초·제곱 가속은 찍기 직전 한 프레임에 손이 100° 넘게 돌아 순간이동처럼 보였음)
+        const strike = T < 2.05 ? 0 : T < 2.33 ? Math.pow((T - 2.05) / 0.28, 1.6) : T < 2.9 ? 1 : 1 - easeIO(seg(T, 2.9, 3.3));
         const wind = easeIO(seg(T, 1.5, 2.05)) * (1 - strike); // 찍기 직전 더 크게 젖힘
         // 멀리 있는 손을 잡을수록 더 깊이 숙임
         const far = Math.max(0, Math.min(0.6, (Math.hypot(M0.x, M0.z) - 0.5) * 1.2));
@@ -637,9 +689,71 @@ export class Character {
         const restL = P.lH.clone(), restR = P.rH.clone();
         P.lH = lerpV(restL, M.clone().add(v3(0, 0.035, 0)), reach); P.lCurl = 0.3 + 0.6 * reach; P.lGrip = reach; P.lRoll = 0.4; P.lPitch = 0.2;
         const hi = v3(-0.14, TABLE_Y + 0.66 + L * 0.35 + 0.12 * wind, Math.max(0.3, M.z * 0.45) - 0.12 * wind);
-        const hit = S.clone().add(v3(-0.02, 0.06 + L * 0.55, -L * 0.6));
-        P.rH = lerpV(lerpV(restR, hi, raise), hit, strike); P.rCurl = 0.9 * Math.min(1, raise * 4); P.rGrip = Math.min(1, raise * 4); // 무기가 손에 나타나는 순간(들기 시작) 이미 주먹을 쥠 (예전엔 손이 펴진 채 무기가 손바닥 위에 떠 있었음) P.rRoll = -0.9; P.rPitch = 0.3 * strike - 0.4 * (1 - strike) * raise;
-        this.punish = { raise, strike, M: M0, L, weapon: E.weapon, st, Sr: S.clone() };
+        // 찍는 자세를 거꾸로 풂: 찍는 순간 어깨 Sh1, 손(어깨에서 r), 손잡이(팔에서 ph만큼 뒤쪽으로 꺾인 방향, 손~머리 Lh)가
+        // 무기 머리를 딜러 손등 위에 정확히 놓도록 r·팔 방향·ph를 고름 (팔은 너무 펴지도 접히지도 않게, 손목은 적당히 꺾이게)
+        // 예전엔 손 자리를 무기 길이로 대충 정하고 손잡이 방향을 따로 정해, 찍는 순간 머리가 딜러 손 위 70cm 허공에 떠 있었음
+        // 긴 오함마는 머리 쪽으로 짧게 잡음(choke) — 한 손으로 딜러 손목을 잡은 채로는 0.8m 자루를 끝까지 잡고 찍을 수 없음
+        const Lh = Math.min(L - 0.045, 0.42), hw = E.weapon === 'sledge' ? 0.06 : E.weapon === 'dagger' ? 0 : 0.02;
+        // 찍는 순간의 몸 기울기도 함께 고름: 너무 깊이 숙이면 어깨가 찍는 자리 바로 위·옆에 붙어 무기를 휘두를 공간이 없고(머리가 허공이나 테이블 속),
+        // 너무 세우면 왼손이 딜러 손목에 못 닿음 → 둘을 함께 따져 가장 나은 기울기를 고르고, 젖히는(wind) 동안 그 기울기로 몸을 세움
+        const solveAt = (ln) => {
+          const Sh1 = v3(-0.205, 0.52 + 0.44 * Math.cos(ln), -0.08 + 0.44 * Math.sin(ln));
+          const Dy = S.y + 0.025 + hw - Sh1.y, Dz = S.z - Sh1.z, dD = Math.hypot(Dy, Dz), dx = S.x - 0.03 - Sh1.x;
+          const rMax = Math.sqrt(Math.max(0.05, 0.58 * 0.58 - dx * dx)), rMin = 0.3;
+          const dL = Math.hypot(M.x - 0.205, M.y + 0.035 - Sh1.y, M.z - Sh1.z); // 왼어깨 → 잡는 손목
+          let best = null;
+          for (let ph = -1.4; ph <= -0.6 + 1e-6; ph += 0.05) { // -0.6보다 팔 쪽으로 붙으면 손목 한계(limitWrist)에 걸려 무기가 들림
+            const sn = Math.sin(ph), cs = Math.cos(ph), disc = dD * dD - Lh * Lh * sn * sn;
+            if (disc < 0) continue;
+            let r = -Lh * cs + Math.sqrt(disc), bad = 0;
+            if (r > rMax) { bad = r - rMax; r = rMax; } else if (r < rMin) { bad = rMin - r; r = rMin; }
+            const al = Math.atan2(Dz, Dy) - Math.atan2(Lh * sn, r + Lh * cs), hy = Sh1.y + r * Math.cos(al);
+            bad += Math.max(0, S.y + 0.05 - hy); // 주먹이 테이블을 뚫지 않게
+            const cost = bad * 10 + Math.max(0, dL - 0.6) * 4 + Math.abs(ph + 0.8) * 0.1 + Math.abs(r - 0.46) * 1.5; // r≈0.46: 팔꿈치가 100°쯤 굽은 망치질 자세
+            if (!best || cost < best.cost) best = { ph, r, al, cost, Sh1, ln };
+          }
+          return best;
+        };
+        // 딜러 손이 끌려온 뒤(T≥1.7)엔 기울기를 고정 — 매 프레임 고르면 몸이 0.05rad씩 튈 수 있음
+        if (T < 1.0) this._punLean = null;
+        let sol = null;
+        if (this._punLean != null) sol = solveAt(this._punLean);
+        else for (let ln = 0.35; ln <= 1.45 + 1e-6; ln += 0.05) { const b = solveAt(ln); if (b && (!sol || b.cost < sol.cost)) sol = b; }
+        if (sol && T >= 1.7 && this._punLean == null) this._punLean = sol.ln;
+        if (!sol) sol = solveAt(0.25 + (0.45 + far)) || { ph: -0.8, r: 0.4, al: 2.4, Sh1: v3(-0.205, 0.7, 0.3), ln: 0.25 + (0.45 + far) };
+        const alpha = sol.al, Sh1 = sol.Sh1, lean1 = sol.ln;
+        const hit = v3(S.x - 0.03, Sh1.y + sol.r * Math.cos(alpha), Sh1.z + sol.r * Math.sin(alpha));
+        const kS = easeIO(seg(T, 1.45, 2.05)) * (1 - easeIO(seg(T, 2.9, 3.4)));
+        P.lean = P.lean * (1 - kS) + lean1 * kS;
+        P.rH = lerpV(restR, hi, raise);
+        P.rH.add(v3(-0.06, 0, 0.16).multiplyScalar(Math.sin(raise * Math.PI) * (1 - strike) * (T < 2.05 ? 1 : 0))); // 치켜들 때 손을 몸 앞·바깥으로 크게 돌려 올림 (어깨 앞을 스치며 팔꿈치가 끝까지 접히지 않게)
+        // 내려찍기: 손이 어깨를 중심으로 앞쪽 호를 그리며 내려감 — 앞뒤 평면의 각도는 늘 앞으로 돌아가는 쪽(위 → 앞 → 아래)으로,
+        // 옆(x)과 어깨에서의 거리는 고르게 바꿈. 팔 각도(armSw)는 손잡이 방향 계산에도 그대로 씀
+        // 예전엔 머리 위에서 찍는 자리까지 직선으로 옮겨 팔꿈치가 120°까지 확 접혔고, 그다음엔 3D 최단 호를 써서
+        // 찍는 자리가 어깨 바로 아래보다 조금 뒤면(딜러 옆 자리) 손이 반대로(머리 뒤로) 돌거나 손잡이가 한 프레임에 180° 뒤집혔음
+        const ang = (v) => Math.atan2(v.z, v.y), fwdA = (x) => ((x % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+        const Sh = v3(-0.205, 0.52 + 0.44 * Math.cos(P.lean), -0.08 + 0.44 * Math.sin(P.lean));
+        const d0 = P.rH.clone().sub(Sh), d1 = hit.clone().sub(Sh), armR = ang(d0);
+        let armSw = armR;
+        if (strike > 0) {
+          let dA = fwdA(ang(d1) - armR); if (dA > Math.PI * 1.6) dA -= Math.PI * 2; // 이미 거의 찍는 각도면 살짝 뒤로
+          armSw = armR + dA * strike;
+          const p0 = Math.hypot(d0.y, d0.z), p1 = Math.hypot(d1.y, d1.z), pr = p0 + (p1 - p0) * strike;
+          P.rH = Sh.clone().add(v3(d0.x + (d1.x - d0.x) * strike, Math.cos(armSw) * pr, Math.sin(armSw) * pr));
+        }
+        P.rCurl = 0.9 * Math.min(1, raise * 4); P.rGrip = Math.min(1, raise * 4); // 무기가 손에 나타나는 순간(들기 시작) 이미 주먹을 쥠 (예전엔 손이 펴진 채 무기가 손바닥 위에 떠 있었음)
+        // 무기 방향(손잡이 → 머리): 치켜들 땐 위·조금 뒤로, 내려찍을 땐 찍는 자리 쪽. 손이 이 방향으로 주먹을 쥐고(solveArm), 무기는 손을 따라 붙음(world.punish)
+        // (예전엔 무기 방향을 손과 따로 정하고 손목 각도 줄은 주석 안에 들어가 꺼져 있어, 무기가 주먹을 뚫거나 손등 위에 떠 있었음)
+        // 손잡이 방향은 팔(어깨→손) 방향을 기준으로 늘 팔의 뒤쪽(돌아가는 방향의 반대쪽)에 둠 — 실제 망치질처럼 머리가 손을 뒤따라옴:
+        // 치켜들 땐 손잡이가 머리 뒤로 넘어가고(찍기 직전엔 더 젖힘), 팔이 앞으로 내려오며 손잡이가 위 → 앞으로 넘어와, 찍는 순간 거의 수평으로 앞을 향함.
+        // 손잡이가 팔과 나란해지거나 팔 반대쪽으로 넘어가는 순간이 없어 엄지 방향이 뒤집히지 않음
+        // (예전엔 머리 뒤 방향과 찍는 방향을 직선으로 섞어 무기가 옆으로 누웠다 돌아왔고, 손이 한 프레임에 70~145° 뒤집혔음)
+        const armNow = armSw;
+        const ph0 = -1.45 - 0.3 * wind, ph1 = sol.ph;
+        const aa = armNow + ph0 + (ph1 - ph0) * strike, ryz = Math.sqrt(1 - 0.0225);
+        this.gripAxis = v3(-0.15 * (1 - strike), Math.cos(aa) * ryz, Math.sin(aa) * ryz).normalize();
+        P.rAxisW = T < 2.05 ? easeIO(Math.min(1, raise * 2.2)) : easeIO(raise); // 무기를 쥐는 손 방향으로 천천히 넘어감 (예전 raise*4는 들기 시작 몇 프레임 만에 손이 40° 넘게 돌았음)
+        this.punish = { raise, strike, M: M0, L, Lh, weapon: E.weapon, st, Sr: S.clone() };
         // 고개: 몸을 얼마나 숙였든 얼굴은 앞쪽 아래(잡은 딜러 손 쪽)를 봄 — 몸 기울기를 빼서 머리의 실제 각도를 맞춤
         // (예전엔 몸 기울기에 비례해 조금만 들어, 깊이 숙이면 고개가 가슴 쪽으로 푹 떨어져 얼굴이 안 보였음)
         const look = (this.punLook ?? 0.5) + 0.15 * strike - 0.1 * wind; // 머리가 실제로 아래를 보는 각도 (0 = 정면)
@@ -784,7 +898,8 @@ export class Character {
     const max = UA + FA - 0.002;
     if (this.softReach && dist > max - 0.07) { dist = softReach(dist, max); d.setLength(dist); T = S.clone().add(d); }
     if (dist > max) { d.setLength(max); dist = max; T = S.clone().add(d); }
-    if (dist < 0.08) { d.setLength(0.08); dist = 0.08; T = S.clone().add(d); }
+    const dmin = elbowMinDist(UA, FA);
+    if (dist < dmin + 0.04) { dist = softMin(dist, dmin); d.setLength(dist); T = S.clone().add(d); }
     const dir = d.clone().normalize();
     const x = (UA * UA - FA * FA + dist * dist) / (2 * dist);
     const h = Math.sqrt(Math.max(0, UA * UA - x * x));
@@ -810,6 +925,18 @@ export class Character {
     const m = new THREE.Matrix4().makeBasis(xA, y, z);
     const hq = new THREE.Quaternion().setFromRotationMatrix(m);
     hq.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, 0, -roll))); // +roll = 손바닥이 몸 안쪽(가운데)을 향함
+    // 무기 쥔 손(응징): 손잡이 방향에 맞춰 주먹을 돌림 → 무기가 손 방향을 따라 붙어 손과 따로 놀지 않음
+    const gw = A.sx < 0 ? (this.cur.rAxisW || 0) : 0;
+    if (gw > 0.001 && this.gripAxis) {
+      const G = gripQuat(this.gripAxis, fdir, A.sx, this.gripThumb); this.gripThumb = G.thumb;
+      // 쥔 손 방향과 평소 손 방향이 거의 반대(180°)일 때 보통 slerp는 짧은 길을 고르다 어느 순간 반대 길로 바뀌어 손이 한 프레임에 100° 튐
+      // → 두 길 중 지난 프레임 손 방향에 가까운 쪽을 계속 따라감
+      const a = hq.clone(), w = Math.min(1, gw), q1 = slerpRaw(a, G.q, w), q2 = slerpRaw(a, G.q.clone().set(-G.q.x, -G.q.y, -G.q.z, -G.q.w), w);
+      const pq = this.gripHq;
+      hq.copy(!pq || Math.abs(q1.dot(pq)) >= Math.abs(q2.dot(pq)) ? q1 : q2);
+      this.gripHq = hq.clone();
+    } else { this.gripThumb = null; this.gripHq = null; }
+    limitWrist(hq, fdir, A.sx);
     A.hand.group.position.copy(T);
     A.hand.group.quaternion.copy(hq);
     A.hand.fingers.forEach((fp, i) => {

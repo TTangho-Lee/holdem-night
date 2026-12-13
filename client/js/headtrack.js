@@ -43,20 +43,68 @@ export class HeadTracker {
     const v = this.video = document.createElement('video');
     v.muted = true; v.playsInline = true; v.srcObject = this.stream;
     try { await v.play(); } catch (e) {}
-    this.worker = new Worker(new URL('./headtrack-worker.js', import.meta.url), { type: 'module' });
-    this.worker.onmessage = e => this.onMsg(e.data);
-    this.worker.onerror = () => this.fail('worker');
+    this.inMain = false;
+    this.startEngine(false);
+    // 모델(3.7MB)·엔진(15MB)을 받는 데 너무 오래 걸리면 조용히 멈춰 있지 않고 알림
+    clearTimeout(this.loadTimer);
+    this.loadTimer = setTimeout(() => { if (this.on && this.state === 'loading') this.fail('timeout'); }, 60000);
+    this.setState('loading');
+  }
+
+  // 얼굴 인식 엔진 켜기: 기본은 작업자 스레드. main=true 면 게임 화면 쪽에서 (작업자 안에서 그래픽을 못 쓰는 브라우저용)
+  startEngine(main) {
     // 기본은 그래픽 카드(GPU)로 인식. ?camcpu=1 (또는 저장값 hn_camCPU) 이면 CPU로 (그래픽 드라이버가 말썽일 때·검수용)
     let cpu = /[?&]camcpu=1/.test(location.search); try { cpu = cpu || localStorage.getItem('hn_camCPU') === '1'; } catch (e) {}
-    this.worker.postMessage({ type: 'init', base: ROOT, delegate: cpu ? 'CPU' : 'GPU' });
-    this.setState('loading');
+    const init = { type: 'init', base: ROOT, delegate: cpu ? 'CPU' : 'GPU' };
+    if (!main) {
+      try {
+        this.worker = new Worker(new URL('./headtrack-worker.js', import.meta.url), { type: 'module' });
+      } catch (e) { return this.startEngine(true); }
+      this.worker.onmessage = e => this.onMsg(e.data);
+      this.worker.onerror = e => { e.preventDefault?.(); this.engineFailed((e.message || '작업자 스레드 오류') + (e.filename ? ' @ ' + e.filename.split('/').pop() + ':' + e.lineno : '')); };
+      this.worker.postMessage(init);
+      return;
+    }
+    this.inMain = true;
+    const gen = this.gen = (this.gen || 0) + 1;
+    import('./headtrack-engine.js').then(({ createEngine }) => {
+      if (!this.on || gen !== this.gen) return;
+      const handle = createEngine(m => setTimeout(() => { if (gen === this.gen) this.onMsg(m); }, 0));
+      this.worker = { postMessage: m => { handle(m); }, terminate: () => {} };
+      this.worker.postMessage(init);
+    }, e => this.fail('worker', '엔진 파일을 읽지 못함: ' + (e && e.message || e)));
+  }
+  // 작업자 스레드에서 안 되면 한 번은 게임 화면 쪽에서 다시 해 봄. 그래도 안 되면 이유와 함께 알림
+  engineFailed(msg, code) {
+    if (!this.on) return;
+    if (!this.inMain) {
+      console.warn('[시선 추적] 작업자 스레드에서 얼굴 인식이 안 돼 화면 쪽에서 다시 시도해요:', msg);
+      this.firstErr = msg;
+      try { this.worker?.postMessage({ type: 'close' }); } catch (e) {}
+      const w = this.worker; if (w) w.onmessage = null; setTimeout(() => w?.terminate?.(), 500);
+      this.worker = null;
+      this.setState('loading');
+      this.startEngine(true);
+      return;
+    }
+    this.fail(code === 'detect' ? 'detect' : 'model', (this.firstErr ? '작업자: ' + this.firstErr + ' / 화면: ' : '') + msg);
   }
 
   onMsg(m) {
     if (!this.on) return;
-    if (m.type === 'ready') { this.delegate = m.delegate; this.mapper.reset(); this.interp.buf = []; this.setState('calibrating'); this.pump(); }
-    else if (m.type === 'error') this.fail('model', m.msg);
-    else if (m.type === 'result') this.onResult(m);
+    if (m.type === 'ready') {
+      this.delegate = m.delegate + (this.inMain ? '(화면)' : ''); this.mapper.reset(); this.interp.buf = [];
+      clearTimeout(this.loadTimer);
+      if (m.why) console.info('[시선 추적] 그래픽 카드 대신 CPU 로 인식해요:', m.why);
+      this.setState('calibrating'); this.pump();
+    }
+    else if (m.type === 'delegate') { this.delegate = m.delegate; console.info('[시선 추적] 인식 중 오류로 CPU 로 바꿨어요:', m.why); }
+    else if (m.type === 'error') this.engineFailed(m.msg, m.code);
+    else if (m.type === 'result') {
+      if (m.err) { this.lastErr = m.err; console.warn('[시선 추적] 인식 오류:', m.err); }
+      if (m.skip) { this.timer = setTimeout(() => this.pump(), 100); return; }
+      this.onResult(m);
+    }
   }
 
   // 인식 요청 (작업자가 끝나야 다음 요청 → 밀리지 않음)
@@ -69,7 +117,7 @@ export class HeadTracker {
       if (v.readyState < 2 || document.hidden) { this.timer = setTimeout(go, 200); return; }
       this.sentAt = performance.now();
       createImageBitmap(v).then(img => {
-        if (!this.on) { img.close(); return; }
+        if (!this.on || !this.worker) { img.close(); this.timer = setTimeout(go, 200); return; }
         this.worker.postMessage({ type: 'frame', img, ts: this.sentAt, id: this.sentAt }, [img]);
       }, () => { this.timer = setTimeout(go, 200); });
     };
@@ -118,13 +166,14 @@ export class HeadTracker {
     const fps = p.frames / sec;
     p.t0 = now; p.frames = 0;
     this.fps = fps;
-    if (fps < (this.minFps ?? 24)) p.slow++; else p.slow = Math.max(0, p.slow - 1);
+    if (fps < (this.minFps ?? 15)) p.slow++; else p.slow = Math.max(0, p.slow - 1);
     if (p.slow >= 2 && this.hz > 10) { this.hz = 10; this.interp = new LookInterp(1.25 / this.hz, 1 / this.hz); p.slow = 0; this.onState(this.state, 'slower'); }
     else if (p.slow >= 3 && this.hz <= 10) this.fail('slow');
   }
 
   fail(reason, msg) {
     if (msg) console.warn('[시선 추적]', reason, msg);
+    this.errMsg = msg || '';
     this.stop();
     this.setState('error', reason);
   }
@@ -132,9 +181,10 @@ export class HeadTracker {
   stopStream() { this.stream?.getTracks().forEach(tr => tr.stop()); this.stream = null; }
   stop() {
     this.on = false;
-    clearTimeout(this.timer);
+    clearTimeout(this.timer); clearTimeout(this.loadTimer);
     try { this.worker?.postMessage({ type: 'close' }); } catch (e) {}
-    setTimeout(() => this.worker?.terminate(), 500);
+    const w = this.worker; this.worker = null; this.gen = (this.gen || 0) + 1;
+    setTimeout(() => w?.terminate?.(), 500);
     this.stopStream();
     if (this.video) { this.video.srcObject = null; this.video = null; }
     this.hz = this.baseHz; this.interp = new LookInterp(1.25 / this.hz, 1 / this.hz);

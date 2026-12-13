@@ -66,17 +66,25 @@ export function eyeFromBlendshapes(bs) {
   return { x, y, blink };
 }
 
-// 정면 보정: 켠 직후 잠깐 동안 평균을 정면으로 삼음 (고개를 조금 기울여 앉아도 그 자세가 정면)
+// 정면 보정: 켠 직후 고개가 가만히 있는 0.8초의 평균을 정면으로 삼음 (고개를 조금 기울여 앉아도 그 자세가 정면)
+// 예전엔 켠 직후 0.8초를 무조건 평균 → 그 사이 고개가 움직이면 정면이 10도 넘게 어긋나, 배율 8배라 정면을 봐도 시야가 한쪽 끝에 붙어 있었음
+// → 최근 0.8초 동안 움직임이 tol(3도) 안일 때만 정면으로 정함. 4초가 지나도 계속 움직이면 그동안의 가운데 값(중앙값)으로
 export class Neutral {
-  constructor(dur = 0.8) { this.dur = dur; this.reset(); }
-  reset() { this.sum = { yaw: 0, pitch: 0 }; this.n = 0; this.t0 = null; this.ready = false; this.yaw = 0; this.pitch = 0; }
+  constructor(dur = 0.8, tol = 0.052, maxWait = 4) { this.dur = dur; this.tol = tol; this.maxWait = maxWait; this.reset(); }
+  reset() { this.buf = []; this.all = []; this.t0 = null; this.ready = false; this.yaw = 0; this.pitch = 0; }
   // 아직 모으는 중이면 false
   add(a, t) {
     if (this.ready) return true;
     if (this.t0 === null) this.t0 = t;
-    this.sum.yaw += a.yaw; this.sum.pitch += a.pitch; this.n++;
-    if (t - this.t0 >= this.dur && this.n >= 3) {
-      this.yaw = this.sum.yaw / this.n; this.pitch = this.sum.pitch / this.n; this.ready = true;
+    this.buf.push({ ...a, t }); this.all.push(a);
+    while (this.buf.length > 3 && this.buf[1].t <= t - this.dur) this.buf.shift();
+    const b = this.buf, span = t - b[0].t;
+    const range = k => Math.max(...b.map(x => x[k])) - Math.min(...b.map(x => x[k]));
+    if (b.length >= 3 && span >= this.dur - 1e-9 && range('yaw') <= this.tol && range('pitch') <= this.tol) {
+      this.yaw = b.reduce((s, x) => s + x.yaw, 0) / b.length; this.pitch = b.reduce((s, x) => s + x.pitch, 0) / b.length; this.ready = true;
+    } else if (t - this.t0 >= this.maxWait && this.all.length >= 3) {
+      const med = k => { const v = this.all.map(x => x[k]).sort((x, y) => x - y); return v[v.length >> 1]; };
+      this.yaw = med('yaw'); this.pitch = med('pitch'); this.ready = true;
     }
     return this.ready;
   }
@@ -99,7 +107,8 @@ export class HeadMapper {
   // head: {yaw,pitch} 라디안, eye: {x,y} 또는 null, t: 초. 반환: {yaw,pitch,eyeYaw,eyePitch,calibrating}
   update(head, eye, t) {
     const y = this.fy.filter(head.yaw, t), p = this.fp.filter(head.pitch, t);
-    if (!this.neutral.add({ yaw: y, pitch: p }, t)) return { yaw: 0, pitch: 0, eyeYaw: 0, eyePitch: 0, calibrating: true };
+    // 정면은 거르기 전 값으로 (느린 필터가 따라오는 중인 값이 정면이 되지 않게)
+    if (!this.neutral.add({ yaw: head.yaw, pitch: head.pitch }, t)) return { yaw: 0, pitch: 0, eyeYaw: 0, eyePitch: 0, calibrating: true };
     const s = this.opt.sens, d = this.opt.dead, L = LOOK_LIMITS;
     const yaw = mapAxis(y - this.neutral.yaw, { sens: s, dead: d, max: L.yawMax, fullAt: L.yawMax });
     // 위·아래: 끝이 비대칭(위 0.55, 아래 0.45) → 같은 감도로 (위로 고개 4도 ≈ 아래로 4도)
