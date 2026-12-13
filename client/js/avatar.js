@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
-import { softReach } from './character.js';
+import { softReach, elbowPole } from './character.js';
 
 export const PLAYER_AVATARS = ['Male_Adult_02', 'Female_Adult_01', 'Male_Adult_04', 'Female_Adult_04', 'Male_Adult_06',
   'Female_Adult_12', 'Male_Adult_09', 'Female_Adult_15', 'Male_Adult_12', 'Male_Adult_16'];
@@ -91,6 +91,33 @@ function aim(bone, child, targetW) {
   _q.setFromUnitVectors(cur, want);
   bone.getWorldQuaternion(_q3);
   setWorldQuat(bone, _q.multiply(_q3));
+}
+
+// 아래팔 겨누기: 쉬는 자세의 아래팔 방향에서 바로 돌리면(aim) 팔꿈치를 160° 가까이 접을 때 회전축이 불안정해
+// 아래팔이 제 축으로 한 프레임에 수십~180° 휙 돌았음(응징 치켜들기·턱 괴기). 먼저 아래팔을 위팔과 일직선으로 맞춘 뒤
+// 팔꿈치 경첩축(위팔×아래팔)으로만 접어서, 아래팔의 비틀림이 위팔을 따라 이어지게 함
+const _h1 = new THREE.Vector3(), _h2 = new THREE.Vector3(), _h3 = new THREE.Vector3(), _hq = new THREE.Quaternion(), _hq2 = new THREE.Quaternion();
+function aimHinge(upper, bone, child, targetW) {
+  const Sp = upper.getWorldPosition(new THREE.Vector3()), Ep = bone.getWorldPosition(new THREE.Vector3()), Cp = child.getWorldPosition(new THREE.Vector3());
+  const u = _h1.copy(Ep).sub(Sp).normalize(), cur = _h2.copy(Cp).sub(Ep).normalize(), want = _h3.copy(targetW).sub(Ep).normalize();
+  _hq.setFromUnitVectors(cur, u); // 쉬는 자세의 작은 굽힘을 펴서 위팔과 일직선
+  const n = u.clone().cross(want), s = n.length(), c = u.dot(want);
+  if (s > 1e-6) _hq2.setFromAxisAngle(n.divideScalar(s), Math.atan2(s, c)); else _hq2.identity();
+  bone.getWorldQuaternion(_q3);
+  setWorldQuat(bone, _hq2.multiply(_hq).multiply(_q3));
+}
+
+// 위팔 롤: 쉬는 자세에서 바로 겨누면(aim) 팔을 머리 위로 들 때 쉬는 방향의 거의 반대쪽이라 위팔이 제 축으로
+// 한 프레임에 크게 돌았음(응징 치켜들기·턱 괴기). 위팔의 굽힘축(로컬 z)을 IK 평면의 팔꿈치 경첩축에 맞춰 돌려,
+// 팔 방향이 어디든 롤이 팔꿈치가 굽는 방향을 따라 이어지게 함 (팔꿈치 경첩축은 폴 벡터로 정해져 늘 연속)
+function rollToHinge(upper, hingeW) {
+  upper.getWorldQuaternion(_q3);
+  const x = v3(1, 0, 0).applyQuaternion(_q3), z = v3(0, 0, 1).applyQuaternion(_q3);
+  const h = hingeW.clone().addScaledVector(x, -hingeW.dot(x));
+  if (h.lengthSq() < 1e-8) return;
+  h.normalize();
+  const ang = Math.atan2(z.clone().cross(h).dot(x), z.dot(h));
+  setWorldQuat(upper, _q.setFromAxisAngle(x, ang).multiply(_q3));
 }
 
 export class AvatarBody {
@@ -310,27 +337,40 @@ export class AvatarBody {
       const x = (L.ua * L.ua - L.fa * L.fa + dist * dist) / (2 * dist);
       const h = Math.sqrt(Math.max(0, L.ua * L.ua - x * x));
       const lift = C.cardLift || 0; // 카드 볼 때는 팔꿈치를 옆으로 벌려 팔뚝이 테이블에 낮게 깔리게
-      const pole = v3(sx * (0.9 + 0.9 * lift), -1 + 0.6 * lift, -0.35).applyQuaternion(rq).normalize();
+      const pole = elbowPole(v3(sx * (0.9 + 0.9 * lift), -1 + 0.6 * lift, -0.35).applyQuaternion(rq).normalize(), dir, v3(sx * 0.3, -1, 0.8).applyQuaternion(rq).normalize());
       const perp = pole.sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
       const E = Sp.clone().addScaledVector(dir, x).addScaledVector(perp, h);
       aim(up, fore, E);
-      aim(fore, hand, T);
+      rollToHinge(up, dir.clone().cross(perp));
+      aimHinge(up, fore, hand, T);
       // 손 방향: 기존 손 그룹 방향을 그대로 따름
       const want = canonW.clone().multiply(this.handOff[k]);
       // 손목 비틀림의 절반을 아래팔이 나눠 가짐 (사탕 포장지 꼬임 방지)
       const foreW = fore.getWorldQuaternion(new THREE.Quaternion());
       const loc = foreW.clone().invert().multiply(want);
+      // 비틀림 각을 이어지게 고르고 관절 한계 안에서 나눔: 예전엔 slerp가 늘 짧은 길로 가서, 비틀림이 ±180°를 넘나드는 순간
+      // (딜러 덱 손·마시기·셔플·응징 등) 아래팔이 한 프레임에 180° 휙 뒤집혔음. 이제 손바닥이 위로 가는 쪽(뒤침)을 +로 보고
+      // 지난 프레임 각에 가장 가까운 쪽을 고른 뒤(처음엔 -110°~+250°), 아래팔+손목이 실제로 돌 수 있는 -100°~+200° 안에서만
+      // 따라가게 함 → 평소 자세는 그대로, 경계에서 튀지 않고, 무기를 치켜드는 식의 큰 비틀림에서도 손이 꽈배기처럼 돌지 않음
       const axis = hand.position.clone().normalize();
-      const p = axis.multiplyScalar(axis.dot(v3(loc.x, loc.y, loc.z)));
-      const twist = new THREE.Quaternion(p.x, p.y, p.z, loc.w).normalize();
-      const half = new THREE.Quaternion().slerp(twist, 0.5);
+      const sup = -sx; // 오른팔 +, 왼팔 - 방향이 뒤침
+      const TAU = 2 * Math.PI, D = Math.PI / 180;
+      let ph = 2 * Math.atan2(axis.dot(v3(loc.x, loc.y, loc.z)), loc.w) * sup;
+      const prev = (this.twistPrev ||= {})[k];
+      if (prev !== undefined) ph += TAU * Math.round((prev - ph) / TAU);
+      if (prev === undefined || ph > 450 * D || ph < -350 * D) { while (ph < -110 * D) ph += TAU; while (ph >= 250 * D) ph -= TAU; } // 한 바퀴 넘게 쌓이지 않게
+      this.twistPrev[k] = ph;
+      const phc = Math.min(200 * D, Math.max(-100 * D, ph));
+      const half = new THREE.Quaternion().setFromAxisAngle(axis, phc * sup * 0.5);
       setWorldQuat(fore, foreW.multiply(half));
+      // 한계에 걸린 만큼은 손도 덜 돌림 (손목에서 꺾여 돌지 않게)
+      if (phc !== ph) want.premultiply(new THREE.Quaternion().setFromAxisAngle(axis.clone().applyQuaternion(foreW), (phc - ph) * sup));
       setWorldQuat(hand, want);
       // 손가락 굽힘 (손 기준 x축)
       // 손가락: 손가락마다 따로 움직임 (검지는 덜, 새끼는 더 굽는 자연스러운 층, 마디별 굽힘, 미세한 꼼지락)
       const ax = v3(1, 0, 0).applyQuaternion(canonW), ay = v3(0, 1, 0).applyQuaternion(canonW), az = v3(0, 0, 1).applyQuaternion(canonW);
       const curl = C[k + 'Curl'], tap = k === 'r' ? C.tap : 0;
-      const shuf = Math.min(1, C[k + 'Shuf'] || 0), grip = Math.min(1, C[k + 'Grip'] || 0), guard = Math.min(1, C[k + 'Guard'] || 0);
+      const shuf = Math.min(1, C[k + 'Shuf'] || 0), grip = Math.min(1, C[k + 'Grip'] || 0), guard = Math.min(1, C[k + 'Guard'] || 0), fist = Math.min(1, C[k + 'Fist'] || 0);
       const sd = ch.seed || 0, tapW = Math.min(1, Math.max(0, (tap - 0.2) / 0.6)), live = 1 - Math.max(shuf, grip, tapW); // tapW: 톡톡 시작·끝에 손가락이 한 프레임에 툭 바뀌지 않게 섞음 (예전엔 0.5를 넘는 순간 전환)
       const GRIP = [0.95, 1.05, 1.12, 1.18], GUARD = [0.12, 0.2, 0.3, 0.42];
       for (let f = 1; f <= 4; f++) {
@@ -348,6 +388,8 @@ export class AvatarBody {
           const tgt = f <= 2 ? 0.55 - 0.35 * lift + (f === 2 ? 0.05 : 0) : 0.7 + (f === 4 ? 0.25 : 0.12) * sq;
           c += (tgt - c) * shuf;
         }
+        // 주먹: 손가락 마디를 끝까지 말아 꽉 쥠 (예전엔 굽힘 1이 최대라 주먹 불끈이 손가락을 반쯤 편 채였음)
+        c += (1.5 + 0.06 * (f - 1) - c) * fist;
         let m1 = c * 1.25, m2 = c * 0.8;
         if (tapW > 0) { const tc = -Math.max(0, Math.sin(t * 16 - (f - 1) * 0.9)) * 0.7 + 0.15; c += (tc - c) * tapW; m1 += (0.2 - m1) * tapW; m2 += (0.15 - m2) * tapW; }
         // 손가락 벌림: 편 손은 살짝 벌어지고 쥔 손은 모임
@@ -360,11 +402,12 @@ export class AvatarBody {
       // 엄지: 쥘 때·셔플할 때 손가락 쪽으로 마주 보게(대립), 평소엔 살짝 벌어져 쉼
       const th = k === 'r' ? C.thumb : (C.lThumb || 0);
       const sqz = shuf ? Math.sin(Math.PI * Math.min(1, Math.max(0, (((t / 2.4) % 1) - 0.15) / 0.4))) : 0;
-      const opp = Math.max(grip * 0.8, shuf * (0.6 + 0.3 * sqz), guard * 0.2);
+      const opp = Math.max(grip * 0.8, shuf * (0.6 + 0.3 * sqz), guard * 0.2, fist);
       rotateWorld(B[`${S}_Finger0`], az, -sx * opp * 0.35);
-      rotateWorld(B[`${S}_Finger01`], az, -sx * (curl * 0.5 + opp * 0.3));
-      rotateWorld(B[`${S}_Finger02`], az, -sx * (curl * 0.4 + opp * 0.35));
+      rotateWorld(B[`${S}_Finger01`], az, -sx * (curl * 0.5 + opp * 0.3 + fist * 0.25)); // 주먹: 엄지를 검지·중지 위로 덮음
+      rotateWorld(B[`${S}_Finger02`], az, -sx * (curl * 0.4 + opp * 0.35 + fist * 0.2));
       if (th) rotateWorld(B[`${S}_Finger0`], ax, -th * 0.5);
+      if (fist) { rotateWorld(B[`${S}_Finger0`], ax, fist * 0.5); rotateWorld(B[`${S}_Finger0`], ay, sx * fist * 0.5); rotateWorld(B[`${S}_Finger01`], ax, fist * 0.4); } // 주먹: 엄지를 접어 손가락 앞을 감쌈
       };
       solve(0);
       // 손가락이 펠트·음료 칸을 뚫고 들어가면(탕 치기·칩 끌어오기 등에서 손을 바닥 가까이 내릴 때) 그만큼 손을 올려 다시 맞춤

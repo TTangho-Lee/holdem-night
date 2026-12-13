@@ -42,6 +42,14 @@ export function softReach(dist, max, knee = 0.07) {
   return dist <= k0 ? dist : k0 + knee * (1 - Math.exp(-(dist - k0) / knee));
 }
 
+// 팔꿈치 방향(pole)이 어깨→손 방향과 거의 정반대가 되면(손을 턱·어깨 쪽으로 끌어올릴 때) 팔꿈치 위치가 정해지지 않아
+// 한 프레임에 확 뒤집혔음. 그 근처에서만 팔꿈치를 '아래·앞'으로 내리는 보조 방향으로 부드럽게 옮김
+export function elbowPole(pole, dir, alt) {
+  const t = Math.min(1, Math.max(0, (-dir.dot(pole) - 0.55) / 0.4));
+  const w = t * t * (3 - 2 * t);
+  return w > 0 ? pole.lerp(alt, w).normalize() : pole;
+}
+
 export class Character {
   constructor({ color = '#3a6ea5', seed = 0, isSelf = false, dealer = false } = {}) {
     this.isSelf = isSelf;
@@ -261,7 +269,7 @@ export class Character {
       lH: this.rest.l.clone().add(v3(-sway, Math.max(0, Math.sin(t * 0.31 + this.seed * 1.7)) * 0.012, Math.sin(t * 0.41 + this.seed * 2) * 0.01)),
       rPitch: 0, lPitch: this.dealer ? -0.15 : 0, rRoll: 0, lRoll: this.dealer ? (this.deckRoll ?? 2.6) * (1 - (this.noDeck || 0)) + 0.4 * (this.noDeck || 0) : 0, // 딜러 왼손: 손바닥을 위로 돌려 덱을 받치고 손가락이 덱 옆을 감쌈 // 딜러 왼손은 덱을 쥐도록 손바닥을 안쪽·위로
       rCurl: 0.35 + 0.12 * fid, lCurl: this.dealer ? (this.deckCurl ?? 0.15) + (0.35 - (this.deckCurl ?? 0.15)) * (this.noDeck || 0) : 0.35 - 0.12 * fid, thumb: this.dealer ? 0.3 + 0.3 * Math.max(0, Math.sin(t * 1.1)) : 0, // 딜러는 엄지로 덱 모서리를 만지작
-      cardLift: 0, mugHeld: 0, stand: 0, fwd: 0, shiftZ: 0, shuffle: 0, rShuf: 0, lShuf: 0, rGrip: 0, lGrip: 0, rGuard: 0, lGuard: 0, tap: 0, push: 0, cardPush: 0, cardHide: 0, shiftX: 0, lThumb: 0, rFwd: 0, lFwd: 0,
+      cardLift: 0, mugHeld: 0, stand: 0, fwd: 0, shiftZ: 0, shuffle: 0, rShuf: 0, lShuf: 0, rGrip: 0, lGrip: 0, rFist: 0, lFist: 0, rAlign: 0, lAlign: 0, rGuard: 0, lGuard: 0, tap: 0, push: 0, cardPush: 0, cardHide: 0, shiftX: 0, lThumb: 0, rFwd: 0, lFwd: 0,
     };
   }
 
@@ -527,6 +535,8 @@ export class Character {
         P.rH = lerpV(lerpV(lerpV(restR, upR, a), potR, b), restR, c);
         P.lH = lerpV(lerpV(lerpV(restL, upL, a), potL, b), restL, c);
         P.rCurl = 1 - b; P.lCurl = 1 - b;
+        // 만세: 두 주먹을 꽉 쥐고 손목을 팔과 일직선으로 (예전엔 손가락을 반쯤 편 손이 손목에서 앞으로 축 꺾였음)
+        P.rFist = P.lFist = a * (1 - b); P.rAlign = P.lAlign = 0.8 * a * (1 - b);
         P.lean = 0.05 - 0.12 * a * (1 - b) + 0.25 * b * (1 - c); // 덜 숙임: 1인칭 화면이 확 꺾이지 않고, 왼쪽 팔꿈치가 맥주잔으로 내려가지 않게
         if (!this.isSelf) P.headPitch -= 0.35 * a * (1 - b); // 1인칭은 고개를 들지 않음 (어차피 화면이 하늘로 안 가게 막혀 있어서, 막히는 순간 화면이 꺾이며 툭 튐)
         break;
@@ -551,7 +561,8 @@ export class Character {
       case 'fist': { // 주먹 불끈
         const a = easeIO(seg(u, 0, 0.25)), c = easeIO(seg(u, 0.75, 1));
         const pump = Math.sin(seg(u, 0.25, 0.75) * Math.PI * 3) * 0.07;
-        P.rH = lerpV(restR, v3(-0.2, 1.05 + pump, 0.25), a * (1 - c)); P.rCurl = 1; P.rPitch = 1.2 * a * (1 - c);
+        // 손목은 아래팔과 거의 일직선으로 세우고 손가락은 꽉 쥠 (예전엔 손목이 앞으로 105° 꺾여 주먹이 축 처진 손처럼 보였음)
+        P.rH = lerpV(restR, v3(-0.2, 1.05 + pump, 0.25), a * (1 - c)); P.rCurl = 1; P.rFist = a * (1 - c); P.rPitch = -0.9 * a * (1 - c);
         P.lean = 0.12 + 0.12 * a * (1 - c); P.headPitch -= 0.1 * a * (1 - c);
         break;
       }
@@ -645,8 +656,11 @@ export class Character {
         const a = easeIO(seg(u, 0, 0.2)), c = easeIO(seg(u, 0.85, 1));
         const chin = this.headPoint(v3(-0.01, 0.0, 0.13));
         chin.y -= 0.05; chin.z += 0.02;
+        // 턱 괴기: 주먹을 쥐고 손목을 아래팔과 일직선으로 세워 손등·검지 마디로 턱을 받침 (예전엔 손목이 거의 반대로
+        // 접혀 손가락이 턱 아래로 축 늘어졌음)
+        const k = a * (1 - c);
         P.rH = lerpV(lerpV(restR, chin, a), restR, c);
-        P.rPitch = 1.2 * a * (1 - c); P.rRoll = -0.6 * a * (1 - c); P.rCurl = 0.8;
+        P.rPitch = 0.2 * k; P.rRoll = 1.4 * k; P.rCurl = 0.8; P.rFist = k; P.rAlign = k;
         P.headRoll += 0.12 * a * (1 - c); P.headPitch -= 0.1 * a * (1 - c);
         P.headYaw += 0.15 * Math.sin(t * 0.8) * a * (1 - c);
         P.lean = 0.25;
@@ -715,7 +729,7 @@ export class Character {
       const A = this.arms[k];
       const S = A.shoulderLocal.clone().applyMatrix4(this.spine.matrix);
       const T = C[k + 'H'].clone();
-      this.solveArm(A, S, T, C[k + 'Pitch'], C[k + 'Roll'], C[k + 'Curl'], k === 'r' ? C.tap : 0, t, k === 'r' ? C.thumb : (C.lThumb || 0), C[k + 'Fwd'] || 0);
+      this.solveArm(A, S, T, C[k + 'Pitch'], C[k + 'Roll'], C[k + 'Curl'], k === 'r' ? C.tap : 0, t, k === 'r' ? C.thumb : (C.lThumb || 0), C[k + 'Fwd'] || 0, C[k + 'Align'] || 0);
     }
     if (this.body) this.body.drive(this, C, t, dt);
   }
@@ -764,7 +778,7 @@ export class Character {
     if (this.fadeBase) { this.fadePrep(body.model); const a = this.fadeA; this.fadeA = null; this.setFade(a); } // 등장 중에 몸이 바뀌면 새 몸도 같이 투명하게
   }
 
-  solveArm(A, S, T, pitch, roll, curl, tap, t, thumb = 0, fwd = 0) {
+  solveArm(A, S, T, pitch, roll, curl, tap, t, thumb = 0, fwd = 0, align = 0) {
     const d = T.clone().sub(S);
     let dist = d.length();
     const max = UA + FA - 0.002;
@@ -774,7 +788,7 @@ export class Character {
     const dir = d.clone().normalize();
     const x = (UA * UA - FA * FA + dist * dist) / (2 * dist);
     const h = Math.sqrt(Math.max(0, UA * UA - x * x));
-    const pole = v3(A.sx * 0.9, -1, -0.35).normalize();
+    const pole = elbowPole(v3(A.sx * 0.9, -1, -0.35).normalize(), dir, v3(A.sx * 0.3, -1, 0.8).normalize());
     const perp = pole.sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
     const E = S.clone().add(dir.clone().multiplyScalar(x)).add(perp.multiplyScalar(h));
     place(A.upper, S, E);
@@ -787,7 +801,12 @@ export class Character {
     // 손 방향
     const f = fdir.clone(); f.y *= 0.25; f.normalize();
     if (fwd > 0) f.lerp(v3(0, f.y, 1), fwd).normalize(); // 손가락을 팔뚝 방향 대신 앞으로 (박수: 두 손 손가락이 서로 파고들지 않게)
-    const z = f, xA = v3(0, 1, 0).cross(z).normalize(), y = z.clone().cross(xA);
+    if (align > 0) f.lerp(fdir, align).normalize(); // 손을 아래팔과 일직선으로 (손목을 곧게: 주먹을 치켜들거나 턱을 괼 때)
+    // 손 옆축 = 기준축 × 손가락 방향. 기준축이 늘 '위'면 아래팔이 수직에 가까울 때(응징 휘두르기·턱 괴기·만세) 기준이 무너져
+    // 손이 한 프레임에 수십~180° 휙 돌았음. 손가락이 가파르게 설수록 기준축을 바깥 위로 기울여, 피할 수 없는 특이점을
+    // 아래팔이 실제로는 가지 않는 '위·바깥' 쪽으로 보냄 (평소 테이블 자세는 기울기 0이라 그대로)
+    const k = Math.max(0, f.y - 0.5) * 2;
+    const z = f, xA = v3(A.sx * k, 1, 0).normalize().cross(z).normalize(), y = z.clone().cross(xA);
     const m = new THREE.Matrix4().makeBasis(xA, y, z);
     const hq = new THREE.Quaternion().setFromRotationMatrix(m);
     hq.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, 0, -roll))); // +roll = 손바닥이 몸 안쪽(가운데)을 향함
@@ -795,7 +814,8 @@ export class Character {
     A.hand.group.quaternion.copy(hq);
     A.hand.fingers.forEach((fp, i) => {
       let r = curl * 1.3;
-      if (tap > 0.5) r = -Math.max(0, Math.sin(t * 16 - i * 0.9)) * 0.7 + 0.15;
+      const tw = Math.min(1, Math.max(0, (tap - 0.2) / 0.6)); // 톡톡 시작·끝에 손가락이 한 프레임에 툭 바뀌지 않게 섞음 (예전엔 0.5를 넘는 순간 전환)
+      if (tw > 0) r += (-Math.max(0, Math.sin(t * 16 - i * 0.9)) * 0.7 + 0.15 - r) * tw;
       fp.rotation.x = r;
     });
     A.hand.thumb.rotation.x = curl * 0.6 - thumb * 0.9;
