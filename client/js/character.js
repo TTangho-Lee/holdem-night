@@ -376,6 +376,7 @@ export class Character {
         P.lean = (P.lean || 0) + (0.35 + (G.lean || 0)) * k; P.shiftX = (P.shiftX || 0) + pl.x * k; P.shiftZ = (P.shiftZ || 0) + pl.z * k;
         P[k2 + 'H'].x += Math.sin(G.t * 40) * 0.004 * k; // 빼려고 버둥
         P.headYaw += 0.25 * k * Math.sin(G.t * 3);
+        P.headPitch -= (0.35 + (G.lean || 0)) * (this.grabLook ?? 0.75) * k; // 끌려가 숙여도 고개는 들어 잡힌 손·상대를 봄 (예전엔 고개가 테이블로 떨어져 얼굴이 안 보였음)
       }
     }
     // 움찔: 맞은 순간 고개를 돌리며 뒤로 젖히고 어깨를 움츠림 (딜링 중이어도 덧붙여 적용)
@@ -598,9 +599,13 @@ export class Character {
         P.lH = lerpV(restL, M.clone().add(v3(0, 0.035, 0)), reach); P.lCurl = 0.3 + 0.6 * reach; P.lGrip = reach; P.lRoll = 0.4; P.lPitch = 0.2;
         const hi = v3(-0.14, TABLE_Y + 0.66 + L * 0.35 + 0.12 * wind, Math.max(0.3, M.z * 0.45) - 0.12 * wind);
         const hit = S.clone().add(v3(-0.02, 0.06 + L * 0.55, -L * 0.6));
-        P.rH = lerpV(lerpV(restR, hi, raise), hit, strike); P.rCurl = 0.9 * raise; P.rGrip = raise; P.rRoll = -0.9; P.rPitch = 0.3 * strike - 0.4 * (1 - strike) * raise;
+        P.rH = lerpV(lerpV(restR, hi, raise), hit, strike); P.rCurl = 0.9 * Math.min(1, raise * 4); P.rGrip = Math.min(1, raise * 4); // 무기가 손에 나타나는 순간(들기 시작) 이미 주먹을 쥠 (예전엔 손이 펴진 채 무기가 손바닥 위에 떠 있었음) P.rRoll = -0.9; P.rPitch = 0.3 * strike - 0.4 * (1 - strike) * raise;
         this.punish = { raise, strike, M: M0, L, weapon: E.weapon, st, Sr: S.clone() };
-        P.headPitch += 0.35 * reach - 0.95 * Math.max(0, P.lean - 0.5); P.headYaw += Math.atan2(M.x, Math.max(0.2, M.z)) * 0.5 * reach; // 깊이 숙여도 고개는 들어 손을 봄
+        // 고개: 몸을 얼마나 숙였든 얼굴은 앞쪽 아래(잡은 딜러 손 쪽)를 봄 — 몸 기울기를 빼서 머리의 실제 각도를 맞춤
+        // (예전엔 몸 기울기에 비례해 조금만 들어, 깊이 숙이면 고개가 가슴 쪽으로 푹 떨어져 얼굴이 안 보였음)
+        const look = (this.punLook ?? 0.5) + 0.15 * strike - 0.1 * wind; // 머리가 실제로 아래를 보는 각도 (0 = 정면)
+        P.headPitch = P.headPitch * (1 - reach) + Math.max(-0.85, look - P.lean) * reach;
+        P.headYaw += Math.atan2(M.x, Math.max(0.2, M.z)) * 0.5 * reach;
         if (T >= os.dur - 0.05) this.punish = null;
         break;
       }
