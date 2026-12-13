@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Character, SEAT, TABLE_Y, RAIL_Y, LEDGE_Y, GRIP_G } from './character.js';
 import { LookInterp } from './headtrack-core.js';
+import { FACE_KEYS, unpackFace } from './face-core.js';
 import * as TX from './textures.js';
 import { sfx } from './sound.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -1879,6 +1880,17 @@ export class World {
     const sv = this.viewOf(seat);
     if (!sv.char) return;
     (sv.char.lookIn ||= new LookInterp()).push({ yaw, pitch, eyeYaw, eyePitch }, this.time); // 화면 시간 기준 (검수 때 프레임을 직접 진행해도 맞게)
+  }
+
+  // 다른 사람의 표정 (웹캠 표정을 켠 사람만, 초당 약 15번). f: 7개 정수 배열 또는 null(표정 끔 → 평소 얼굴로 천천히 돌아감)
+  setFace(seat, f) {
+    const sv = this.viewOf(seat), ch = sv.char;
+    if (!ch) return;
+    const v = f ? unpackFace(f) : null;
+    if (!v) { ch.faceIn = null; ch.faceSeen = 0; return; }
+    // 시선보다 짧게 늦춰 재생 (입 움직임이 말소리보다 너무 늦지 않게). 깜빡임처럼 빠른 변화는 보간이 조금 무디게 함
+    (ch.faceIn ||= new LookInterp(0.1, 1 / 15)).push(v, this.time);
+    ch.faceSeen = this.time;
   }
 
   // 시선(화면 좌표 ndc)이 닿은 칩 더미의 금액

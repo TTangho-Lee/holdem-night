@@ -105,15 +105,22 @@ export class HeadMapper {
     this.fex = new OneEuro({ minCutoff: 1.5, beta: 2.0 });
     this.fey = new OneEuro({ minCutoff: 1.5, beta: 2.0 });
     this.neutral = new Neutral(this.opt.calib ?? 0.8);
+    this.eyeBuf = []; this.eye0 = null;
   }
   set(opts) { Object.assign(this.opt, opts); }
-  recenter() { this.neutral.reset(); }
-  reset() { this.fy.reset(); this.fp.reset(); this.fex.reset(); this.fey.reset(); this.neutral.reset(); }
+  recenter() { this.neutral.reset(); this.eyeBuf = []; this.eye0 = null; }
+  reset() { this.fy.reset(); this.fp.reset(); this.fex.reset(); this.fey.reset(); this.recenter(); }
   // head: {yaw,pitch} 라디안, eye: {x,y} 또는 null, t: 초. 반환: {yaw,pitch,eyeYaw,eyePitch,calibrating}
   update(head, eye, t) {
     const y = this.fy.filter(head.yaw, t), p = this.fp.filter(head.pitch, t);
     // 정면은 거르기 전 값으로 (느린 필터가 따라오는 중인 값이 정면이 되지 않게)
+    // 눈동자 정면: 웹캠은 보통 화면 위에 있어 화면을 볼 때도 눈이 아래(조금 옆)를 향함 → 정면 잡는 동안의 눈 방향(가운데 값)을 정면으로
+    if (eye && !this.neutral.ready) { this.eyeBuf.push(eye); if (this.eyeBuf.length > 90) this.eyeBuf.shift(); }
     if (!this.neutral.add({ yaw: head.yaw, pitch: head.pitch }, t)) return { yaw: 0, pitch: 0, eyeYaw: 0, eyePitch: 0, calibrating: true };
+    if (!this.eye0) {
+      const med = k => { const v = this.eyeBuf.map(e => e[k]).sort((a, b) => a - b); return v.length ? v[v.length >> 1] : 0; };
+      this.eye0 = { x: med('x'), y: med('y'), t };
+    }
     const s = this.opt.sens, d = this.opt.dead, L = LOOK_LIMITS;
     const yaw = mapAxis(y - this.neutral.yaw, { sens: s, dead: d, max: L.yawMax, fullAt: L.yawMax });
     // 위·아래: 끝이 비대칭(위 0.55, 아래 0.45) → 같은 감도로 (위로 고개 4도 ≈ 아래로 4도)
@@ -121,9 +128,14 @@ export class HeadMapper {
     const pitch = mapAxis(dp, { sens: s, dead: d, max: L.pitchUp, min: L.pitchDown, fullAt: dp >= 0 ? L.pitchUp : -L.pitchDown });
     let eyeYaw = 0, eyePitch = 0;
     if (eye) {
-      const g = this.opt.eyeGain;
-      eyeYaw = Math.max(-0.4, Math.min(0.4, this.fex.filter(eye.x, t) * 0.5 * g));
-      eyePitch = Math.max(-0.3, Math.min(0.3, this.fey.filter(eye.y, t) * 0.4 * g));
+      const g = this.opt.eyeGain, e0 = this.eye0;
+      const ex = this.fex.filter(eye.x, t) - e0.x, ey = this.fey.filter(eye.y, t) - e0.y;
+      // 앉은 자리·화면 위치가 바뀌는 것을 따라 정면을 아주 천천히(약 30초) 옮김. 크게 벗어나 있는 동안(무언가를 보는 중)은 그대로
+      const k = Math.min(1, Math.max(0, t - e0.t) / 30); e0.t = t;
+      if (Math.abs(ex) < 0.25) e0.x += ex * k;
+      if (Math.abs(ey) < 0.25) e0.y += ey * k;
+      eyeYaw = Math.max(-0.4, Math.min(0.4, ex * 0.5 * g));
+      eyePitch = Math.max(-0.3, Math.min(0.3, ey * 0.4 * g));
     }
     return { yaw, pitch, eyeYaw, eyePitch, calibrating: false };
   }

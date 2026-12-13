@@ -561,9 +561,10 @@ function doAction(room, seat, type, amount, auto) {
 io.on('connection', socket => {
   let room = null, seat = -1;
   const ip = socket.data.ip || 'unknown';
-  // 이벤트 빈도 제한: 소켓마다 몰아서 60개, 초당 30개 (시선 0.1초·제스처를 다 합쳐도 넉넉함). 넘치면 버림
-  const bucket = new TokenBucket(60, 30);
-  const BUCKETS = { gesture: new TokenBucket(20, 10), history: new TokenBucket(5, 1) };
+  // 이벤트 빈도 제한: 소켓마다 몰아서 80개, 초당 45개 (시선 초당 10번 + 표정 초당 15번 + 제스처를 다 합쳐도 넉넉함). 넘치면 버림
+  // 표정은 따로 초당 20개까지 (몰아서 30)
+  const bucket = new TokenBucket(80, 45);
+  const BUCKETS = { gesture: new TokenBucket(20, 10), history: new TokenBucket(5, 1), face: new TokenBucket(30, 20) };
   let dropped = 0;
   // 이상한 입력(null·숫자 등)이나 핸들러 예외로 서버 전체가 죽지 않게: 인자는 항상 객체, 예외는 기록만
   const on0 = socket.on.bind(socket);
@@ -872,6 +873,18 @@ io.on('connection', socket => {
     const msg = { seat, yaw: c(yaw), pitch: c(pitch) };
     if (ey !== undefined || ep !== undefined) { msg.ey = c(ey, 0.5); msg.ep = c(ep, 0.5); } // 눈동자 방향 (웹캠 시선 추적을 켠 사람만)
     socket.to(room.code).volatile.emit('look', msg);
+  });
+
+  // 표정 (웹캠 표정을 켠 사람만): 7개 정수(0~100, 눈썹은 -100~100)만 받아 같은 방 사람에게 전달. 영상·얼굴 점은 오지 않음
+  // 초당 15번까지 (0.05초 안에 또 오면 버림). null 은 '표정 끔' → 늘 전달해 받는 쪽이 평소 얼굴로 돌아가게
+  let lastFace = 0, faceOn = false;
+  socket.on('face', ({ f } = {}) => {
+    if (!room || seat < 0) return;
+    if (f === null) { if (faceOn) { faceOn = false; socket.to(room.code).emit('face', { seat, f: null }); } return; } // 켜져 있던 때만 한 번
+    if (!Array.isArray(f) || f.length !== 7 || Date.now() - lastFace < 50) return;
+    lastFace = Date.now(); faceOn = true;
+    const c = f.map((v, i) => Math.max(i === 6 ? -100 : 0, Math.min(100, Math.round(Number(v) || 0))));
+    socket.to(room.code).volatile.emit('face', { seat, f: c });
   });
 
   // 리바인 (칩을 다 잃었을 때). decline: 이번엔 안 함 (관전하며 나중에 다시 가능)

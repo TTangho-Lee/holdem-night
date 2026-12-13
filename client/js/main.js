@@ -6,6 +6,7 @@ import { connect, inviteUrl, roomFromLocation, goToRoom, showRoom, showLobby, lo
 import { PROTOCOL, APP_VERSION } from './version.js';
 import { parseInvite, makeInviteLink, serverLabel } from './invite.js';
 import { HeadTracker, cameraSupport, sensFromPct, DEFAULT_SENS_PCT } from './headtrack.js';
+import { packFace } from './face-core.js';
 
 const $ = s => document.querySelector(s);
 const world = new World($('#c'));
@@ -332,6 +333,7 @@ socket.on('act', ev => {
 });
 socket.on('gesture', ({ seat, type, on }) => world.gesture(seat, type, on));
 socket.on('look', ({ seat, yaw, pitch, ey, ep }) => world.setLook(seat, yaw, pitch, ey || 0, ep || 0));
+socket.on('face', ({ seat, f }) => world.setFace(seat, f || null));
 socket.on('ceremony', ({ seat, type }) => { if (seat !== mySeat) world.ceremony(seat, type); });
 socket.on('handEnd', res => {
   if (!res || !state) return;
@@ -872,7 +874,7 @@ const canvas = $('#c');
 canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, id: e.pointerId, moved: 0 }; canvas.setPointerCapture(e.pointerId); });
 canvas.addEventListener('pointermove', e => {
   if (!drag || e.pointerId !== drag.id) return;
-  if (cam.on) { drag.moved += Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y); drag.x = e.clientX; drag.y = e.clientY; return; } // 카메라 시선 중엔 고개가 시야를 정함
+  if (camHead()) { drag.moved += Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y); drag.x = e.clientX; drag.y = e.clientY; return; } // 카메라 시선 중엔 고개가 시야를 정함
   const k = 0.0045;
   look.yaw = Math.max(-1.3, Math.min(1.3, look.yaw + (e.clientX - drag.x) * k));
   look.pitch = Math.max(-0.55, Math.min(0.45, look.pitch - (e.clientY - drag.y) * k));
@@ -881,15 +883,15 @@ canvas.addEventListener('pointermove', e => {
   const ch = world.selfChar();
   if (ch) { ch.look.yaw = look.yaw; ch.look.pitch = look.pitch; }
   const now = performance.now();
-  if (now - lastSent > 100) { lastSent = now; socket.emit('look', look); }
+  if (now - lastSent > 100) { lastSent = now; socket.emit('look', lookMsg()); }
 });
 const endDrag = e => {
   if (drag && drag.moved < 8 && e && e.pointerType !== 'mouse') tapTip = { ndc: { x: (e.clientX / innerWidth) * 2 - 1, y: -(e.clientY / innerHeight) * 2 + 1 }, until: performance.now() + 2500 };
-  if (drag && !cam.on) socket.emit('look', look); drag = null;
+  if (drag && !camHead()) socket.emit('look', lookMsg()); drag = null;
 };
 canvas.addEventListener('pointerup', endDrag);
 canvas.addEventListener('pointercancel', endDrag);
-canvas.addEventListener('dblclick', () => { if (cam.on) { cam.recenter(); return; } look.yaw = 0; look.pitch = 0; const ch = world.selfChar(); if (ch) { ch.look.yaw = 0; ch.look.pitch = 0; } socket.emit('look', look); });
+canvas.addEventListener('dblclick', () => { if (cam.on) { cam.recenter(); if (camHead()) return; } look.yaw = 0; look.pitch = 0; const ch = world.selfChar(); if (ch) { ch.look.yaw = 0; ch.look.pitch = 0; } socket.emit('look', lookMsg()); });
 
 // ---------- 시점 (웹캠 시선 추적, 시험판) ----------
 // 카메라로 고개 방향을 읽어 위의 look 값을 대신 채움 (드래그와 같은 값·같은 범위라 카드 보기·보드 보기·동작의 고개 움직임은 그대로 위에 더해짐)
@@ -897,14 +899,48 @@ canvas.addEventListener('dblclick', () => { if (cam.on) { cam.recenter(); return
 // 게임 쪽 부호: look.yaw + 는 캐릭터의 왼쪽(드래그를 오른쪽으로 끌 때), look.pitch + 는 아래 → 사용자 기준 값(오른쪽 +, 위 +)을 바꿔 넣음
 const YAW_SIGN = -1;
 const cam = new HeadTracker({ onState: (s, info) => camState(s, info) });
-let camSent = 0, camLast = null;
+let camSent = 0, camLast = null, faceSent = 0, faceLast = null, faceLive = false;
+// 카메라로 쓸 기능: 고개(시야 돌리기)·눈동자·표정을 각각 켜고 끔. 이 기기에 저장 (hn_camOpt). 처음엔 셋 다 켬
+// 카메라는 하나만 켜서 같은 얼굴 인식 결과를 셋이 나눠 씀 (기능을 더 켜도 인식 부담은 같음)
+const camOpt = { head: true, eye: true, face: true };
+try { const o = JSON.parse(localStorage.getItem('hn_camOpt') || 'null'); if (o) for (const k in camOpt) if (typeof o[k] === 'boolean') camOpt[k] = o[k]; } catch (e) {}
+const camHead = () => cam.on && camOpt.head;
+const anyCamOpt = () => camOpt.head || camOpt.eye || camOpt.face;
+// 지금 보낼 시선 값: 고개(드래그든 카메라든) + 눈동자(눈동자 기능을 켰을 때만)
+let gazeOut = { ey: 0, ep: 0 };
+function lookMsg() { return { yaw: +look.yaw.toFixed(3), pitch: +look.pitch.toFixed(3), ey: +gazeOut.ey.toFixed(3), ep: +gazeOut.ep.toFixed(3) }; }
+function syncCamOpts() {
+  document.querySelectorAll('.camOpt').forEach(el => { el.checked = !!camOpt[el.dataset.k]; });
+  $('#camSensRow').classList.toggle('off', !camOpt.head);
+  $('#camYes').disabled = !anyCamOpt();
+}
+function setCamOpt(k, v) {
+  camOpt[k] = v;
+  try { localStorage.setItem('hn_camOpt', JSON.stringify(camOpt)); } catch (e) {}
+  syncCamOpts();
+  const ch = world.selfChar();
+  // 끈 기능은 바로 평소 상태로 되돌려 보냄 (다른 사람 화면에서 고개·눈이 마지막 값에 멈춰 있지 않게)
+  if (k === 'head' && !v) { look.yaw = 0; look.pitch = 0; if (ch) { ch.look.yaw = 0; ch.look.pitch = 0; } }
+  if (k === 'eye' && !v) { gazeOut = { ey: 0, ep: 0 }; if (ch) { ch.gaze.yaw = 0; ch.gaze.pitch = 0; } }
+  if ((k === 'head' || k === 'eye') && !v) setTimeout(() => socket.emit('look', lookMsg()), 120);
+  if (k === 'face' && !v) faceOff();
+  if (cam.on && !anyCamOpt()) { cam.stop(); toast('고른 기능이 없어서 카메라를 껐어요'); }
+  if (cam.on) camState(cam.state);
+}
+function faceOff() {
+  const ch = world.selfChar(); if (ch) ch.selfFace = null;
+  if (faceLive) { socket.emit('face', { f: null }); faceLive = false; faceLast = null; }
+}
+document.querySelectorAll('.camOpt').forEach(el => el.addEventListener('change', () => setCamOpt(el.dataset.k, el.checked)));
+syncCamOpts();
 // 감도 %: 예전 기본(배율 8)에서 시야가 돌아가던 정도를 100% 로 봄. 기본 85%
 // 저장값 hn_camSens2 = %. 예전 저장값(hn_camSens, 배율 4~14)은 기본 감도를 바꾸기 전 값이라 버림 (모두 새 기본 85% 에서 시작)
 let camPct = DEFAULT_SENS_PCT;
 try { const v2 = Number(localStorage.getItem('hn_camSens2')); if (v2 >= 40 && v2 <= 150) camPct = v2; } catch (e) {}
 function setCamPct(p) { camPct = Math.max(40, Math.min(150, p)); cam.set({ sens: sensFromPct(camPct) }); $('#camSens').value = camPct; $('#camSensV').textContent = camPct + '%'; }
 setCamPct(camPct);
-const CAM_TXT = { starting: '카메라 켜는 중…', loading: '얼굴 인식 준비 중…', calibrating: '화면 정면을 봐 주세요', tracking: '카메라 시선 켜짐', noface: '얼굴을 찾는 중…' };
+const CAM_TXT = { starting: '카메라 켜는 중…', loading: '얼굴 인식 준비 중…', calibrating: '화면 정면을 봐 주세요', tracking: '카메라 켜짐', noface: '얼굴을 찾는 중…' };
+const camFeatTxt = () => [camOpt.head && '고개', camOpt.eye && '눈', camOpt.face && '표정'].filter(Boolean).join('·');
 const CAM_ERR = {
   insecure: '카메라는 https 주소나 이 컴퓨터(localhost)로 연 화면에서만 쓸 수 있어요',
   nodevice: '이 브라우저에서는 카메라를 쓸 수 없어요', old: '이 브라우저에서는 카메라 시선을 쓸 수 없어요',
@@ -929,29 +965,49 @@ function camState(s, info) {
   const on = s !== 'off' && s !== 'error';
   $('#camPill').classList.toggle('hidden', !on);
   $('#camPill').classList.toggle('live', s === 'tracking');
-  $('#camTxt').textContent = CAM_TXT[s] || '';
-  $('#camBtn').textContent = on ? '📷 카메라 시선 끄기' : '📷 고개로 시야 돌리기 (시험)';
+  $('#camTxt').textContent = s === 'tracking' ? '카메라: ' + camFeatTxt() : CAM_TXT[s] || '';
+  $('#camBtn').textContent = on ? '📷 카메라 끄기' : '📷 카메라로 고개·눈·표정 (시험)';
   const miss = s === 'error' ? cam.missing || [] : [];
   // 못 받은 파일을 확인했으면 그걸 이유로 (npm 부품이 없으면 고칠 방법까지)
   if (miss.some(m => m.npm)) toast('얼굴 인식 부품이 게임 서버에 없어요. 게임 폴더에서 npm install 을 한 번 하고 서버(또는 PC 앱)를 다시 켜 주세요', true);
   else if (miss.length) toast(CAM_ERR.model + ' (이유: 게임 서버에서 ' + miss.slice(0, 2).map(m => m.file + (m.status ? '(' + m.status + ')' : '(연결 끊김)')).join(', ') + ' 파일을 받지 못함)', true);
   else if (s === 'error') toast((CAM_ERR[info] || CAM_ERR.camera) + (cam.errMsg && (info === 'model' || info === 'worker' || info === 'detect') ? ' (이유: ' + camWhy(cam.errMsg) + ')' : ''), true);
   if (info === 'slower') toast('화면이 조금 느려서 얼굴 인식 횟수를 줄였어요');
-  if (!on) { look.yaw = 0; look.pitch = 0; const ch = world.selfChar(); if (ch) { ch.look.yaw = 0; ch.look.pitch = 0; ch.gaze.yaw = 0; ch.gaze.pitch = 0; } setTimeout(() => socket.emit('look', { ...look, ey: 0, ep: 0 }), 120); } // 서버가 0.08초 안에 온 두 번째 값을 버리므로 조금 뒤에 보냄
+  if (!on) {
+    if (camOpt.head) { look.yaw = 0; look.pitch = 0; }
+    gazeOut = { ey: 0, ep: 0 };
+    const ch = world.selfChar(); if (ch) { ch.look.yaw = look.yaw; ch.look.pitch = look.pitch; ch.gaze.yaw = 0; ch.gaze.pitch = 0; }
+    setTimeout(() => socket.emit('look', lookMsg()), 120); // 서버가 0.08초 안에 온 두 번째 값을 버리므로 조금 뒤에 보냄
+    faceOff();
+  }
 }
+// 눈동자가 시야에 더하는 몫: 고개 시야를 켰을 때만, 아주 조금 (보는 쪽으로 최대 약 7도). 크게 하면 눈을 돌릴 때마다 화면이 따라와 보려던 곳이 도망감
+const EYE_VIEW = 0.3;
 camTick = now => {
   if (!cam.on) return;
   const v = cam.sample(now);
   if (!v) return;
-  look.yaw = Math.max(-1.3, Math.min(1.3, YAW_SIGN * v.yaw));
-  look.pitch = Math.max(-0.55, Math.min(0.45, -v.pitch));
-  const ey = YAW_SIGN * v.eyeYaw, ep = -v.eyePitch;
   const ch = world.selfChar();
+  const ey = camOpt.eye ? YAW_SIGN * v.eyeYaw : 0, ep = camOpt.eye ? -v.eyePitch : 0;
+  gazeOut = { ey, ep };
+  if (camOpt.head) {
+    look.yaw = Math.max(-1.3, Math.min(1.3, YAW_SIGN * v.yaw + ey * EYE_VIEW));
+    look.pitch = Math.max(-0.55, Math.min(0.45, -v.pitch + ep * EYE_VIEW));
+  }
   if (ch) { ch.look.yaw = look.yaw; ch.look.pitch = look.pitch; ch.gaze.yaw = ey; ch.gaze.pitch = ep; }
-  // 0.1초마다, 달라졌을 때만 보냄 (가만히 있으면 안 보냄)
-  if (now - camSent >= 100) {
-    const m = { yaw: +look.yaw.toFixed(3), pitch: +look.pitch.toFixed(3), ey: +ey.toFixed(3), ep: +ep.toFixed(3) };
+  // 0.1초마다, 달라졌을 때만 보냄 (가만히 있으면 안 보냄). 고개 기능을 끄고 눈만 켰으면 드래그 시야 + 눈동자
+  if ((camOpt.head || camOpt.eye) && now - camSent >= 100) {
+    const m = lookMsg();
     if (!camLast || Object.keys(m).some(k => Math.abs(m[k] - camLast[k]) > 0.002)) { socket.emit('look', m); camLast = m; camSent = now; }
+  }
+  // 표정: 초당 약 15번(인식 횟수와 같음), 달라졌을 때만 + 1초마다 한 번(새로 들어온 사람도 보게). 7개 정수 ≈ 30바이트
+  if (camOpt.face) {
+    const f = cam.state === 'tracking' && cam.face ? cam.face : null;
+    if (ch) ch.selfFace = f;
+    if (f && now - faceSent >= 66) {
+      const pk = packFace(f);
+      if (!faceLast || now - faceSent > 1000 || pk.some((x, i) => Math.abs(x - faceLast[i]) >= 2)) { socket.emit('face', { f: pk }); faceLast = pk; faceSent = now; faceLive = true; }
+    } else if (!f && faceLive) faceOff();
   }
 }
 let camConsent = false; try { camConsent = localStorage.getItem('hn_camConsent') === '1'; } catch (e) {}
@@ -960,13 +1016,14 @@ $('#camBtn').onclick = () => {
   if (cam.on) { cam.stop(); return; }
   const sup = cameraSupport();
   if (sup !== 'ok') { toast(CAM_ERR[sup], true); return; }
-  if (!camConsent) { $('#camModal').classList.remove('hidden'); return; }
+  // 처음 켤 때는 안내와 함께 쓸 기능을 고르게 함. 그다음부터는 저장한 기능으로 바로 켬 (설정 버튼에서 바꿈)
+  if (!camConsent || !anyCamOpt()) { syncCamOpts(); $('#camModal').classList.remove('hidden'); return; }
   cam.start();
 };
-$('#camYes').onclick = () => { camConsent = true; try { localStorage.setItem('hn_camConsent', '1'); } catch (e) {} $('#camModal').classList.add('hidden'); cam.start(); };
+$('#camYes').onclick = () => { if (!anyCamOpt()) return; camConsent = true; try { localStorage.setItem('hn_camConsent', '1'); } catch (e) {} $('#camModal').classList.add('hidden'); cam.start(); };
 $('#camNo').onclick = () => $('#camModal').classList.add('hidden');
 // 끄기: 누르는 순간 바로 끔 (버튼을 누른 채 표시 글자가 바뀌어 버튼이 움직여도 놓치지 않게 pointerdown 에서 처리, 키보드는 click)
-function camOffNow(e) { e?.preventDefault?.(); if (!cam.on) return; cam.stop(); $('#camPill').classList.remove('open'); toast('카메라 시선을 껐어요. 메뉴에서 다시 켤 수 있어요'); }
+function camOffNow(e) { e?.preventDefault?.(); if (!cam.on) return; cam.stop(); $('#camPill').classList.remove('open'); toast('카메라를 껐어요. 메뉴에서 다시 켤 수 있어요'); }
 $('#camOff').addEventListener('pointerdown', e => { if (e.button === 0) camOffNow(e); });
 $('#camOff').addEventListener('click', camOffNow);
 $('#camCenter').onclick = () => cam.recenter();

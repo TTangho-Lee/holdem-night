@@ -2,6 +2,7 @@
 // - 영상은 이 기기 안에서만 처리 (작업자 스레드의 MediaPipe 얼굴 인식). 서버·다른 사람에게는 각도 숫자만 감
 // - 저해상도(320x240), 초당 15회 인식. 게임 화면이 버벅이면 인식 횟수를 줄이고, 그래도 느리면 스스로 꺼짐 → 드래그로 돌아감
 import { HeadMapper, LookInterp, headAnglesFromMatrix, eyeFromBlendshapes, DEFAULTS } from './headtrack-core.js';
+import { FaceMapper, faceFromBlendshapes, NEUTRAL_FACE } from './face-core.js';
 
 const ROOT = new URL('../', import.meta.url).href; // client/ (웹·앱 어디서 열어도 같은 기준)
 const KEYS = ['yaw', 'pitch', 'eyeYaw', 'eyePitch'];
@@ -32,6 +33,9 @@ export class HeadTracker {
   constructor({ onState = () => {}, hz = 15 } = {}) {
     this.onState = onState; this.hz = hz; this.baseHz = hz;
     this.mapper = new HeadMapper();
+    this.faceMap = new FaceMapper();
+    this.face = null; // 지금 표정 값 (face-core.js 의 7개). 얼굴이 안 보이면 평소 얼굴로 돌아감
+    this.listeners = new Set(); // 인식 결과를 더 쓰고 싶은 곳(예: 나중의 카메라 캐릭터 만들기)이 붙는 자리: fn({ head, eye, bs, t })
     this.interp = new LookInterp(1.25 / hz, 1 / hz);
     this.on = false; this.state = 'off';
     this.out = { yaw: 0, pitch: 0, eyeYaw: 0, eyePitch: 0 };
@@ -41,7 +45,7 @@ export class HeadTracker {
   set(opts) {
     this.mapper.set(opts);
   }
-  recenter() { this.mapper.recenter(); this.setState('calibrating'); }
+  recenter() { this.mapper.recenter(); this.faceMap.recenter(); this.setState('calibrating'); }
   setState(s, info) { if (this.state === s && !info) return; this.state = s; this.onState(s, info); }
 
   async start() {
@@ -108,7 +112,7 @@ export class HeadTracker {
   onMsg(m) {
     if (!this.on) return;
     if (m.type === 'ready') {
-      this.delegate = m.delegate + (this.inMain ? '(화면)' : ''); this.mapper.reset(); this.interp.buf = [];
+      this.delegate = m.delegate + (this.inMain ? '(화면)' : ''); this.mapper.reset(); this.faceMap.reset(); this.interp.buf = [];
       clearTimeout(this.loadTimer);
       if (m.why) console.info('[시선 추적] 그래픽 카드 대신 CPU 로 인식해요:', m.why);
       this.setState('calibrating'); this.pump();
@@ -149,6 +153,8 @@ export class HeadTracker {
       const head = headAnglesFromMatrix(m.mat), eye = eyeFromBlendshapes(m.bs || {});
       const r = this.mapper.update(head, eye.blink > 0.5 ? null : eye, t);
       this.raw = head;
+      this.face = this.faceMap.update(faceFromBlendshapes(m.bs || {}), t);
+      for (const fn of this.listeners) { try { fn({ head, eye, bs: m.bs || {}, t }); } catch (e) { console.warn(e); } }
       if (r.calibrating) this.setState('calibrating');
       else { this.setState('tracking'); this.interp.push(r, t); }
     } else if (this.lastFace && now - this.lastFace > 1000) {
@@ -158,6 +164,7 @@ export class HeadTracker {
       const k = Math.min(1, (t - this.lostOut.t) / 1.2), w = k * k * (3 - 2 * k);
       const o = {}; for (const key of KEYS) o[key] = this.lostOut[key] * (1 - w);
       this.interp.push(o, t);
+      this.face = null; // 얼굴이 안 보이면 표정은 평소 얼굴로 (받는 쪽이 천천히 돌아감)
     } else if (!this.lastFace) this.setState('noface');
     this.pump();
   }
@@ -212,7 +219,7 @@ export class HeadTracker {
     this.hz = this.baseHz; this.interp = new LookInterp(1.25 / this.hz, 1 / this.hz);
     this.perf = { frames: 0, t0: 0, slow: 0, ms: [] };
     this.out = { yaw: 0, pitch: 0, eyeYaw: 0, eyePitch: 0 };
-    this.lastFace = 0;
+    this.lastFace = 0; this.face = null;
     this.setState('off');
   }
 }

@@ -40,7 +40,7 @@ function assetsOf(html) {
     ok(room.status === 200 && room.body.includes('<base href="/">'), '/r/ABCD 화면은 사이트 맨 위 기준으로 파일을 읽음 (<base>)');
     const { list, map } = assetsOf(room.body);
     for (const u of [...list, map.three, map['three/addons/'] + 'loaders/FBXLoader.js', 'js/net.js', 'avatars/Male_Adult_09/thumb.jpg', 'og.png',
-      'js/headtrack-worker.js', 'js/headtrack-engine.js', 'vendor/mediapipe/vision_bundle.mjs', 'vendor/mediapipe/wasm/vision_wasm_module_internal.js', 'vendor/mediapipe/wasm/vision_wasm_module_internal.wasm', 'vendor/mediapipe/face_landmarker.task']) {
+      'js/headtrack-worker.js', 'js/headtrack-engine.js', 'js/face-core.js', 'vendor/mediapipe/vision_bundle.mjs', 'vendor/mediapipe/wasm/vision_wasm_module_internal.js', 'vendor/mediapipe/wasm/vision_wasm_module_internal.wasm', 'vendor/mediapipe/face_landmarker.task']) {
       const r = await get('/' + u.replace(/^\.\//, ''));
       ok(r.status === 200, `웹 화면 파일 ${u}`);
     }

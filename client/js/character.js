@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FACE_KEYS } from './face-core.js';
 
 const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
 export const TABLE_Y = 0.78;
@@ -179,13 +180,27 @@ export class Character {
       this.eyes.push(e);
       const brow = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.011, 0.012), mat('#2a1a10'));
       brow.position.set(sx * 0.052, 0.205, 0.128); brow.rotation.z = sx * -0.12;
+      brow.userData.sx = sx;
       this.headParts.add(brow);
+      (this.brows ||= []).push(brow);
     }
     const nose = new THREE.Mesh(new THREE.SphereGeometry(0.026, 12, 10), mat(shade(skin, 0.92), 0.6));
     nose.position.set(0, 0.12, 0.148); nose.scale.set(0.9, 1.1, 1.1);
     this.headParts.add(nose);
-    const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.008, 0.01), mat('#5a2520'));
-    mouth.position.set(0, 0.072, 0.132);
+    // 입: 가운데 입술 + 양쪽 입꼬리 (표정을 켠 사람은 입꼬리가 올라가고·내려가고, 입이 벌어지면 안쪽이 보임)
+    const lipM = mat('#5a2520');
+    const mouth = this.mouth = new THREE.Group();
+    mouth.position.set(0, 0.07, 0.1455); mouth.visible = false; // 평소엔 입이 없는 얼굴 그대로, 표정을 켠 사람만 보임
+    const lip = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.008, 0.01), lipM);
+    const inner = new THREE.Mesh(new THREE.SphereGeometry(0.5, 14, 10), mat('#2a0c0a', 0.9));
+    inner.scale.set(0.03, 0.001, 0.008); inner.position.z = -0.001; inner.visible = false;
+    mouth.add(lip, inner);
+    mouth.userData = { lip, inner, corners: [] };
+    for (const sx of [-1, 1]) {
+      const c = new THREE.Group(); c.position.set(sx * 0.012, 0, -0.0015); c.rotation.y = sx * 0.25; // 턱 둥근 면을 따라 뒤로
+      const cm = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.008, 0.01), lipM); cm.position.x = sx * 0.006;
+      c.add(cm); c.userData.sx = sx; mouth.add(c); mouth.userData.corners.push(c);
+    }
     this.headParts.add(mouth);
     if (dealer) {
       const hm = mat('#1c120c', 0.95);
@@ -354,6 +369,48 @@ export class Character {
     this.osTail = this.lastP ? { P: this.lastP, t: 0, dur: 0.4 } : null;
   }
 
+  // 다른 사람의 표정 값: 받은 값을 이어 재생하고, 표정을 끄거나 2.5초 넘게 안 오면 0.4초에 걸쳐 평소 얼굴로
+  // 내 캐릭터는 내 카메라 값(main.js 가 selfFace 로 넣음)을 그대로 씀 (1인칭이라 내 얼굴은 안 보이지만 관전·검수 화면용)
+  updateFace(dt, t) {
+    let tgt = null;
+    if (this.selfFace) tgt = this.selfFace;
+    else if (this.faceIn && t - (this.faceSeen || 0) < 2.5) tgt = this.faceIn.sample(t, FACE_KEYS);
+    const k = 1 - Math.exp(-dt * 10);
+    if (tgt) {
+      this.faceW = Math.min(1, (this.faceW || 0) + dt / 0.25);
+      this.faceLast = tgt;
+    } else this.faceW = Math.max(0, (this.faceW || 0) - dt / 0.4);
+    if (!this.faceW) { this.face = null; return; }
+    const src = this.faceLast, w = this.faceW, o = this.face || {};
+    for (const key of FACE_KEYS) o[key] = (src[key] || 0) * w;
+    this.face = o;
+  }
+
+  // 도형 얼굴(화질 낮음): 입꼬리·입 벌림·오므림·눈썹
+  drawCartoonFace(F) {
+    const M = this.mouth.userData, f = F || {};
+    this.faceDrawn = !!F;
+    this.mouth.visible = !!F;
+    const jaw = f.jaw || 0, sm = f.smile || 0, fr = f.frown || 0, pk = f.pucker || 0, br = f.brow || 0;
+    const wid = 1 + 0.25 * sm - 0.45 * pk;
+    M.lip.scale.set(wid * (1 - 0.35 * jaw), 1, 1);
+    M.lip.position.y = 0.004 * jaw; // 윗입술: 입을 벌리면 벌어진 안쪽 위에 걸침
+    M.inner.visible = jaw > 0.04 || pk > 0.3;
+    // 벌린 입 안쪽: 턱을 벌리면 세로로, 오므리면 작고 둥글게
+    M.inner.scale.set(0.03 * wid * (1 - 0.3 * pk), 0.002 + 0.03 * jaw + 0.012 * pk, 0.006);
+    M.inner.position.y = 0.002 - 0.015 * jaw;
+    for (const c of M.corners) {
+      c.position.x = c.userData.sx * 0.012 * wid;
+      c.position.y = -0.006 * jaw;
+      c.rotation.z = c.userData.sx * (0.55 * sm - 0.45 * fr);
+      c.scale.x = 1 - 0.5 * pk;
+    }
+    for (const b of this.brows || []) {
+      b.position.y = 0.205 + 0.012 * Math.max(0, br) - 0.006 * Math.max(0, -br);
+      b.rotation.z = b.userData.sx * (-0.12 - 0.25 * Math.max(0, -br) + 0.08 * Math.max(0, br));
+    }
+  }
+
   headPoint(off) {
     if (this.body) return this.body.headPoint(this, off);
     this.root.updateMatrixWorld(true);
@@ -367,6 +424,7 @@ export class Character {
       const v = this.lookIn.sample(t, LOOK_KEYS); // t: 화면 시간 (world.time)
       if (v) { this.look.yaw = v.yaw; this.look.pitch = v.pitch; this.gaze.yaw = v.eyeYaw; this.gaze.pitch = v.eyePitch; }
     }
+    this.updateFace(dt, t);
     const P = this.idlePose(t);
     const H = this.held;
     if (H.tap && !H.peek) {
@@ -830,11 +888,14 @@ export class Character {
     }
     this.spine.rotation.x = C.lean;
     this.head.rotation.set(C.headPitch, C.headYaw, C.headRoll, 'YXZ');
-    // 눈 깜빡임
+    // 눈 깜빡임 (표정을 켠 사람은 카메라로 읽은 눈 감음, 아니면 몇 초마다 저절로)
     this.blinkT -= dt;
     const bl = this.blinkT < 0.12 ? 0.1 : 1;
     if (this.blinkT < 0) this.blinkT = 2 + Math.random() * 4;
-    for (const e of this.eyes) e.scale.y = bl;
+    const F = this.face;
+    if (F) { this.eyes[0].scale.y = 1 - 0.9 * F.blinkR; this.eyes[1].scale.y = 1 - 0.9 * F.blinkL; } // eyes[0] 은 -x = 캐릭터 오른쪽
+    else for (const e of this.eyes) e.scale.y = bl;
+    if (this.mouth && (F || this.faceDrawn)) this.drawCartoonFace(F);
     // 도형 몸 눈동자: 눈 방향만큼 흰자 위에서 옮김 (yaw +는 고개와 같은 방향 = +x)
     for (const e of this.eyes) { const p = e.userData.pupil; if (p) { p.position.x = Math.sin(C.eyeYaw || 0) * 0.02; p.position.y = -Math.sin(C.eyePitch || 0) * 0.02; } }
 

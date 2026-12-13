@@ -70,6 +70,7 @@ const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
 const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _q3 = new THREE.Quaternion(), _pq = new THREE.Quaternion();
 const _e = new THREE.Euler();
+const _X = new THREE.Vector3(1, 0, 0);
 const SCALE = 0.0105;
 const ARM_BONES = /Forearm|_Hand|Finger/; // 1인칭: 아래팔·손만 (위팔까지 보이면 화면을 크게 가림)
 
@@ -265,6 +266,64 @@ export class AvatarBody {
     return Math.min(dip, 0.08);
   }
 
+  // ---------- 표정 (웹캠 표정을 켠 사람) ----------
+  // Rocketbox 아바타 얼굴 뼈(턱·입꼬리·입술·볼·눈꺼풀·눈썹)를 움직여 표정을 만듦. 블렌드셰이프(모프)는 없는 모델이라 뼈로 함
+  // 움직임은 '머리 쉬는 자세' 좌표(x 왼쪽, y 위, z 앞, 단위 m)로 정하고 각 뼈의 부모 좌표로 바꿔 넣음 → 고개를 돌려도 같이 따라감
+  // F: { jaw, smile, frown, pucker, blinkL, blinkR, brow } (face-core.js). 없거나 0이면 쉬는 얼굴 그대로
+  faceRig() {
+    if (this._face !== undefined) return this._face;
+    const B = this.B, need = ['MJaw', 'LMouthCorner', 'RMouthCorner', 'LEyeBlinkTop', 'REyeBlinkTop'];
+    if (!need.every(n => B[n])) return (this._face = null);
+    const rig = { bones: [] };
+    for (const n of ['MJaw', 'LMouthCorner', 'RMouthCorner', 'MUpperLip', 'MBottomLip', 'LMouthBottom', 'RMouthBottom', 'LCheek', 'RCheek', 'LCaninus', 'RCaninus',
+      'LEyeBlinkTop', 'REyeBlinkTop', 'LEyeBlinkBottom', 'REyeBlinkBottom', 'LInnerEyebrow', 'RInnerEyebrow', 'LOuterEyebrow', 'ROuterEyebrow', 'MMiddleEyebrow']) {
+      const b = B[n]; if (!b) continue;
+      // 부모 쉬는 자세 방향(모델 기준)의 역 → 모델 기준 이동을 부모 좌표로 바꿈. 부모 크기는 모델 크기(SCALE)와 같음
+      rig[n] = { b, pInv: this.restRel.get(b.parent)?.clone().invert() || new THREE.Quaternion(), pos: b.position.clone(), q: this.rest.get(b).clone(), pRel: this.restRel.get(b.parent)?.clone() || new THREE.Quaternion() };
+      rig.bones.push(rig[n]);
+    }
+    return (this._face = rig);
+  }
+  applyFace(F) {
+    const R = this.faceRig(); if (!R) return;
+    for (const r of R.bones) { r.b.position.copy(r.pos); r.b.quaternion.copy(r.q); }
+    if (!F) return;
+    // 머리 쉬는 자세 좌표에서의 이동(m) → 뼈 부모 좌표
+    const mv = (n, x, y, z) => { const r = R[n]; if (!r) return; r.b.position.add(_a.set(x, y, z).applyQuaternion(r.pInv).divideScalar(SCALE)); };
+    // 머리 쉬는 자세 좌표의 축으로 회전 (뼈 자기 자리에서)
+    const rot = (n, ax, ang) => { const r = R[n]; if (!r || !ang) return; _q2.setFromAxisAngle(ax, ang); r.b.quaternion.copy(r.pInv).multiply(_q2).multiply(r.pRel).multiply(r.q); };
+    const jaw = F.jaw || 0, sm = F.smile || 0, fr = F.frown || 0, pk = F.pucker || 0, br = F.brow || 0;
+    const FX = this.faceK || {};
+    // 턱: 아래로 벌림 (최대 약 16°). 입술을 오므리면 덜 벌어짐
+    rot('MJaw', _X, (FX.jaw ?? 0.28) * jaw * (1 - 0.3 * pk));
+    // 입꼬리: 웃으면 위·바깥·뒤로, 찡그리면 아래로, 오므리면 가운데·앞으로. 입을 벌리면 턱을 따라 조금 내려감
+    for (const [S, sx] of [['L', 1], ['R', -1]]) {
+      const k = FX.mouth ?? 1;
+      mv(S + 'MouthCorner', k * sx * (0.0085 * sm - 0.012 * pk), k * (0.0075 * sm - 0.0055 * fr - 0.006 * jaw), k * (-0.0045 * sm + 0.007 * pk));
+      mv(S + 'MouthBottom', k * sx * (0.003 * sm - 0.006 * pk), k * 0.0015 * sm, k * 0.005 * pk);
+      mv(S + 'Cheek', sx * 0.001 * sm, 0.0045 * sm, 0.002 * sm);
+      mv(S + 'Caninus', sx * 0.002 * sm, 0.002 * sm, 0);
+      // 웃을 때 아래 눈꺼풀이 살짝 올라감 (눈웃음)
+      mv(S + 'EyeBlinkBottom', 0, 0.0012 * sm, 0);
+    }
+    mv('MUpperLip', 0, 0.001 * sm, 0.0065 * pk);
+    mv('MBottomLip', 0, 0.001 * pk, 0.0065 * pk);
+    // 눈꺼풀: 위 눈꺼풀을 눈 앞으로 내리고 아래 눈꺼풀을 조금 올림
+    for (const [S, v] of [['L', F.blinkL || 0], ['R', F.blinkR || 0]]) {
+      if (!v) continue;
+      const K = FX.blink || { y: -0.0105, z: 0.0015, by: 0.002 };
+      mv(S + 'EyeBlinkTop', 0, K.y * v, K.z * v);
+      mv(S + 'EyeBlinkBottom', 0, K.by * v, 0);
+    }
+    // 눈썹: 올리면 위로(안쪽이 더), 찡그리면 아래·가운데로
+    const up = Math.max(0, br), dn = Math.max(0, -br);
+    for (const [S, sx] of [['L', 1], ['R', -1]]) {
+      mv(S + 'InnerEyebrow', -sx * 0.002 * dn, 0.006 * up - 0.004 * dn, 0);
+      mv(S + 'OuterEyebrow', 0, 0.004 * up - 0.002 * dn, 0);
+    }
+    mv('MMiddleEyebrow', 0, 0.004 * up - 0.003 * dn, 0);
+  }
+
   drive(ch, C, t, dt) {
     const B = this.B, root = ch.root;
     for (const [b, q] of this.rest) b.quaternion.copy(q);
@@ -291,6 +350,9 @@ export class AvatarBody {
       _q3.setFromEuler(_e.set(C.eyePitch || 0, C.eyeYaw || 0, 0, 'YXZ'));
       for (const eb of [B.LEye, B.REye]) setWorldQuat(eb, headQ(1, eb).multiply(_q3.clone().multiply(this.restRel.get(eb)).premultiply(this.restRel.get(eb).clone().invert())));
     }
+
+    // 표정 (웹캠 표정을 켠 사람): 얼굴 뼈. 한 번 움직였으면 표정이 꺼진 뒤 한 번 더 불러 쉬는 얼굴로 되돌림
+    if (ch.face || this.faceOn) { this.applyFace(ch.face); this.faceOn = !!ch.face; }
 
     // 다리: 앉은 자세
     for (const [S, sx] of [['L', 1], ['R', -1]]) {
@@ -433,3 +495,4 @@ export class AvatarBody {
     this.extraLean += (this.wantLean - this.extraLean) * (1 - Math.exp(-dt * (this.wantLean > this.extraLean ? 12 : 5)));
   }
 }
+

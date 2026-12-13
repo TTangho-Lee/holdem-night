@@ -63,7 +63,7 @@ export function createEngine(post) {
         const mat = r.facialTransformationMatrixes?.[0]?.data;
         if (mat) {
           const bs = {};
-          for (const c of r.faceBlendshapes?.[0]?.categories || []) if (/^eye/.test(c.categoryName)) bs[c.categoryName] = c.score;
+          for (const c of r.faceBlendshapes?.[0]?.categories || []) if (/^(eye|jaw|mouth|brow|cheek)/.test(c.categoryName)) bs[c.categoryName] = +c.score.toFixed(4); // 눈 방향 + 표정 (약 45개 숫자)
           out = { type: 'result', id: m.id, face: true, mat: Array.from(mat), bs };
         }
       } catch (e) { errRun++; out = { type: 'result', id: m.id, face: false, err: msgOf(e) }; }

@@ -386,3 +386,13 @@ body.panelOpen #seatBar { display: none !important; }
 #hostNet .bad { color: #ff7a6a; }
 #hostNet .dim { color: rgba(255,255,255,0.55); }
 #hostNet button { margin-left: 6px; padding: 3px 10px; font-size: 12px; border-radius: 8px; background: rgba(255,255,255,0.12); }
+
+/* 카메라 기능 고르기 (고개·눈동자·표정 각각) */
+.camOpts { display: flex; flex-direction: column; gap: 8px; margin: 12px 0 14px; text-align: left; }
+.camOpts label { display: grid; grid-template-columns: auto 1fr; column-gap: 8px; align-items: center; font-size: 15px; color: #f3e6cf; cursor: pointer; }
+.camOpts label small { grid-column: 2; color: #b9a98f; font-size: 12px; line-height: 1.35; }
+.camOpts input { width: 18px; height: 18px; accent-color: #d9a441; margin: 0; }
+#camMore .camOpts { margin: 2px 0 4px; gap: 6px; }
+#camMore .camOpts label { font-size: 13px; display: flex; } #camMore .camOpts input { flex: none; }
+#camSensRow.off { opacity: 0.45; }
+

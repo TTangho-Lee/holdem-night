@@ -74,13 +74,18 @@
 </div>
 <div id="camModal" class="hidden">
   <div class="panel">
-    <h2>고개로 시야 돌리기 (시험판)</h2>
+    <h2>카메라로 내 캐릭터 움직이기 (시험판)</h2>
     <ul class="camList">
-      <li>웹캠으로 얼굴 방향을 읽어, 고개를 조금 돌리면 게임 속 시야가 크게 돌아가요</li>
+      <li>웹캠으로 얼굴을 읽어 내 캐릭터의 고개·눈동자·표정을 움직여요. 쓸 것만 골라 켤 수 있어요</li>
       <li>영상은 이 기기 안에서만 처리돼요. 저장하거나 서버·다른 사람에게 보내지 않아요</li>
-      <li>다른 사람에게는 내 캐릭터의 고개·눈 방향 각도만 전해져요</li>
+      <li>다른 사람에게는 고개·눈 방향 각도와 표정 숫자 몇 개(입 벌림·웃음 정도 등)만 전해져요</li>
       <li>켜져 있는 동안 화면 오른쪽 위에 표시가 뜨고, 언제든 끌 수 있어요</li>
     </ul>
+    <div class="camOpts">
+      <label><input type="checkbox" class="camOpt" data-k="head"> 고개로 시야 돌리기 <small>고개를 조금 돌리면 게임 속 시야가 크게 돌아가요</small></label>
+      <label><input type="checkbox" class="camOpt" data-k="eye"> 눈동자 따라 움직이기 <small>다른 사람 화면에서 내 캐릭터 눈동자가 내가 보는 쪽을 봐요</small></label>
+      <label><input type="checkbox" class="camOpt" data-k="face"> 표정·입 모양 따라 하기 <small>웃음·입 벌림·눈 깜빡임·눈썹이 내 캐릭터 얼굴에 나타나요</small></label>
+    </div>
     <button id="camYes" class="primary">카메라 켜기</button>
     <button id="camNo" class="ghost">취소</button>
   </div>
@@ -119,7 +124,7 @@
   <div id="menu" class="hidden">
     <button id="soundBtn">🔊 소리 켜짐</button>
     <button id="qualityBtn">🎨 화질</button>
-    <button id="camBtn">📷 고개로 시야 돌리기 (시험)</button>
+    <button id="camBtn">📷 카메라로 고개·눈·표정 (시험)</button>
     <button id="awayBtn">☕ 자리비움</button>
     <button id="standBtn" class="hidden">🚶 일어나기</button>
     <button id="pauseBtn" class="hidden">⏸ 일시정지</button>
@@ -191,8 +196,8 @@
       </div>
     </div>
   </div>
-  <div id="camPill" class="hidden"><i></i><span id="camTxt">카메라 시선</span><button id="camSet" title="감도·정면 맞추기">감도</button><button id="camOff" title="카메라 시선 끄기">끄기 ✕</button>
-    <div id="camMore"><label>감도 <b id="camSensV">85%</b><input id="camSens" type="range" min="40" max="150" step="5"></label><button id="camCenter">정면 다시 맞추기</button><small>낮추면 고개를 더 많이 돌려야 시야가 돌아가요. 값은 이 기기에 저장돼요. 화면을 더블클릭해도 정면을 다시 맞춰요</small></div>
+  <div id="camPill" class="hidden"><i></i><span id="camTxt">카메라 시선</span><button id="camSet" title="켤 기능·감도·정면 맞추기">설정</button><button id="camOff" title="카메라 시선 끄기">끄기 ✕</button>
+    <div id="camMore"><div class="camOpts"><label><input type="checkbox" class="camOpt" data-k="head"> 고개로 시야</label><label><input type="checkbox" class="camOpt" data-k="eye"> 눈동자</label><label><input type="checkbox" class="camOpt" data-k="face"> 표정·입 모양</label></div><label id="camSensRow">감도 <b id="camSensV">85%</b><input id="camSens" type="range" min="40" max="150" step="5"></label><button id="camCenter">정면 다시 맞추기</button><small>낮추면 고개를 더 많이 돌려야 시야가 돌아가요. 값은 이 기기에 저장돼요. 화면을 더블클릭해도 정면을 다시 맞춰요</small></div>
   </div>
   <div id="reticle"></div>
   <div id="gazeTip" class="hidden"></div>
