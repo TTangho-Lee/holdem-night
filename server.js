@@ -71,9 +71,17 @@ app.use(express.static(CLIENT_DIR, { index: false }));
 app.use('/vendor/three', express.static(path.join(__dirname, 'node_modules/three')));
 app.use('/vendor/socket.io', express.static(path.join(__dirname, 'node_modules/socket.io/client-dist')));
 // 웹캠 시선 추적(시험판)의 얼굴 인식: 이 서버에서 받음 (외부 CDN에 요청하지 않음). 모델 파일은 client/vendor/mediapipe 에 들어 있음
+// 엔진 파일은 npm 부품(@mediapipe/tasks-vision)에서 내보내므로, git pull 뒤 npm install 을 안 하면 없음 → 켤 때 알리고, 화면에도 그 이유를 알려 줌
 const MP_DIR = path.join(__dirname, 'node_modules/@mediapipe/tasks-vision');
-app.get('/vendor/mediapipe/vision_bundle.mjs', (req, res) => res.sendFile(path.join(MP_DIR, 'vision_bundle.mjs')));
-app.use('/vendor/mediapipe/wasm', express.static(path.join(MP_DIR, 'wasm')));
+const MP_FILES = ['vision_bundle.mjs', 'wasm/vision_wasm_module_internal.js', 'wasm/vision_wasm_module_internal.wasm'];
+const mpMissing = () => MP_FILES.filter(f => !fs.existsSync(path.join(MP_DIR, f)));
+if (mpMissing().length) console.warn('[얼굴 인식] 부품 파일이 없어요 (' + mpMissing().join(', ') + '). 이 폴더에서 npm install 을 한 번 하고 다시 켜 주세요. 게임은 그대로 되고, 카메라 시선만 안 켜져요.');
+app.use('/vendor/mediapipe', (req, res, next) => {
+  const f = req.path.replace(/^\//, '');
+  if (!MP_FILES.includes(f)) return next();
+  if (!fs.existsSync(path.join(MP_DIR, f))) return res.status(404).set('X-HN-Missing', 'npm-install').type('text').send('npm install 이 필요해요: @mediapipe/tasks-vision/' + f);
+  res.sendFile(path.join(MP_DIR, f));
+});
 const server = http.createServer(app);
 // 예전: cors origin '*' (아무 사이트에서나 접속 가능). 이제 같은 사이트 또는 HN_ALLOWED_ORIGINS만 허용.
 // 웹소켓은 CORS 대상이 아니라서 연결 요청마다 Origin을 직접 확인함

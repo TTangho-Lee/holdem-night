@@ -13,6 +13,21 @@ export function cameraSupport() {
   return 'ok';
 }
 
+// 얼굴 인식에 쓰는 파일 (모두 게임 서버가 내보냄, 외부 인터넷에서 받지 않음)
+export const ENGINE_FILES = ['vendor/mediapipe/vision_bundle.mjs', 'vendor/mediapipe/wasm/vision_wasm_module_internal.js',
+  'vendor/mediapipe/wasm/vision_wasm_module_internal.wasm', 'vendor/mediapipe/face_landmarker.task'];
+// 불러오기가 실패했을 때 어느 파일을 게임 서버에서 못 받았는지 확인 → [{ file, status, npm }]
+export async function checkEngineFiles(root = ROOT) {
+  const bad = [];
+  await Promise.all(ENGINE_FILES.map(async f => {
+    try {
+      const r = await fetch(root + f, { method: 'HEAD', cache: 'no-store' });
+      if (!r.ok) bad.push({ file: f.split('/').pop(), status: r.status, npm: r.headers.get('X-HN-Missing') === 'npm-install' });
+    } catch (e) { bad.push({ file: f.split('/').pop(), status: 0, npm: false }); }
+  }));
+  return bad;
+}
+
 export class HeadTracker {
   constructor({ onState = () => {}, hz = 15 } = {}) {
     this.onState = onState; this.hz = hz; this.baseHz = hz;
@@ -171,9 +186,16 @@ export class HeadTracker {
     else if (p.slow >= 3 && this.hz <= 10) this.fail('slow');
   }
 
-  fail(reason, msg) {
+  async fail(reason, msg) {
     if (msg) console.warn('[시선 추적]', reason, msg);
     this.errMsg = msg || '';
+    this.missing = [];
+    if (reason === 'model' || reason === 'worker' || reason === 'timeout') {
+      const gen = this.gen;
+      try { this.missing = await checkEngineFiles(); } catch (e) {}
+      if (this.missing.length) console.warn('[시선 추적] 게임 서버에서 못 받은 파일:', this.missing.map(m => m.file + ' (' + (m.status || '연결 실패') + ')').join(', '));
+      if (gen !== this.gen || !this.on) return; // 확인하는 사이에 껐거나 다시 켬
+    }
     this.stop();
     this.setState('error', reason);
   }
