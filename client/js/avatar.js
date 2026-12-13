@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { softReach } from './character.js';
 
 export const PLAYER_AVATARS = ['Male_Adult_02', 'Female_Adult_01', 'Male_Adult_04', 'Female_Adult_04', 'Male_Adult_06',
   'Female_Adult_12', 'Male_Adult_09', 'Female_Adult_15', 'Male_Adult_12', 'Male_Adult_16'];
@@ -301,7 +302,9 @@ export class AvatarBody {
           Sp = up.getWorldPosition(new THREE.Vector3()); d = T.clone().sub(Sp); dist = d.length();
         }
       }
-      if (dist > max) { deficit = Math.max(deficit, dist - max); d.setLength(max); dist = max; T = Sp.clone().add(d); }
+      if (dist > max) deficit = Math.max(deficit, dist - max);
+      if (ch.softReach && dist > max - 0.07) { dist = softReach(dist, max); d.setLength(dist); T = Sp.clone().add(d); } // 세리머니 등: 팔 끝에서 손이 뚝 멈추지 않게
+      if (dist > max) { d.setLength(max); dist = max; T = Sp.clone().add(d); }
       if (dist < 0.08) { d.setLength(0.08); dist = 0.08; T = Sp.clone().add(d); }
       const dir = d.clone().normalize();
       const x = (L.ua * L.ua - L.fa * L.fa + dist * dist) / (2 * dist);

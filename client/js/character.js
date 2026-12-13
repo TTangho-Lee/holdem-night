@@ -35,6 +35,12 @@ const TAIL_SKIP = new Set(['cardHide', 'cardPush', 'cardLift']); // 카드 숨�
 const poseSnap = P => { const o = {}; for (const k in P) if (typeof P[k] === 'number' && !TAIL_SKIP.has(k)) o[k] = P[k]; return o; };
 
 const LOOK_KEYS = ['yaw', 'pitch', 'eyeYaw', 'eyePitch'];
+const SOFT_REACH = new Set(['win', 'rake', 'fist', 'clap', 'throw']);
+// 팔 길이(max)를 넘는 목표: 끝 knee 구간에서 부드럽게 멈춤 (딱 잘라 멈추면 손이 뻗다가 뚝 서고, 돌아올 때 갑자기 출발함)
+export function softReach(dist, max, knee = 0.07) {
+  const k0 = max - knee;
+  return dist <= k0 ? dist : k0 + knee * (1 - Math.exp(-(dist - k0) / knee));
+}
 
 export class Character {
   constructor({ color = '#3a6ea5', seed = 0, isSelf = false, dealer = false } = {}) {
@@ -284,8 +290,9 @@ export class Character {
 
   // 진행 중인 동작(또는 끝난 뒤 넘어가는 중)을 새 동작이 끊으면, 지금 목표 자세에서 0.25초에 걸쳐 새 동작으로 이어 감
   // (예전엔 몸 숙임·고개 방향 목표가 한 프레임에 바뀌어 딜러가 카드를 던질 때마다 고개가 툭툭 움찔함)
+  // 가만히 있다가 시작할 때도 같음: 동작이 처음부터 정한 값(몸 숙임·손가락 말림 등)이 한 프레임에 바뀌면 시작하는 순간 몸·고개가 툭 움직임 (1인칭 화면도 같이 튐)
   blendFromLast() {
-    this.osTail = (this.oneShot || this.osTail) && this.lastP ? { P: this.lastP, t: 0, dur: 0.25 } : null;
+    this.osTail = this.lastP ? { P: this.lastP, t: 0, dur: 0.4 } : null;
   }
 
   headPoint(off) {
@@ -337,8 +344,15 @@ export class Character {
       }
       P.cardLift = 1;
     }
+    // 칩 만지작·톡톡·보드 보기를 켜고 끌 때도 몸 숙임·고개 목표가 한 프레임에 바뀌지 않게 이전 목표에서 0.3초에 걸쳐 이어 감
+    // (예전엔 칩 만지작을 끄는 순간 고개가 툭 들리고 1인칭 화면이 튐)
+    const hs = (H.tap ? 't' : '') + (H.shuffle ? 's' : '') + (H.board ? 'b' : '');
+    if (this.heldSig !== undefined && hs !== this.heldSig && !this.oneShot && this.lastP) this.osTail = { P: this.lastP, t: 0, dur: 0.3 };
+    this.heldSig = hs;
     const os = this.oneShot;
     const osName = os?.name;
+    // 세리머니·던지기처럼 팔을 끝까지 뻗는 동작: 팔 길이 끝에서 손이 뚝 멈추지 않게 부드럽게 (solveArm·아바타)
+    this.softReach = !!os && SOFT_REACH.has(os.name);
     if (os) {
       os.t += dt;
       const u = Math.min(1, os.t / os.dur);
@@ -443,10 +457,12 @@ export class Character {
     // 부드럽게 따라가기
     const C = this.cur;
     const a = 1 - Math.exp(-dt * (os && (os.name === 'punish' || os.name === 'throw') ? 30 : 9)); // 내려치기·던지기는 빠르게 따라감
+    // 1인칭 던지기: 팔만 빠르게, 몸·고개(=내 화면)는 평소 속도로 (화면이 휙 튀지 않게)
+    const aB = this.isSelf && osName === 'throw' ? 1 - Math.exp(-dt * 9) : a;
     for (const k of Object.keys(P)) {
       if (k === 'rH' || k === 'lH') C[k].lerp(P[k], a);
       else if (k === 'cardHide' || k === 'cardPush') C[k] = P[k];
-      else C[k] += (P[k] - C[k]) * a;
+      else C[k] += (P[k] - C[k]) * (k === 'lean' || k.startsWith('head') ? aB : a);
     }
     this.apply(C, t, dt);
   }
@@ -507,11 +523,11 @@ export class Character {
         const a = easeIO(seg(u, 0, 0.2)), b = easeIO(seg(u, 0.45, 0.65)), c = easeIO(seg(u, 0.8, 1));
         const pump = Math.sin(seg(u, 0.15, 0.45) * Math.PI * 4) * 0.05;
         const upR = v3(-0.32, 1.48 + pump, 0.05), upL = v3(0.32, 1.48 + pump, 0.05);
-        const potR = v3(-0.18, TABLE_Y + 0.04, 0.85), potL = v3(0.18, TABLE_Y + 0.04, 0.85);
+        const potR = v3(-0.18, TABLE_Y + 0.04, 0.74), potL = v3(0.18, TABLE_Y + 0.04, 0.74); // 팔이 닿는 자리까지만 (0.85는 팔 길이를 넘어 손이 뻗다가 뚝 멈췄음)
         P.rH = lerpV(lerpV(lerpV(restR, upR, a), potR, b), restR, c);
         P.lH = lerpV(lerpV(lerpV(restL, upL, a), potL, b), restL, c);
         P.rCurl = 1 - b; P.lCurl = 1 - b;
-        P.lean = 0.05 - 0.12 * a * (1 - b) + 0.4 * b * (1 - c);
+        P.lean = 0.05 - 0.12 * a * (1 - b) + (this.isSelf ? 0.25 : 0.4) * b * (1 - c); // 1인칭은 덜 숙임 (팟을 끌어올 때 화면이 확 꺾이지 않게)
         P.headPitch -= 0.35 * a * (1 - b);
         break;
       }
@@ -556,15 +572,17 @@ export class Character {
       }
       case 'cool': { // 덤덤하게 끄덕 + 등 기대기
         const k = easeIO(seg(u, 0, 0.3)) * (1 - easeIO(seg(u, 0.8, 1)));
-        P.lean = 0.12 - 0.18 * k; P.headPitch += 0.15 * Math.sin(seg(u, 0.3, 0.6) * Math.PI);
-        P.headYaw += 0.1 * k;
+        const hk = this.isSelf ? 0.5 : 1; // 1인칭: 화면이 덜 흔들리게
+        P.lean = 0.12 - 0.18 * k; P.headPitch += 0.15 * Math.sin(seg(u, 0.3, 0.6) * Math.PI) * hk;
+        P.headYaw += 0.1 * k * hk;
         break;
       }
       case 'rake': { // 칩을 양팔로 끌어오기
         const a = easeIO(seg(u, 0, 0.35)), b = easeIO(seg(u, 0.4, 0.75)), c = easeIO(seg(u, 0.8, 1));
         const far = S.reach.clone().add(v3(0, 0.05, this.body ? -0.05 : -0.14)), /* 도형 몸(화질 낮음)은 손 기준점이 손목이라 손가락이 13cm 더 나감 → 덜 뻗어야 실사와 같은 자리까지 닿고 앞에 펼친 내 카드를 덮지 않음 */ near = (this.stackPos || S.stack).clone().add(v3(0.06, 0.05, 0.06)); // 손가락이 펠트·잔에 닿지 않는 높이·위치
-        P.rH = lerpV(lerpV(lerpV(restR, far.clone().add(v3(-0.12, 0, 0)), a), near.clone().add(v3(-0.05, 0, 0)), b), restR, c);
-        P.lH = lerpV(lerpV(lerpV(restL, far.clone().add(v3(0.12, 0, 0)), a), near.clone().add(v3(0.1, 0, 0.03)), b), restL, c);
+        // 두 손이 칩 더미를 양옆에서 감싸며 끌어옴. 왼손은 더미 바로 옆까지만 (예전엔 더미보다 10cm 바깥 = 맥주잔 바로 앞이라 왼팔이 잔을 뚫고 지나갔음)
+        P.rH = lerpV(lerpV(lerpV(restR, far.clone().add(v3(-0.12, 0, 0)), a), near.clone().add(v3(-0.08, 0, 0)), b), restR, c);
+        P.lH = lerpV(lerpV(lerpV(restL, far.clone().add(v3(0.12, 0, 0)), a), near.clone().add(v3(0.01, 0, 0.03)), b), restL, c);
         P.rRoll = -1.0 * a * (1 - c); P.lRoll = 1.0 * a * (1 - c); P.lean = 0.12 + 0.35 * a * (1 - b * 0.7);
         break;
       }
@@ -581,7 +599,7 @@ export class Character {
       case 'throw': {
         // 쓰레기 던지기 (오른손): 어깨 뒤로 젖혀 → 앞으로 휙 (0.45에서 손을 펴며 놓음) → 제자리
         const rest = P.rH.clone();
-        const wind = v3(-0.26, TABLE_Y + 0.42, 0.14), rel = v3(-0.1, TABLE_Y + 0.36, 0.66);
+        const wind = this.isSelf ? v3(-0.3, TABLE_Y + 0.38, -0.02) : v3(-0.26, TABLE_Y + 0.42, 0.14), rel = v3(-0.1, TABLE_Y + 0.36, 0.66); // 1인칭: 젖힌 손이 눈 바로 옆에서 화면을 크게 가리지 않게 눈보다 뒤로
         const a = easeIO(seg(u, 0, 0.32)), f = seg(u, 0.32, 0.47), c = easeIO(seg(u, 0.55, 1));
         const fw = 1 - Math.pow(1 - f, 3); // 빠르게 뻗고 끝에서 멈춤
         P.rH = lerpV(lerpV(lerpV(rest, wind, a), rel, fw), rest, c);
@@ -619,8 +637,10 @@ export class Character {
         if (T >= os.dur - 0.05) this.punish = null;
         break;
       }
-      case 'nod': P.headPitch += 0.22 * Math.sin(u * Math.PI * 4) * (1 - u); break;
-      case 'shake': P.headYaw += 0.35 * Math.sin(u * Math.PI * 4) * (1 - u * 0.6); break;
+      // 끄덕·절레: 처음과 끝의 고개 속도가 0이 되게 (예전엔 시작하자마자 최고 속도로 움직이고, 절레는 끝에서 돌던 고개가 뚝 멈춤)
+      // 1인칭은 고개 = 화면이라 반쯤만 (내 화면이 크게 흔들려 어지럽지 않게)
+      case 'nod': P.headPitch += 0.22 * Math.sin(u * Math.PI * 4) * (1 - u) * easeIO(seg(u, 0, 0.15)) * (this.isSelf ? 0.5 : 1); break;
+      case 'shake': P.headYaw += 0.4 * Math.sin(u * Math.PI * 4) * Math.sin(u * Math.PI) * (this.isSelf ? 0.4 : 1); break;
       case 'think': {
         const a = easeIO(seg(u, 0, 0.2)), c = easeIO(seg(u, 0.85, 1));
         const chin = this.headPoint(v3(-0.01, 0.0, 0.13));
@@ -748,6 +768,7 @@ export class Character {
     const d = T.clone().sub(S);
     let dist = d.length();
     const max = UA + FA - 0.002;
+    if (this.softReach && dist > max - 0.07) { dist = softReach(dist, max); d.setLength(dist); T = S.clone().add(d); }
     if (dist > max) { d.setLength(max); dist = max; T = S.clone().add(d); }
     if (dist < 0.08) { d.setLength(0.08); dist = 0.08; T = S.clone().add(d); }
     const dir = d.clone().normalize();
