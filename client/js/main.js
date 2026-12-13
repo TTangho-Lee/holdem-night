@@ -358,13 +358,23 @@ function placeToast() {
   if (innerWidth > 640) { t.style.removeProperty('top'); return; }
   let y = 0;
   for (const id of ['tableInfo', 'showPanel']) { const e = $('#' + id); if (e && !e.classList.contains('hidden') && e.offsetParent !== null) { const r = e.getBoundingClientRect(); if (r.height > 2) y = Math.max(y, r.bottom); } }
-  if (y) t.style.setProperty('top', Math.round(y + 6) + 'px', 'important'); else t.style.removeProperty('top');
+  if (y) y += 6;
+  // 옆자리에서 보면 보드가 화면 위쪽에 와서 알림이 보드 카드를 가림 → 보드 아래(안 되면 위)로 비켜 띄움
+  const b = world && world.boardScreenRect && world.boardScreenRect(), h = t.offsetHeight || 44, w = t.offsetWidth || 260;
+  const top0 = y || t.getBoundingClientRect().top;
+  if (b && top0 < b.bottom && top0 + h > b.top && innerWidth / 2 + w / 2 > b.left && innerWidth / 2 - w / 2 < b.right) {
+    const ah = $('#afterHand'), lim = ah && !ah.classList.contains('hidden') && ah.offsetParent !== null ? ah.getBoundingClientRect().top : innerHeight - 170;
+    if (b.bottom + 8 + h <= lim) y = b.bottom + 8;
+    else if (b.top - 8 - h >= (y || 0)) y = b.top - 8 - h;
+  }
+  if (y) t.style.setProperty('top', Math.round(y) + 'px', 'important'); else t.style.removeProperty('top');
 }
 function toast(msg, big) {
   placeToast();
   const d = document.createElement('div');
   d.textContent = msg; if (big) d.className = 'big';
   $('#toast').append(d);
+  placeToast(); // 높이가 정해진 뒤 다시 자리 잡기
   setTimeout(() => d.remove(), 4600);
 }
 
@@ -510,11 +520,8 @@ function updateHud() {
     const hn = full && up >= 3 ? handLabel(p.hole, st.board.slice(0, up)) : p.handName && up >= st.board.length ? p.handName : '';
     return `<div class="${win.has(i) ? 'win' : ''}"><span class="nm">${esc(p.name)}</span>${cs}<em>${hn || ''}</em></div>`;
   }).join('');
+  placeShowPanel();
   placeToast();
-  // 세로 화면: 공개 패널(2열, 화면 너비)이 오른쪽 동작 버튼 줄을 덮지 않게 버튼 줄을 패널 아래로 내림
-  const gs = $('#gestures');
-  if (innerWidth <= 640 && shown.length) { const r = $('#showPanel').getBoundingClientRect(); gs.style.setProperty('top', Math.round(r.bottom + 8) + 'px', 'important'); }
-  else gs.style.removeProperty('top');
   // 누구 차례인지
   const ta = st.toAct >= 0 ? st.seats[st.toAct] : null;
   let turnTxt = !ta || Date.now() < readyAt ? '' : st.toAct === mySeat ? '내 차례' : `${ta.name} 차례`;
@@ -712,13 +719,30 @@ setInterval(() => {
   if (on) { const left = Math.max(0, world.turnEnd - Date.now()); bar.firstElementChild.style.width = Math.min(100, left / 300) + '%'; bar.classList.toggle('low', left < 8000); }
 }, 200);
 // 일시정지 안내: 쇼다운 공개 카드가 테이블에 있는 동안은 띄우지 않음 (예전엔 테이블 가운데에서 보드·공개 카드를 덮음)
+// 세로 화면: 공개 패널이 길어지면(여러 명 공개) 옆자리에서 보는 보드 카드를 덮음 → 보드 위로 끌어올림 (자리 막대 아래까지만)
+function placeShowPanel() {
+  const sp = $('#showPanel'), gs = $('#gestures');
+  const on = innerWidth <= 640 && !sp.classList.contains('hidden');
+  if (!on) { sp.style.removeProperty('top'); gs.style.removeProperty('top'); return; }
+  sp.style.removeProperty('top');
+  let r = sp.getBoundingClientRect();
+  const b = world.boardScreenRect && world.boardScreenRect();
+  if (b && r.bottom > b.top - 4 && r.top < b.bottom && r.right > b.left && r.left < b.right) {
+    const bar = $('#seatBar'), tb = $('#topbar');
+    const minTop = Math.max(tb ? tb.getBoundingClientRect().bottom : 40, bar && bar.offsetParent !== null ? bar.getBoundingClientRect().bottom : 0) + 6;
+    const top = Math.max(minTop, Math.round(b.top - 4 - r.height));
+    if (top < r.top) { sp.style.setProperty('top', top + 'px', 'important'); r = sp.getBoundingClientRect(); }
+  }
+  // 공개 패널(2열, 화면 너비)이 오른쪽 동작 버튼 줄을 덮지 않게 버튼 줄을 패널 아래로 내림
+  gs.style.setProperty('top', Math.round(r.bottom + 8) + 'px', 'important');
+}
 function cardsOnTable() { return !!state && state.stage === 'showdown' && !world.cardsCollected; }
 function updPause() {
   $('#pauseOverlay').classList.toggle('hidden', !(state && state.paused) || cardsOnTable());
   const tw = state && state.tourney && state.tourney.winner;
   if (tw != null) $('#waitMsg').classList.toggle('hidden', cardsOnTable());
 }
-setInterval(updPause, 300);
+setInterval(() => { updPause(); if (state && !$('#showPanel').classList.contains('hidden')) placeShowPanel(); }, 300);
 // 딜링 연출이 끝나면 버튼 활성화
 let lastUp = -1;
 setInterval(() => {

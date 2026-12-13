@@ -1015,6 +1015,20 @@ export class World {
     const v = this.seats[i].group.position.clone().setY(1.05).project(this.camera);
     return { x: (v.x + 1) / 2, y: (1 - v.y) / 2 };
   }
+  // 보드 카드 다섯 칸이 화면에서 차지하는 영역 (CSS 픽셀). 알림이 보드를 가리지 않게 자리를 고를 때 씀
+  boardScreenRect() {
+    const cam = this.camera, el = this.renderer && this.renderer.domElement; if (!cam || !el) return null;
+    cam.updateMatrixWorld(true);
+    const r = el.getBoundingClientRect(), hx = 2 * 0.118 * BOARD_S + CW * BOARD_S / 2, hz = CL * BOARD_S / 2;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      const q = v3(sx * hx, TABLE_Y + 0.002, BOARD_Z + sz * hz).project(cam);
+      if (q.z > 1) return null; // 보드가 카메라 뒤
+      const x = r.left + (q.x + 1) / 2 * r.width, y = r.top + (1 - q.y) / 2 * r.height;
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+    }
+    return { left: x0, right: x1, top: y0, bottom: y1 };
+  }
   boardSlot(i) { return v3((i - 2) * 0.118 * BOARD_S, TABLE_Y + 0.001, BOARD_Z); }
 
   // ---------- 상태 반영 ----------
@@ -1548,6 +1562,26 @@ export class World {
   placeDeck() {
     const d = this.dealer;
     d.root.updateMatrixWorld(true);
+    // 응징 장면: 딜러가 덱을 테이블에 내려놓고 빈손이 됨 (예전엔 맞는 내내 왼손에 덱을 쥐고 있어 카드를 든 채 버둥거림)
+    const dd = this.deckDown;
+    if (dd) {
+      dd.t += this.lastDt || 0.016;
+      const k = Math.min(1, dd.t / 0.35) * (dd.out ? 1 - Math.min(1, (dd.t - dd.out) / 0.45) : 1);
+      d.noDeck = k;
+      if (dd.out && dd.t - dd.out >= 0.45) { this.deckDown = null; d.noDeck = 0; }
+      if (k > 0) {
+        const base = (d.basePos || d.root.position).clone().setY(0), toC = base.clone().multiplyScalar(-1).normalize();
+        const side = v3(-toC.z, 0, toC.x);
+        const rest = base.clone().addScaledVector(toC, 0.5).addScaledVector(side, dd.side * 0.3).setY(TABLE_Y + 0.011 * this.deck.scale.y + 0.001);
+        const restQ = new THREE.Quaternion().setFromAxisAngle(v3(0, 1, 0), Math.atan2(toC.x, toC.z) + 0.2 * dd.side);
+        this.placeDeckInHand(d);
+        this.deck.position.lerp(rest, k); this.deck.quaternion.slerp(restQ, k);
+        return;
+      }
+    }
+    this.placeDeckInHand(d);
+  }
+  placeDeckInHand(d) {
     if (d.body) { // 실사 딜러: 왼손 손바닥 위에 덱
       // 덱을 손바닥 면에 평행하게, 긴 쪽을 손가락 방향으로 놓고 손바닥 두께만큼 띄움 → 손가락은 덱 아래·앞 가장자리를 감싸고 덱을 뚫지 않음
       // (예전엔 덱을 거의 수평으로 손가락 뿌리 쪽에 얹어, 기울어진 손바닥·구부린 손가락이 덱 속으로 파고들어 손과 덱이 붙어 보였음)
@@ -1679,6 +1713,11 @@ export class World {
     const dLean = Math.max(0, Math.min(0.6, (far - 0.8) * 1.2));
     const { g: W, len } = this.makeWeapon(weapon);
     W.visible = false; this.scene.add(W);
+    later(t0, () => { // 손목을 잡히기 전에 덱을 잡히지 않는 쪽 테이블에 내려놓음
+      const lx = this.dLocal(Sw).x;
+      this.deckDown = { t: 0, side: lx > 0 ? -1 : 1, out: 0 };
+    });
+    later(t0 + 4.6, () => { if (this.deckDown) this.deckDown.out = this.deckDown.t; });
     later(t0, () => {
       sv.char.held.peek = false; sv.char.held.shuffle = false; sv.char.held.tap = false;
       sv.char.oneShot = null; sv.char.punishLive = null; sv.char.play('punish', { M: sv.group.worldToLocal(Mw.clone()), S: sv.group.worldToLocal(Sw.clone()), len, weapon });
