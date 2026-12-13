@@ -16,6 +16,14 @@ function cleanName(v, fallback, max = 12) {
 // 옷 색: #rrggbb 만 허용 (다른 사람 화면의 3D 재질·캔버스에 그대로 들어감)
 function cleanColor(v) { return /^#[0-9a-fA-F]{6}$/.test(v || '') ? v : ''; }
 
+// 카메라로 만든 캐릭터 값: { s 피부, h 머리, t 옷 (#rrggbb, 모르면 ''), l 머리 길이 0~2 }. 그 밖의 것은 버림 (사진·얼굴 점은 받지 않음)
+function cleanMade(m) {
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
+  const c = v => (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : '');
+  const s = c(m.s); if (!s) return null;
+  return { s, h: c(m.h), t: c(m.t), l: Number.isInteger(m.l) && m.l >= 0 && m.l <= 2 ? m.l : 1 };
+}
+
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -55,4 +63,4 @@ function originAllowed(headers, allowList) {
   return same.includes(host);
 }
 
-module.exports = { isValidToken, newToken, cleanName, cleanColor, escapeHtml, isLocalAddr, clientIp, originAllowed };
+module.exports = { isValidToken, newToken, cleanName, cleanColor, cleanMade, escapeHtml, isLocalAddr, clientIp, originAllowed };

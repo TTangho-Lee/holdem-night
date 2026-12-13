@@ -7,6 +7,7 @@ import { PROTOCOL, APP_VERSION } from './version.js';
 import { parseInvite, makeInviteLink, serverLabel } from './invite.js';
 import { HeadTracker, cameraSupport, sensFromPct, DEFAULT_SENS_PCT } from './headtrack.js';
 import { packFace } from './face-core.js';
+import { cleanMade } from './makechar-core.js';
 
 const $ = s => document.querySelector(s);
 const world = new World($('#c'));
@@ -70,10 +71,32 @@ PLAYER_AVATARS.forEach((a, i) => {
   const b = document.createElement('button');
   b.style.backgroundImage = `url(avatars/${a}/thumb.jpg)`;
   b.classList.toggle('on', a === avatar);
-  b.onclick = () => { avatar = a; color = COLORS[i % COLORS.length]; localStorage.setItem('hn_avatar', a); document.querySelectorAll('#avatars button').forEach(x => x.classList.toggle('on', x === b)); };
+  b.onclick = () => { avatar = a; color = COLORS[i % COLORS.length]; localStorage.setItem('hn_avatar', a); document.querySelectorAll('#avatars button').forEach(x => x.classList.toggle('on', x === b)); setMade(null); };
   $('#avatars').append(b);
 });
 if (!avatarsEnabled) { $('#avatars').classList.add('hidden'); $('#avatars').previousElementSibling.textContent = '옷 색깔'; $('#colors').classList.remove('hidden'); }
+// 카메라로 만든 캐릭터 (색 값만 저장. 사진은 저장하지 않음). 다른 캐릭터·옷 색을 고르면 지워짐
+let made = null;
+try { made = cleanMade(JSON.parse(localStorage.getItem('hn_made') || 'null')); } catch (e) {}
+function setMade(m) {
+  made = m;
+  if (m) localStorage.setItem('hn_made', JSON.stringify(m)); else localStorage.removeItem('hn_made');
+  $('#madeRow').classList.toggle('hidden', !m);
+}
+setMade(made);
+$('#colors').addEventListener('click', e => { if (e.target.tagName === 'BUTTON') setMade(null); });
+$('#madeClear').onclick = () => setMade(null);
+$('#makeBtn').onclick = async () => {
+  const { openMaker } = await import('./makechar.js');
+  openMaker(res => {
+    if (!res) return;
+    avatar = res.avatar; localStorage.setItem('hn_avatar', avatar);
+    if (res.color) { color = res.color; localStorage.setItem('hn_color', color); }
+    document.querySelectorAll('#avatars button').forEach((x, i) => x.classList.toggle('on', PLAYER_AVATARS[i] === avatar));
+    document.querySelectorAll('#colors button').forEach(x => x.classList.remove('on'));
+    setMade(res.made);
+  });
+};
 // 주소: /r/ABCD (예전 ?room= 도 지원, 앱에서는 ?room=)
 let roomCode = roomFromLocation();
 const quality = (location.search.match(/[?&]q=(low|mid|high)/) || [''])[0].replace('&', '?');
@@ -254,7 +277,7 @@ $('#sitGo').onclick = () => {
   unlockAudio();
   const n = $('#name').value.trim() || '플레이어' + Math.floor(Math.random() * 100);
   localStorage.setItem('hn_name', n);
-  socket.emit('sit', { seat: sitTarget, name: n, color, avatar, chips: +$('#buyin').value });
+  socket.emit('sit', { seat: sitTarget, name: n, color, avatar, made, chips: +$('#buyin').value });
 };
 $('#name').addEventListener('keydown', e => { if (e.key === 'Enter') $('#sitGo').click(); });
 $('#sitCancel').onclick = () => $('#sitModal').classList.add('hidden');

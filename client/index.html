@@ -90,6 +90,36 @@
     <button id="camNo" class="ghost">취소</button>
   </div>
 </div>
+<div id="makeModal" class="hidden">
+  <div class="panel">
+    <h2>카메라로 내 캐릭터 만들기</h2>
+    <div data-step="consent">
+      <ul class="camList">
+        <li>카메라로 사진 한 장을 찍어 피부·머리·옷 색과 머리 길이를 읽고, 가장 비슷한 캐릭터에 그 색을 입혀요</li>
+        <li>사진은 이 기기 안에서만 읽고 바로 지워요. 저장하거나 서버·다른 사람에게 보내지 않아요</li>
+        <li>다른 사람에게는 고른 캐릭터 이름과 색 세 개, 머리 길이만 전해져요</li>
+        <li>찍은 뒤 미리 보고 다시 찍거나, 그만두고 원래 고른 캐릭터로 앉을 수 있어요</li>
+      </ul>
+      <button id="makeYes" class="primary">카메라 켜기</button>
+      <button id="makeNo" class="ghost">그만두기</button>
+    </div>
+    <div data-step="cam" class="hidden">
+      <div class="makeCam"><video id="makeVideo" playsinline muted></video><b id="makeCount"></b></div>
+      <p class="sub" id="makeMsg"></p>
+      <button id="makeShoot" class="primary">찍기 (3초 뒤)</button>
+      <button id="makeCancel" class="ghost">그만두기</button>
+    </div>
+    <div data-step="busy" class="hidden"><p class="sub">사진에서 색을 읽는 중이에요…</p></div>
+    <div data-step="preview" class="hidden">
+      <div class="makePrev"><button id="makePrev" class="ghost">‹</button><div id="makeView"></div><button id="makeNext" class="ghost">›</button></div>
+      <div id="makeSw"></div>
+      <p class="sub" id="makeNote"></p>
+      <button id="makeOk" class="primary">이 캐릭터로 할게요</button>
+      <button id="makeRetake" class="ghost">다시 찍기</button>
+      <button id="makeSkip" class="ghost">그만두기 (원래 캐릭터로)</button>
+    </div>
+  </div>
+</div>
 <div id="verModal" class="hidden">
   <div class="panel">
     <h2>게임 버전이 서버와 달라요</h2>
@@ -106,6 +136,8 @@
     <label>닉네임<input id="name" maxlength="12" placeholder="이름"></label>
     <div class="label">캐릭터</div>
     <div id="avatars"></div>
+    <button id="makeBtn" class="ghost makeBtn">📷 카메라로 내 캐릭터 만들기</button>
+    <div id="madeRow" class="hidden">카메라로 만든 캐릭터로 앉아요 <button id="madeClear" class="ghost">지우기</button></div>
     <div id="colors" class="hidden"></div>
     <label>가져갈 칩<input id="buyin" type="number" inputmode="numeric" min="10"></label>
     <button id="sitGo" class="primary">앉기</button>

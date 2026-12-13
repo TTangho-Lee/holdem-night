@@ -103,7 +103,7 @@ export function gripQuat(axis, fdir, sx, prev) {
 }
 
 export class Character {
-  constructor({ color = '#3a6ea5', seed = 0, isSelf = false, dealer = false } = {}) {
+  constructor({ color = '#3a6ea5', seed = 0, isSelf = false, dealer = false, made = null } = {}) {
     this.isSelf = isSelf;
     this.dealer = dealer;
     this.rest = { r: SEAT.restR, l: SEAT.restL };
@@ -114,7 +114,7 @@ export class Character {
     this.gaze = { yaw: 0, pitch: 0 }; // 눈동자 방향 (웹캠 시선 추적을 켠 사람만 움직임, 고개 기준)
     this.blinkT = 2 + Math.random() * 3;
     this.seed = seed;
-    const skin = SKINS[seed % SKINS.length];
+    const skin = made?.s || SKINS[seed % SKINS.length]; // 카메라로 만든 캐릭터는 읽은 피부색
     const shirt = mat(color, 0.9);
     const skinM = mat(skin, 0.65);
     this.skinM = skinM;
@@ -213,7 +213,8 @@ export class Character {
         w.rotation.z = sx * Math.PI / 2; w.position.x = sx * 0.025; bow.add(w);
       }
       bow.position.set(0, 0.47, 0.13); this.spine.add(bow);
-    } else this.addHeadwear(seed, color);
+    } else if (made) this.addMadeHair(made);
+    else this.addHeadwear(seed, color);
 
     // 눈 위치 (1인칭 카메라 장착점)
     this.eye = new THREE.Object3D();
@@ -249,6 +250,19 @@ export class Character {
       this.spine.children.forEach(c => { if (c !== this.head) hide(c); });
       Object.values(this.arms).forEach(a => hide(a.shoulderBall));
       this.legs.forEach(hide);
+    }
+  }
+
+  // 카메라로 만든 캐릭터의 머리: 읽은 색, 길이 0(아주 짧음)·1(짧음)·2(긺, 어깨까지)
+  addMadeHair(made) {
+    const hm = mat(made.h || '#2b1b10', 0.95);
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.155, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), hm);
+    cap.position.y = 0.15; cap.scale.set(0.98, made.l === 0 ? 1.02 : 1.1, 1.04); cap.rotation.x = made.l === 0 ? -0.9 : -0.65;
+    this.headParts.add(cap);
+    if (made.l === 2) {
+      const back = new THREE.Mesh(new THREE.CapsuleGeometry(0.13, 0.16, 6, 14), hm);
+      back.position.set(0, 0.06, -0.05); back.scale.set(1.12, 1, 0.75);
+      this.headParts.add(back);
     }
   }
 

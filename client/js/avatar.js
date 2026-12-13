@@ -496,3 +496,125 @@ export class AvatarBody {
   }
 }
 
+// ── 카메라로 만든 캐릭터: 기본 캐릭터의 옷·머리 색을 바꿈 ─────────────────────────
+// made: { s 피부, h 머리, t 옷 (#rrggbb, 모르면 ''), l 머리 길이 } — 사진이 아니라 색 값만 옴
+// 옷: 몸통·팔 뼈에 붙은 삼각형이 덮는 텍스처 자리 중 피부색이 아닌 곳 / 머리: 머리카락 텍스처 전체 + 얼굴 텍스처에서 눈썹 위·뒤통수의 원래 머리색인 곳
+// 밝기 무늬(주름·결)는 그대로 두고 색만 바꿈
+const _hexRgb = h => (/^#[0-9a-f]{6}$/i.test(h || '') ? [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)) : null);
+const customCache = new Map();
+const TOP_BONE = /Spine|Clavicle|UpperArm|Forearm/; // 목(Neck)은 빼고: 목 피부가 옷 색으로 물들지 않게
+const SKIN_BONE = /Hand|Finger/;
+
+function texCanvas(map) {
+  const im = map.image, W = im.width || 1024, H = im.height || 1024;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0, W, H);
+  return { c, g, W, H };
+}
+// 삼각형 목록(uv 세 점) → 텍스처 크기의 0/1 가림판
+function uvMask(tris, W, H) {
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.strokeStyle = '#fff'; g.lineWidth = 2; g.lineJoin = 'round';
+  for (const t of tris) {
+    g.beginPath(); g.moveTo(t[0] * W, (1 - t[1]) * H); g.lineTo(t[2] * W, (1 - t[3]) * H); g.lineTo(t[4] * W, (1 - t[5]) * H); g.closePath(); g.fill(); g.stroke();
+  }
+  const d = g.getImageData(0, 0, W, H).data, m = new Uint8Array(W * H);
+  for (let i = 0; i < m.length; i++) m[i] = d[i * 4] > 127 ? 1 : 0;
+  return m;
+}
+// 가림판 안 픽셀의 색을 target 으로 (밝기 비율은 유지). skip(r,g,b) 가 참이면 그대로
+function recolor(d, mask, target, skip) {
+  let sum = 0, n = 0;
+  for (let i = 0, p = 0; i < mask.length; i++, p += 4) if (mask[i] && d[p + 3] > 8 && !skip(d[p], d[p + 1], d[p + 2])) { sum += 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2]; n++; }
+  if (!n) return 0;
+  const mean = Math.max(8, sum / n), tl = 0.299 * target[0] + 0.587 * target[1] + 0.114 * target[2], lift = tl < 60 ? 0.35 : 0;
+  for (let i = 0, p = 0; i < mask.length; i++, p += 4) {
+    if (!mask[i] || d[p + 3] <= 8 || skip(d[p], d[p + 1], d[p + 2])) continue;
+    const l = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2], k = Math.min(1.9, Math.max(0.25, l / mean));
+    for (let c = 0; c < 3; c++) d[p + c] = Math.max(0, Math.min(255, target[c] * k + (l - mean) * lift));
+  }
+  return n;
+}
+function swapMap(mat, canvas) {
+  const m = mat.clone(), t = new THREE.CanvasTexture(canvas);
+  t.colorSpace = mat.map.colorSpace; t.flipY = mat.map.flipY; t.anisotropy = mat.map.anisotropy; t.wrapS = mat.map.wrapS; t.wrapT = mat.map.wrapT;
+  m.map = t; return m;
+}
+
+// body: 방금 만든 AvatarBody (휴식 자세), name: 기본 캐릭터 이름, look: AVATAR_LOOKS[name] (원래 피부·머리 색)
+export function customizeBody(body, name, made, look) {
+  const top = _hexRgb(made?.t), hair = _hexRgb(made?.h);
+  if (!top && !hair) return;
+  const key = name + '|' + (made.t || '') + '|' + (made.h || '');
+  let swap = customCache.get(key);
+  if (!swap) {
+    swap = new Map();
+    const model = body.model; model.updateMatrixWorld(true);
+    const inv = model.matrixWorld.clone().invert(), toModel = new THREE.Matrix4();
+    const eyeL = body.B.LEye.getWorldPosition(new THREE.Vector3()).applyMatrix4(inv), eyeR = body.B.REye.getWorldPosition(new THREE.Vector3()).applyMatrix4(inv);
+    const eye = eyeL.clone().add(eyeR).multiplyScalar(0.5), ed = eyeL.distanceTo(eyeR) || 6;
+    // 재료(body/head/opacity)마다 삼각형 모으기
+    const tris = new Map(); // mat → { top: [], skin: [], scalp: [] }
+    model.traverse(o => {
+      if (!o.isMesh) return;
+      const mats = Array.isArray(o.material) ? o.material : [o.material], geo = o.geometry;
+      const uv = geo.attributes.uv, pos = geo.attributes.position, si = geo.attributes.skinIndex, sw = geo.attributes.skinWeight, idx = geo.index;
+      if (!uv) return;
+      toModel.multiplyMatrices(inv, o.matrixWorld);
+      const bones = o.skeleton ? o.skeleton.bones : [];
+      const domBone = v => { if (!si) return ''; let b = 0, w = -1; for (let k = 0; k < 4; k++) { const x = sw.getComponent(v, k); if (x > w) { w = x; b = si.getComponent(v, k); } } return bones[b] ? bones[b].name : ''; };
+      const P = new THREE.Vector3();
+      const groups = geo.groups.length ? geo.groups : [{ start: 0, count: idx ? idx.count : pos.count, materialIndex: 0 }];
+      for (const gr of groups) {
+        const mat = mats[gr.materialIndex] || mats[0];
+        if (!mat || !mat.map) continue;
+        const e = tris.get(mat) || { top: [], skin: [], scalp: [], all: [] }; tris.set(mat, e);
+        for (let i = gr.start; i < gr.start + gr.count; i += 3) {
+          const v = [0, 1, 2].map(k => (idx ? idx.getX(i + k) : i + k));
+          const t = v.flatMap(x => [uv.getX(x), uv.getY(x)]);
+          e.all.push(t);
+          const bn = v.map(domBone);
+          if (bn.every(b => TOP_BONE.test(b))) e.top.push(t);
+          if (bn.every(b => SKIN_BONE.test(b))) e.skin.push(t);
+          // 눈썹 위 또는 뒤통수 (얼굴은 빼고)
+          const ps = v.map(x => P.fromBufferAttribute(pos, x).applyMatrix4(toModel).clone());
+          if (ps.every(p => p.y > eye.y + ed * 0.5 || (p.z < eye.z - ed * 1.4 && p.y > eye.y - ed * 1.8))) e.scalp.push(t);
+        }
+      }
+    });
+    const skinRef = look ? look.skin : null, hairRef = look ? look.hair : null;
+    const near = (a, r, g, b, d) => a && Math.hypot(r - a[0], g - a[1], b - a[2]) < d;
+    // 피부 판별: 색 비율(밝기와 무관)이 피부와 거의 같고 밝기가 비슷한 범위 (그늘진 목·팔도 피부로, 베이지 옷은 옷으로)
+    const skinLike = (a, r, g, b) => {
+      if (!a) return false;
+      const s = r + g + b + 1, sa = a[0] + a[1] + a[2] + 1, l = s / sa;
+      return l > 0.35 && l < 1.7 && Math.hypot(r / s - a[0] / sa, g / s - a[1] / sa) < 0.03;
+    };
+    for (const [mat, e] of tris) {
+      const nm = mat.map.image ? (mat.alphaTest > 0 ? 'opacity' : e.top.length ? 'body' : 'head') : '';
+      if (!nm) continue;
+      if (nm === 'body' && top && e.top.length) {
+        const { c, g, W, H } = texCanvas(mat.map), im = g.getImageData(0, 0, W, H);
+        // 이 캐릭터의 피부색: 손 자리 텍스처의 가운데 값 (없으면 표의 값)
+        let sk = skinRef;
+        if (e.skin.length) { const m = uvMask(e.skin, W, H), px = []; for (let i = 0; i < m.length; i += 7) if (m[i]) px.push([im.data[i * 4], im.data[i * 4 + 1], im.data[i * 4 + 2]]); if (px.length > 50) sk = [0, 1, 2].map(k => px.map(p => p[k]).sort((a, b) => a - b)[px.length >> 1]); }
+        recolor(im.data, uvMask(e.top, W, H), top, (r, g2, b) => skinLike(sk, r, g2, b));
+        g.putImageData(im, 0, 0); swap.set(mat, swapMap(mat, c));
+      } else if (nm === 'opacity' && hair) {
+        const { c, g, W, H } = texCanvas(mat.map), im = g.getImageData(0, 0, W, H);
+        recolor(im.data, new Uint8Array(W * H).fill(1), hair, () => false);
+        g.putImageData(im, 0, 0); swap.set(mat, swapMap(mat, c));
+      } else if (nm === 'head' && hair && e.scalp.length) {
+        const { c, g, W, H } = texCanvas(mat.map), im = g.getImageData(0, 0, W, H);
+        recolor(im.data, uvMask(e.scalp, W, H), hair, (r, g2, b) => !near(hairRef, r, g2, b, 70) || near(skinRef, r, g2, b, 55));
+        g.putImageData(im, 0, 0); swap.set(mat, swapMap(mat, c));
+      }
+    }
+    customCache.set(key, swap);
+  }
+  body.model.traverse(o => {
+    if (!o.isMesh) return;
+    if (Array.isArray(o.material)) o.material = o.material.map(m => swap.get(m) || m);
+    else o.material = swap.get(o.material) || o.material;
+  });
+}

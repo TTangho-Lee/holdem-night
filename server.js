@@ -6,7 +6,7 @@ const { Game, eval5, cmp } = require('./engine');
 
 const fs = require('fs');
 const { WindowLimiter, TokenBucket, Counter } = require('./src/security/rateLimit');
-const { isValidToken, newToken, cleanName, cleanColor, escapeHtml, clientIp, originAllowed, isLocalAddr } = require('./src/security/guards');
+const { isValidToken, newToken, cleanName, cleanColor, cleanMade, escapeHtml, clientIp, originAllowed, isLocalAddr } = require('./src/security/guards');
 const { issueInvite, checkInvite } = require('./src/security/invite');
 const { PROTOCOL, APP_VERSION } = require('./src/protocol');
 const os = require('os');
@@ -166,7 +166,7 @@ function publicState(room, forSeat) {
     results: g.results ? { pots: g.results.pots } : null,
     seats: g.seats.map(p => p && {
       name: p.name, chips: p.chips, bet: p.bet, folded: p.folded, allIn: p.allIn,
-      inHand: p.inHand, connected: p.connected, sitOut: !!p.sitOut, lastAction: p.lastAction, color: p.color, avatar: p.avatar,
+      inHand: p.inHand, connected: p.connected, sitOut: !!p.sitOut, lastAction: p.lastAction, color: p.color, avatar: p.avatar, made: p.made || null,
       hasCards: p.inHand && !p.folded && p.hole.length === 2,
       hole: p.seat === forSeat || (room.allinShow && p.inHand && !p.folded) ? p.hole : (reveal[p.seat]?.hole || null),
       shown: room.allinShow && p.inHand && !p.folded ? [true, true] : reveal[p.seat]?.hole ? reveal[p.seat].hole.map(Boolean) : null,
@@ -710,7 +710,7 @@ io.on('connection', socket => {
   });
 
   // 원하는 자리에 앉기
-  socket.on('sit', ({ seat: want, name, color, chips, avatar } = {}) => {
+  socket.on('sit', ({ seat: want, name, color, chips, avatar, made } = {}) => {
     if (!room || seat >= 0) return;
     const g = room.game;
     want = Number.isInteger(want) && want >= 0 && want <= 8 ? want : -1; // 범위 밖이면 거절 (예전엔 끝자리로 밀어넣음)
@@ -720,6 +720,7 @@ io.on('connection', socket => {
     seat = g.addPlayer(socket.id, cleanName(name, '플레이어'), want);
     g.seats[seat].color = cleanColor(color);
     g.seats[seat].avatar = /^[A-Za-z0-9_]{1,24}$/.test(avatar || '') ? avatar : '';
+    g.seats[seat].made = cleanMade(made); // 카메라로 만든 캐릭터: 색 3개 + 머리 길이만 (사진은 오지 않음)
     g.seats[seat].chips = room.tourney ? g.startChips : clampInt(chips, g.bb * 10, 100000000, g.startChips); // 입장 칩 (토너먼트는 모두 같은 시작 칩)
     ledgerOf(room, token, g.seats[seat].name).buyin += g.seats[seat].chips;
     room.tokens.set(token, seat);

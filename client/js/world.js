@@ -5,7 +5,8 @@ import { FACE_KEYS, unpackFace } from './face-core.js';
 import * as TX from './textures.js';
 import { sfx } from './sound.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { loadAvatar, AvatarBody, PLAYER_AVATARS, DEALER_AVATAR, avatarsEnabled, QUALITY, setAnisotropy } from './avatar.js';
+import { loadAvatar, AvatarBody, PLAYER_AVATARS, DEALER_AVATAR, avatarsEnabled, QUALITY, setAnisotropy, customizeBody } from './avatar.js';
+import { AVATAR_LOOKS } from './makechar-core.js';
 
 const softKnee = x => x - 0.04 * (1 - Math.exp(-x / 0.04)); // 0에서 기울기 0으로 시작해 점점 x-0.04에 가까워짐
 const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -411,7 +412,7 @@ class SeatView {
 
   // anim: 빈자리에 새로 앉거나(일어나 떠나는) 순간이면 앉는/일어서는 동작을 보여줌 (처음 화면을 열 때는 그냥 앉아 있음)
   setPlayer(p, isSelf, anim = false) {
-    const key = p ? `${p.name}|${p.color}|${p.avatar}|${isSelf}` : '';
+    const key = p ? `${p.name}|${p.color}|${p.avatar}|${isSelf}|${p.made ? JSON.stringify(p.made) : ''}` : '';
     if (key === this.playerKey) return;
     this.playerKey = key;
     if (this.leaving) { this.group.remove(this.leaving.root); this.leaving = null; }
@@ -421,7 +422,7 @@ class SeatView {
       else this.group.remove(old.root);
     }
     if (p) {
-      const ch = this.char = new Character({ color: p.color || '#3a6ea5', seed: hash(p.name) + this.idx, isSelf });
+      const ch = this.char = new Character({ color: p.color || '#3a6ea5', seed: hash(p.name) + this.idx, isSelf, made: p.made || null });
       ch.mugPos = this.mugLocal.clone(); ch.stackPos = this.stackLocal.clone();
       this.group.add(ch.root);
       const enter = anim && !isSelf;
@@ -435,7 +436,7 @@ class SeatView {
       }
       if (avatarsEnabled) {
         const name = PLAYER_AVATARS.includes(p.avatar) ? p.avatar : PLAYER_AVATARS[hash(p.name) % PLAYER_AVATARS.length];
-        loadAvatar(name).then(src => { if (this.char === ch) { ch.attachBody(new AvatarBody(src, { firstPerson: isSelf })); go?.(); } }).catch(e => { console.warn('avatar', e); go?.(); });
+        loadAvatar(name).then(src => { if (this.char === ch) { const body = new AvatarBody(src, { firstPerson: isSelf }); if (p.made) { try { customizeBody(body, name, p.made, AVATAR_LOOKS[name]); } catch (e) { console.warn('made', e); } } ch.attachBody(body); go?.(); } }).catch(e => { console.warn('avatar', e); go?.(); });
       }
     }
     this.isSelf = isSelf;
