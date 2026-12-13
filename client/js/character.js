@@ -308,11 +308,11 @@ export class Character {
       P.lean = 0.3; P.headPitch += this.isSelf ? 0.06 : 0.36; P.headYaw *= 0.3;
       // 영상 참고: 왼손은 세워서 카드 왼쪽을 덮듯 가리고(손바닥이 카드 쪽), 오른손은 오른쪽 아래 모서리에 얹어 엄지로 들어 올림
       if (this.body) {
-        const o = this.isSelf ? 0.02 : 0; // 내 시점: 손을 조금 더 벌려서 카드 모서리(숫자·무늬)가 가리지 않게
-        const R = this.peekR || { o: [-0.075, 0.05, -0.06], p: -0.3, r: 0.5, c: 0.6 }, L = this.peekL || { o: [0.085, 0.06, -0.03], p: 0.0, r: 1.4, c: 0.15 }; // 손은 카드 위를 감싸고 손가락이 카드를 뚫지 않게 (관통 검사로 맞춤)
+        // 내 시점: 두 손을 카드 먼 쪽 위에 오목하게 덮고(손바닥은 아래, 손날을 조금 세움) 가까운 쪽 모서리를 들춤 → 손이 카드에 닿아 있고 숫자·무늬는 손 아래로 보임
+        // (예전엔 손을 카드 너머 허공에 세우고 카드만 내 쪽으로 당겨 들춰서, 손이 카드와 떨어져 떠 있었음)
+        const R = this.peekR || { o: [-0.075, 0.05, -0.06], p: -0.3, r: 0.5, c: 0.6 }, L = this.isSelf ? (this.peekS || { o: [0.105, -0.025, 0.05], p: 0.3, r: 0.7, c: 0.25 }) : (this.peekL || { o: [0.085, 0.06, -0.03], p: 0.0, r: 1.4, c: 0.15 }); // 손은 카드 위를 감싸고 손가락이 카드를 뚫지 않게 (관통 검사로 맞춤)
         // 오른손은 왼손과 좌우 대칭 (카드 중심 기준)
-        // 내 시점: 손은 카드 양옆 바깥·약간 앞쪽(테이블 안쪽)에 세워 가리고, 카드는 손보다 내 쪽으로 당겨 들춤 → 손이 카드를 가리지 않음
-        const dx = this.isSelf ? (this.peekDX ?? 0.02) : o * 3.4, dz = this.isSelf ? (this.peekDZ ?? 0.1) : -o * 1.6;
+        const dx = this.isSelf ? (this.peekDX ?? 0) : 0, dz = this.isSelf ? (this.peekDZ ?? 0) : 0;
         P.rH = SEAT.cards.clone().add(v3(-(L.o[0] + dx), L.o[1] + 0.008, L.o[2] + dz)); P.rRoll = -L.r; P.rPitch = L.p; P.rCurl = L.c; P.thumb = 0;
         P.lH = SEAT.cards.clone().add(v3(L.o[0] + dx, L.o[1], L.o[2] + dz)); P.lRoll = L.r; P.lPitch = L.p; P.lCurl = L.c;
         P.rGuard = P.lGuard = 1; // 카드 지키는 손: 손가락을 둥글게 세움

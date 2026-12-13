@@ -507,7 +507,7 @@ class SeatView {
     const C = ch?.cur;
     // 카드 들춰보기: 엄지로 들어 올리면 카드가 휨
     const lift = C && !this.inMuck ? C.cardLift : 0;
-    const pull = ch && ch.isSelf ? (this.world.peekPull ?? 0.03) * lift : 0; // 내 카드는 들출 때 손보다 내 쪽으로
+    const pull = ch && ch.isSelf ? (this.world.peekPull ?? 0) * lift : 0; // (예전: 내 카드를 손보다 내 쪽으로 당겨 들춤 → 손이 카드에서 떨어져 허공에 떠 보였음. 이제 손이 카드를 감싼 채 그 자리에서 들춤)
     this.cards.forEach((c, i) => {
       if (c.busy || !c.group.visible || c.flip > 0.01) { if (c.near) { c.near = null; c.apply(); } return; }
       if (pull > 0.0005) { c.near = this.group.localToWorld(v3(0, pull * 0.12, -pull)).sub(this.group.localToWorld(v3(0, 0, 0))); c.apply(); }
@@ -1872,7 +1872,7 @@ export class World {
       // 카드 볼 때: 들린 카드 쪽으로 시선을 정확히 맞춤
       if (ch && !this.spec) {
         const k = ch.cur.cardLift, cam = this.camera;
-        cam.position.copy(CAM_OFF).multiplyScalar(1 - k * 0.8); // 카드 볼 때는 눈 위치로 다가감 (시선 방향은 이 위치 기준으로 정한 뒤 위로 평행이동)
+        cam.position.copy(CAM_OFF).multiplyScalar(1 - k * (this.peekIn ?? 0.45)); // 카드 볼 때는 눈 쪽으로 조금 다가감 (너무 다가가면 팔꿈치의 잘린 소매가 화면에 들어옴)
         cam.quaternion.identity();
         // 칩 밀기 등으로 몸을 크게 숙일 때 1인칭 화면이 쏠리지 않게: 기본보다 더 숙인 만큼의 70%를 카메라에서 되돌림 (몸은 그대로 숙임)
         // 기본보다 덜 숙일 때(몸을 젖힐 때)도 똑같이 되돌림 — 레이즈 뒤 몸이 돌아오며 기본 자세를 지나쳐 화면이 위로 튀던 것 완화
@@ -1899,20 +1899,15 @@ export class World {
           cam.position.lerp(eye, w); cam.quaternion.slerp(_qa, w);
         }
         if (k > 0.01) {
+          // 카드 볼 때: 내 카드(들춘 가까운 쪽)를 화면 가운데 조금 아래에 둠 — 아래쪽 버튼 줄(카드 보기·베팅 버튼)에 가리지 않고, 그 위로 보드가 보이게.
+          // (예전엔 카드 쪽을 바라본 뒤 카메라를 위로 평행이동해서 카드가 화면 맨 아래로 밀림 → 폰에서는 버튼에 가려 카드가 아예 안 보였음)
           cam.parent.updateWorldMatrix(true, false);
           const sv = this.viewOf(this.mySeat);
-          const tgt = sv.local(SEAT.cards.clone().add(v3(-0.015, 0.045, -0.035 - (this.peekPull ?? 0.03) * k)));
-          // 세로 화면: 시선을 내 카드에서 보드 쪽으로 조금 돌림 → 끝자리·옆자리에서도 카드 위로 보드가 같이 보임 (예전엔 1·3·9번에서 보드가 화면 밖)
-          if (this.camera.aspect < 1) {
-            const tl = sv.group.worldToLocal(tgt.clone()), bl = sv.group.worldToLocal(this.boardSlot(2).setY(TABLE_Y));
-            tl.z += (bl.z - tl.z) * (this.peekAimZ ?? 0.3); tl.x += (bl.x - tl.x) * (this.peekAimX ?? 0.22); // 앞쪽(위로 숙여 보기)은 많이, 옆으로는 조금만 → 카드가 화면 가장자리로 밀리지 않게
-            tgt.copy(sv.group.localToWorld(tl));
-          }
+          const tgt = sv.local(SEAT.cards.clone().add(v3(0, 0.03, -0.03)));
           cam.lookAt(tgt);
+          const portrait = this.camera.aspect < 1, ty = portrait ? (this.peekNdcP ?? -0.18) : (this.peekNdcL ?? -0.2);
+          cam.rotateX(Math.atan(-ty * Math.tan(target * Math.PI / 360)));
           _qa.copy(cam.quaternion); cam.quaternion.identity().slerp(_qa, Math.min(1, k));
-          // 같은 시선 방향 그대로 카메라만 위로 평행이동 (내 카드는 화면 아래쪽, 그 위로 보드까지 보이게)
-          const upL = cam.parent.worldToLocal(cam.parent.localToWorld(cam.position.clone()).add(v3(0, (this.camera.aspect < 1 ? (this.peekUp ?? 0.12) : (this.peekUpL ?? 0.08)) * Math.min(1, k), 0)));
-          cam.position.copy(upL);
         }
         // 응징(1인칭): 몸을 깊이 숙이면 눈이 펠트에 닿아 화면이 카드·손으로 꽉 차고, 팔만 그려진 1인칭이라 잘린 소매 단면이 보임
         // → 그동안만 내 몸 전체를 보여 주고 어깨 너머 뒤에서 찍는 장면으로 바로 전환 (끝나면 다시 1인칭)

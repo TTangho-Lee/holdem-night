@@ -138,8 +138,24 @@ export class AvatarBody {
       const bones = m.skeleton.bones;
       // 팔뚝에 조금이라도 붙은 정점까지 포함 → 잘린 끝이 팔꿈치 너머 소매 속으로 들어가 단면이 보이지 않게
       const isArm = i => { let best = 0, bi = 0, fw = 0; for (let j = 0; j < 4; j++) { const w = sw.getComponent(i, j), b = bones[si.getComponent(i, j)]; if (w > best) { best = w; bi = si.getComponent(i, j); } if (/Forearm/.test(b.name)) fw += w; } return ARM_BONES.test(bones[bi].name) || fw > 0.04; };
+      // 위팔 중 팔꿈치 가까운 부분도 남김 → 1인칭에서 팔꿈치가 화면에 들어와도 소매 잘린 단면(톱니 모양 구멍)이 보이지 않음
+      const bindPos = b => { const k = bones.indexOf(b); return k < 0 ? null : new THREE.Vector3().setFromMatrixPosition(m.skeleton.boneInverses[k].clone().invert()); };
+      const near = [];
+      for (const S of ['L', 'R']) {
+        const fo = bones.find(b => b.name.endsWith(`${S}_Forearm`)), ha = bones.find(b => b.name.endsWith(`${S}_Hand`));
+        const e = fo && bindPos(fo), h = ha && bindPos(ha);
+        if (e && h) near.push({ e, r: e.distanceTo(h) * (this.fpUpper ?? 0.6), S });
+      }
+      const pv = new THREE.Vector3(), pos = g.attributes.position;
+      const nearElbow = i => {
+        let best = 0, bn = '';
+        for (let j = 0; j < 4; j++) { const w = sw.getComponent(i, j); if (w > best) { best = w; bn = bones[si.getComponent(i, j)].name; } }
+        if (!/UpperArm/.test(bn)) return false;
+        pv.fromBufferAttribute(pos, i).applyMatrix4(m.bindMatrix);
+        return near.some(n => bn.includes(`${n.S}_UpperArm`) && pv.distanceTo(n.e) < n.r);
+      };
       const armV = new Uint8Array(g.attributes.position.count);
-      for (let i = 0; i < armV.length; i++) armV[i] = isArm(i) ? 1 : 0;
+      for (let i = 0; i < armV.length; i++) armV[i] = isArm(i) || nearElbow(i) ? 1 : 0;
       const idx = g.index ? g.index.array : [...Array(g.attributes.position.count).keys()];
       const groups = g.groups.length ? g.groups : [{ start: 0, count: idx.length, materialIndex: 0 }];
       const keep = [], newGroups = [];
