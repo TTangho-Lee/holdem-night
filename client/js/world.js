@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Character, SEAT, TABLE_Y, RAIL_Y, LEDGE_Y } from './character.js';
+import { LookInterp } from './headtrack-core.js';
 import * as TX from './textures.js';
 import { sfx } from './sound.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -1801,9 +1802,11 @@ export class World {
     if (type === 'rake') sfx.chips(6, 0.8);
   }
 
-  setLook(seat, yaw, pitch) {
+  // 다른 사람의 시선: 0.1초마다 오는 값을 바로 넣으면 고개가 계단식으로 끊김 → 조금 늦게 재생하며 사이를 이어 줌 (character.update)
+  setLook(seat, yaw, pitch, eyeYaw = 0, eyePitch = 0) {
     const sv = this.viewOf(seat);
-    if (sv.char) { sv.char.look.yaw = yaw; sv.char.look.pitch = pitch; }
+    if (!sv.char) return;
+    (sv.char.lookIn ||= new LookInterp()).push({ yaw, pitch, eyeYaw, eyePitch }, this.time); // 화면 시간 기준 (검수 때 프레임을 직접 진행해도 맞게)
   }
 
   // 시선(화면 좌표 ndc)이 닿은 칩 더미의 금액

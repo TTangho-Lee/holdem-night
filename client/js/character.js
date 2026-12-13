@@ -34,6 +34,8 @@ const TAIL_SKIP = new Set(['cardHide', 'cardPush', 'cardLift']); // 카드 숨�
 // 자세 목표 중 숫자 값만 (손 위치는 따로 이어 붙이는 장치가 있음)
 const poseSnap = P => { const o = {}; for (const k in P) if (typeof P[k] === 'number' && !TAIL_SKIP.has(k)) o[k] = P[k]; return o; };
 
+const LOOK_KEYS = ['yaw', 'pitch', 'eyeYaw', 'eyePitch'];
+
 export class Character {
   constructor({ color = '#3a6ea5', seed = 0, isSelf = false, dealer = false } = {}) {
     this.isSelf = isSelf;
@@ -43,6 +45,7 @@ export class Character {
     this.held = { peek: false, shuffle: false, tap: false, board: false };
     this.oneShot = null;
     this.look = { yaw: 0, pitch: 0 }; // 사용자가 보는 방향 / 다른 사람을 쳐다보는 방향
+    this.gaze = { yaw: 0, pitch: 0 }; // 눈동자 방향 (웹캠 시선 추적을 켠 사람만 움직임, 고개 기준)
     this.blinkT = 2 + Math.random() * 3;
     this.seed = seed;
     const skin = SKINS[seed % SKINS.length];
@@ -105,6 +108,7 @@ export class Character {
       w.scale.set(1, 1, 0.6);
       const p = new THREE.Mesh(new THREE.SphereGeometry(0.014, 10, 8), pupil);
       p.position.z = 0.016;
+      e.userData.pupil = p;
       e.add(w, p);
       this.headParts.add(e);
       this.eyes.push(e);
@@ -246,6 +250,7 @@ export class Character {
       // 딜러는 가만히 굳어 있지 않게 천천히 테이블을 둘러보고 몸무게를 옮김
       headYaw: this.look.yaw + (this.baseYaw || 0) + (this.dealer ? 0.35 * Math.sin(t * 0.21 + this.seed) + 0.12 * Math.sin(t * 0.53) : this.isSelf ? 0 : 0.14 * Math.sin(t * 0.17 + this.seed)),
       headRoll: Math.sin(t * 0.5 + this.seed) * 0.03,
+      eyeYaw: this.gaze.yaw, eyePitch: this.gaze.pitch,
       rH: this.rest.r.clone().add(v3(sway, Math.max(0, Math.sin(t * 0.29 + this.seed)) * 0.012, Math.sin(t * 0.47 + this.seed) * 0.01)),
       lH: this.rest.l.clone().add(v3(-sway, Math.max(0, Math.sin(t * 0.31 + this.seed * 1.7)) * 0.012, Math.sin(t * 0.41 + this.seed * 2) * 0.01)),
       rPitch: 0, lPitch: this.dealer ? -0.15 : 0, rRoll: 0, lRoll: this.dealer ? (this.deckRoll ?? 2.6) : 0, // 딜러 왼손: 손바닥을 위로 돌려 덱을 받치고 손가락이 덱 옆을 감쌈 // 딜러 왼손은 덱을 쥐도록 손바닥을 안쪽·위로
@@ -291,6 +296,11 @@ export class Character {
   }
 
   update(dt, t) {
+    // 다른 사람의 시선 (서버로 0.1초마다 옴): 조금 늦게 재생하며 사이를 이어 줌
+    if (this.lookIn) {
+      const v = this.lookIn.sample(t, LOOK_KEYS); // t: 화면 시간 (world.time)
+      if (v) { this.look.yaw = v.yaw; this.look.pitch = v.pitch; this.gaze.yaw = v.eyeYaw; this.gaze.pitch = v.eyePitch; }
+    }
     const P = this.idlePose(t);
     const H = this.held;
     if (H.tap && !H.peek) {
@@ -677,6 +687,8 @@ export class Character {
     const bl = this.blinkT < 0.12 ? 0.1 : 1;
     if (this.blinkT < 0) this.blinkT = 2 + Math.random() * 4;
     for (const e of this.eyes) e.scale.y = bl;
+    // 도형 몸 눈동자: 눈 방향만큼 흰자 위에서 옮김 (yaw +는 고개와 같은 방향 = +x)
+    for (const e of this.eyes) { const p = e.userData.pupil; if (p) { p.position.x = Math.sin(C.eyeYaw || 0) * 0.02; p.position.y = -Math.sin(C.eyePitch || 0) * 0.02; } }
 
     this.spine.updateMatrix();
     for (const k of ['r', 'l']) {

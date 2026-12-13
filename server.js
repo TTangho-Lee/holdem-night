@@ -70,6 +70,10 @@ app.get('/r/:code', page);
 app.use(express.static(CLIENT_DIR, { index: false }));
 app.use('/vendor/three', express.static(path.join(__dirname, 'node_modules/three')));
 app.use('/vendor/socket.io', express.static(path.join(__dirname, 'node_modules/socket.io/client-dist')));
+// 웹캠 시선 추적(시험판)의 얼굴 인식: 이 서버에서 받음 (외부 CDN에 요청하지 않음). 모델 파일은 client/vendor/mediapipe 에 들어 있음
+const MP_DIR = path.join(__dirname, 'node_modules/@mediapipe/tasks-vision');
+app.get('/vendor/mediapipe/vision_bundle.mjs', (req, res) => res.sendFile(path.join(MP_DIR, 'vision_bundle.mjs')));
+app.use('/vendor/mediapipe/wasm', express.static(path.join(MP_DIR, 'wasm')));
 const server = http.createServer(app);
 // 예전: cors origin '*' (아무 사이트에서나 접속 가능). 이제 같은 사이트 또는 HN_ALLOWED_ORIGINS만 허용.
 // 웹소켓은 CORS 대상이 아니라서 연결 요청마다 Origin을 직접 확인함
@@ -832,11 +836,13 @@ io.on('connection', socket => {
   });
 
   let lastLook = 0;
-  socket.on('look', ({ yaw, pitch } = {}) => {
+  socket.on('look', ({ yaw, pitch, ey, ep } = {}) => {
     if (!room || seat < 0 || Date.now() - lastLook < 80) return;
     lastLook = Date.now();
-    const c = v => Math.max(-1.5, Math.min(1.5, Number(v) || 0));
-    socket.to(room.code).volatile.emit('look', { seat, yaw: c(yaw), pitch: c(pitch) });
+    const c = (v, m = 1.5) => Math.max(-m, Math.min(m, Number(v) || 0));
+    const msg = { seat, yaw: c(yaw), pitch: c(pitch) };
+    if (ey !== undefined || ep !== undefined) { msg.ey = c(ey, 0.5); msg.ep = c(ep, 0.5); } // 눈동자 방향 (웹캠 시선 추적을 켠 사람만)
+    socket.to(room.code).volatile.emit('look', msg);
   });
 
   // 리바인 (칩을 다 잃었을 때). decline: 이번엔 안 함 (관전하며 나중에 다시 가능)

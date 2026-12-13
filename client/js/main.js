@@ -5,6 +5,7 @@ import { handLabel, cardChip } from './handeval.js';
 import { connect, inviteUrl, roomFromLocation, goToRoom, showRoom, showLobby, lobbyUrl, isLoopbackPage, SERVER_ORIGIN, REMOTE } from './net.js';
 import { PROTOCOL, APP_VERSION } from './version.js';
 import { parseInvite, makeInviteLink, serverLabel } from './invite.js';
+import { HeadTracker, cameraSupport } from './headtrack.js';
 
 const $ = s => document.querySelector(s);
 const world = new World($('#c'));
@@ -44,7 +45,8 @@ function checkFps(now) {
     }
   }
 }
-(function loop(now) { if (!world.manual) world.render(); checkFps(now || 0); requestAnimationFrame(loop); })(); // manual: 검수 녹화 시 프레임을 직접 진행
+let camTick = () => {}; // 웹캠 시선 추적 (아래 '시점' 부분에서 채움)
+(function loop(now) { camTick(now || performance.now()); if (!world.manual) world.render(); checkFps(now || 0); requestAnimationFrame(loop); })(); // manual: 검수 녹화 시 프레임을 직접 진행
 
 // ---------- 로비 ----------
 const COLORS = ['#3a6ea5', '#b3302a', '#2f7d4a', '#7a3fa0', '#c98a1a', '#2a2a2e', '#d0d0d0', '#1f8a8a'];
@@ -329,7 +331,7 @@ socket.on('act', ev => {
   world.playAction(ev);
 });
 socket.on('gesture', ({ seat, type, on }) => world.gesture(seat, type, on));
-socket.on('look', ({ seat, yaw, pitch }) => world.setLook(seat, yaw, pitch));
+socket.on('look', ({ seat, yaw, pitch, ey, ep }) => world.setLook(seat, yaw, pitch, ey || 0, ep || 0));
 socket.on('ceremony', ({ seat, type }) => { if (seat !== mySeat) world.ceremony(seat, type); });
 socket.on('handEnd', res => {
   if (!res || !state) return;
@@ -799,6 +801,7 @@ const canvas = $('#c');
 canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, id: e.pointerId, moved: 0 }; canvas.setPointerCapture(e.pointerId); });
 canvas.addEventListener('pointermove', e => {
   if (!drag || e.pointerId !== drag.id) return;
+  if (cam.on) { drag.moved += Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y); drag.x = e.clientX; drag.y = e.clientY; return; } // 카메라 시선 중엔 고개가 시야를 정함
   const k = 0.0045;
   look.yaw = Math.max(-1.3, Math.min(1.3, look.yaw + (e.clientX - drag.x) * k));
   look.pitch = Math.max(-0.55, Math.min(0.45, look.pitch - (e.clientY - drag.y) * k));
@@ -811,11 +814,70 @@ canvas.addEventListener('pointermove', e => {
 });
 const endDrag = e => {
   if (drag && drag.moved < 8 && e && e.pointerType !== 'mouse') tapTip = { ndc: { x: (e.clientX / innerWidth) * 2 - 1, y: -(e.clientY / innerHeight) * 2 + 1 }, until: performance.now() + 2500 };
-  if (drag) socket.emit('look', look); drag = null;
+  if (drag && !cam.on) socket.emit('look', look); drag = null;
 };
 canvas.addEventListener('pointerup', endDrag);
 canvas.addEventListener('pointercancel', endDrag);
-canvas.addEventListener('dblclick', () => { look.yaw = 0; look.pitch = 0; const ch = world.selfChar(); if (ch) { ch.look.yaw = 0; ch.look.pitch = 0; } socket.emit('look', look); });
+canvas.addEventListener('dblclick', () => { if (cam.on) { cam.recenter(); return; } look.yaw = 0; look.pitch = 0; const ch = world.selfChar(); if (ch) { ch.look.yaw = 0; ch.look.pitch = 0; } socket.emit('look', look); });
+
+// ---------- 시점 (웹캠 시선 추적, 시험판) ----------
+// 카메라로 고개 방향을 읽어 위의 look 값을 대신 채움 (드래그와 같은 값·같은 범위라 카드 보기·보드 보기·동작의 고개 움직임은 그대로 위에 더해짐)
+// 영상은 이 기기 안에서만 처리하고 서버로는 각도 숫자(고개 yaw·pitch, 눈동자 ey·ep)만 0.1초마다 보냄
+// 게임 쪽 부호: look.yaw + 는 캐릭터의 왼쪽(드래그를 오른쪽으로 끌 때), look.pitch + 는 아래 → 사용자 기준 값(오른쪽 +, 위 +)을 바꿔 넣음
+const YAW_SIGN = -1;
+const cam = new HeadTracker({ onState: (s, info) => camState(s, info) });
+let camSent = 0, camLast = null;
+try { const sv = Number(localStorage.getItem('hn_camSens')); if (sv >= 4 && sv <= 14) cam.set({ sens: sv }); } catch (e) {}
+$('#camSens').value = cam.mapper.opt.sens;
+const CAM_TXT = { starting: '카메라 켜는 중…', loading: '얼굴 인식 준비 중…', calibrating: '화면 정면을 봐 주세요', tracking: '카메라 시선 켜짐', noface: '얼굴을 찾는 중…' };
+const CAM_ERR = {
+  insecure: '카메라는 https 주소나 이 컴퓨터(localhost)로 연 화면에서만 쓸 수 있어요',
+  nodevice: '이 브라우저에서는 카메라를 쓸 수 없어요', old: '이 브라우저에서는 카메라 시선을 쓸 수 없어요',
+  denied: '카메라 사용이 막혀 있어요. 주소창 왼쪽 아이콘에서 카메라를 허용해 주세요', nocamera: '카메라를 찾지 못했어요',
+  camera: '카메라를 켜지 못했어요. 다른 앱이 카메라를 쓰고 있을 수 있어요', model: '얼굴 인식을 불러오지 못했어요', worker: '얼굴 인식을 불러오지 못했어요',
+  slow: '화면이 느려져서 카메라 시선을 껐어요. 다시 마우스 드래그로 돌려요',
+};
+function camState(s, info) {
+  const on = s !== 'off' && s !== 'error';
+  $('#camPill').classList.toggle('hidden', !on);
+  $('#camPill').classList.toggle('live', s === 'tracking');
+  $('#camTxt').textContent = CAM_TXT[s] || '';
+  $('#camBtn').textContent = on ? '📷 카메라 시선 끄기' : '📷 고개로 시야 돌리기 (시험)';
+  if (s === 'error') toast(CAM_ERR[info] || CAM_ERR.camera, true);
+  if (info === 'slower') toast('화면이 조금 느려서 얼굴 인식 횟수를 줄였어요');
+  if (!on) { look.yaw = 0; look.pitch = 0; const ch = world.selfChar(); if (ch) { ch.look.yaw = 0; ch.look.pitch = 0; ch.gaze.yaw = 0; ch.gaze.pitch = 0; } setTimeout(() => socket.emit('look', { ...look, ey: 0, ep: 0 }), 120); } // 서버가 0.08초 안에 온 두 번째 값을 버리므로 조금 뒤에 보냄
+}
+camTick = now => {
+  if (!cam.on) return;
+  const v = cam.sample(now);
+  if (!v) return;
+  look.yaw = Math.max(-1.3, Math.min(1.3, YAW_SIGN * v.yaw));
+  look.pitch = Math.max(-0.55, Math.min(0.45, -v.pitch));
+  const ey = YAW_SIGN * v.eyeYaw, ep = -v.eyePitch;
+  const ch = world.selfChar();
+  if (ch) { ch.look.yaw = look.yaw; ch.look.pitch = look.pitch; ch.gaze.yaw = ey; ch.gaze.pitch = ep; }
+  // 0.1초마다, 달라졌을 때만 보냄 (가만히 있으면 안 보냄)
+  if (now - camSent >= 100) {
+    const m = { yaw: +look.yaw.toFixed(3), pitch: +look.pitch.toFixed(3), ey: +ey.toFixed(3), ep: +ep.toFixed(3) };
+    if (!camLast || Object.keys(m).some(k => Math.abs(m[k] - camLast[k]) > 0.002)) { socket.emit('look', m); camLast = m; camSent = now; }
+  }
+}
+let camConsent = false; try { camConsent = localStorage.getItem('hn_camConsent') === '1'; } catch (e) {}
+$('#camBtn').onclick = () => {
+  $('#menu').classList.add('hidden');
+  if (cam.on) { cam.stop(); return; }
+  const sup = cameraSupport();
+  if (sup !== 'ok') { toast(CAM_ERR[sup], true); return; }
+  if (!camConsent) { $('#camModal').classList.remove('hidden'); return; }
+  cam.start();
+};
+$('#camYes').onclick = () => { camConsent = true; try { localStorage.setItem('hn_camConsent', '1'); } catch (e) {} $('#camModal').classList.add('hidden'); cam.start(); };
+$('#camNo').onclick = () => $('#camModal').classList.add('hidden');
+$('#camOff').onclick = () => cam.stop();
+$('#camCenter').onclick = () => cam.recenter();
+$('#camTxt').onclick = () => $('#camPill').classList.toggle('open');
+$('#camSens').oninput = e => { const v = Number(e.target.value); cam.set({ sens: v }); try { localStorage.setItem('hn_camSens', String(v)); } catch (er) {} };
+window.__cam = cam; // 검수용
 
 // 창 전환·탭 숨김 때 누르고 있던 카드 보기/보드 보기 해제 (키를 뗀 신호를 못 받으므로)
 window.addEventListener('blur', () => { setPeek(false); setBoard(false); });

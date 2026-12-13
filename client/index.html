@@ -65,6 +65,19 @@
     <button id="invClose" class="ghost">닫기</button>
   </div>
 </div>
+<div id="camModal" class="hidden">
+  <div class="panel">
+    <h2>고개로 시야 돌리기 (시험판)</h2>
+    <ul class="camList">
+      <li>웹캠으로 얼굴 방향을 읽어, 고개를 조금 돌리면 게임 속 시야가 크게 돌아가요</li>
+      <li>영상은 이 기기 안에서만 처리돼요. 저장하거나 서버·다른 사람에게 보내지 않아요</li>
+      <li>다른 사람에게는 내 캐릭터의 고개·눈 방향 각도만 전해져요</li>
+      <li>켜져 있는 동안 화면 오른쪽 위에 표시가 뜨고, 언제든 끌 수 있어요</li>
+    </ul>
+    <button id="camYes" class="primary">카메라 켜기</button>
+    <button id="camNo" class="ghost">취소</button>
+  </div>
+</div>
 <div id="verModal" class="hidden">
   <div class="panel">
     <h2>게임 버전이 서버와 달라요</h2>
@@ -99,6 +112,7 @@
   <div id="menu" class="hidden">
     <button id="soundBtn">🔊 소리 켜짐</button>
     <button id="qualityBtn">🎨 화질</button>
+    <button id="camBtn">📷 고개로 시야 돌리기 (시험)</button>
     <button id="awayBtn">☕ 자리비움</button>
     <button id="standBtn" class="hidden">🚶 일어나기</button>
     <button id="pauseBtn" class="hidden">⏸ 일시정지</button>
@@ -169,6 +183,9 @@
         <button id="foldBtn" class="act fold">폴드</button>
       </div>
     </div>
+  </div>
+  <div id="camPill" class="hidden"><i></i><button id="camTxt" title="설정 열기">카메라 시선</button><button id="camOff" title="카메라 끄기">끄기</button>
+    <div id="camMore"><button id="camCenter">정면 다시 맞추기</button><label>감도<input id="camSens" type="range" min="4" max="14" step="1"></label><small>고개를 조금만 돌려도 크게 돌아가요. 더블클릭해도 정면을 다시 맞춰요</small></div>
   </div>
   <div id="reticle"></div>
   <div id="gazeTip" class="hidden"></div>

@@ -39,7 +39,8 @@ function assetsOf(html) {
     const room = await get('/r/ABCD');
     ok(room.status === 200 && room.body.includes('<base href="/">'), '/r/ABCD 화면은 사이트 맨 위 기준으로 파일을 읽음 (<base>)');
     const { list, map } = assetsOf(room.body);
-    for (const u of [...list, map.three, map['three/addons/'] + 'loaders/FBXLoader.js', 'js/net.js', 'avatars/Male_Adult_09/thumb.jpg', 'og.png']) {
+    for (const u of [...list, map.three, map['three/addons/'] + 'loaders/FBXLoader.js', 'js/net.js', 'avatars/Male_Adult_09/thumb.jpg', 'og.png',
+      'js/headtrack-worker.js', 'vendor/mediapipe/vision_bundle.mjs', 'vendor/mediapipe/wasm/vision_wasm_module_internal.js', 'vendor/mediapipe/wasm/vision_wasm_module_internal.wasm', 'vendor/mediapipe/face_landmarker.task']) {
       const r = await get('/' + u.replace(/^\.\//, ''));
       ok(r.status === 200, `웹 화면 파일 ${u}`);
     }
@@ -62,7 +63,7 @@ function assetsOf(html) {
     const html = fs.readFileSync(path.join(OUT, 'index.html'), 'utf8');
     ok(!/(?:href|src)="\//.test(html) && !html.includes('"/vendor'), '화면 HTML 에 사이트 기준(/로 시작) 경로가 없음 → file://, capacitor:// 에서도 열림');
     const { list, map } = assetsOf(html);
-    const missing = [...list, map.three].filter(u => !fs.existsSync(path.join(OUT, u)));
+    const missing = [...list, map.three, 'vendor/mediapipe/vision_bundle.mjs', 'vendor/mediapipe/wasm/vision_wasm_module_internal.wasm', 'vendor/mediapipe/face_landmarker.task'].filter(u => !fs.existsSync(path.join(OUT, u)));
     ok(!missing.length, '화면이 부르는 파일이 묶음에 다 있음' + (missing.length ? ': ' + missing.join(', ') : ''));
     // 모든 모듈의 import 를 따라가 파일이 다 있는지
     const IMPORT_RE = /(?:import|export)\s[^'"]*?from\s*['"]([^'"]+)['"]|import\s*['"]([^'"]+)['"]/g;

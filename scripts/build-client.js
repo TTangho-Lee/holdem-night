@@ -62,6 +62,9 @@ const threeFiles = collectThree();
 for (const rel of threeFiles) copy(path.join(THREE, rel), path.join(OUT, 'vendor/three', rel));
 copy(path.join(THREE, 'LICENSE'), path.join(OUT, 'vendor/three/LICENSE'));
 copy(path.join(SOCKET_IO, 'socket.io.min.js'), path.join(OUT, 'vendor/socket.io/socket.io.min.js'));
+// 웹캠 시선 추적(시험판)의 얼굴 인식: 작업자 스레드용 묶음 + wasm (모델 파일은 client/vendor/mediapipe 에 있어 위에서 이미 복사됨)
+const MP = path.join(ROOT, 'node_modules/@mediapipe/tasks-vision');
+for (const f of ['vision_bundle.mjs', 'wasm/vision_wasm_module_internal.js', 'wasm/vision_wasm_module_internal.wasm', 'LICENSE']) copy(path.join(MP, f), path.join(OUT, 'vendor/mediapipe', f));
 fs.writeFileSync(path.join(OUT, 'server-config.js'),
   `// npm run build:client 이 만든 파일. 비어 있으면 앱이 window.HN_SERVER_URL 을 먼저 정해야 함\nwindow.HN_SERVER_URL = window.HN_SERVER_URL || ${JSON.stringify(server)};\n`);
 

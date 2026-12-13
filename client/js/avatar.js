@@ -258,6 +258,11 @@ export class AvatarBody {
     const headQ = (f, bone) => rq.clone().multiply(qLean).multiply(_q2.setFromEuler(_e.set(C.headPitch * f, C.headYaw * f, C.headRoll * f, 'YXZ'))).multiply(this.restRel.get(bone));
     setWorldQuat(B.Neck, headQ(0.4, B.Neck));
     setWorldQuat(B.Head, headQ(1, B.Head));
+    // 눈동자 (웹캠 시선 추적을 켠 사람): 고개 기준으로 눈알 뼈만 조금 더 돌림
+    if ((C.eyeYaw || C.eyePitch) && B.LEye && B.REye) {
+      _q3.setFromEuler(_e.set(C.eyePitch || 0, C.eyeYaw || 0, 0, 'YXZ'));
+      for (const eb of [B.LEye, B.REye]) setWorldQuat(eb, headQ(1, eb).multiply(_q3.clone().multiply(this.restRel.get(eb)).premultiply(this.restRel.get(eb).clone().invert())));
+    }
 
     // 다리: 앉은 자세
     for (const [S, sx] of [['L', 1], ['R', -1]]) {
