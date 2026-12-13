@@ -218,3 +218,4 @@ export class HeadTracker {
 }
 
 export { DEFAULTS };
+export { sensFromPct, DEFAULT_SENS_PCT } from './headtrack-core.js';

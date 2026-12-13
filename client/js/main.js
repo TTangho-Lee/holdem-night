@@ -5,7 +5,7 @@ import { handLabel, cardChip } from './handeval.js';
 import { connect, inviteUrl, roomFromLocation, goToRoom, showRoom, showLobby, lobbyUrl, isLoopbackPage, SERVER_ORIGIN, REMOTE } from './net.js';
 import { PROTOCOL, APP_VERSION } from './version.js';
 import { parseInvite, makeInviteLink, serverLabel } from './invite.js';
-import { HeadTracker, cameraSupport } from './headtrack.js';
+import { HeadTracker, cameraSupport, sensFromPct, DEFAULT_SENS_PCT } from './headtrack.js';
 
 const $ = s => document.querySelector(s);
 const world = new World($('#c'));
@@ -898,8 +898,12 @@ canvas.addEventListener('dblclick', () => { if (cam.on) { cam.recenter(); return
 const YAW_SIGN = -1;
 const cam = new HeadTracker({ onState: (s, info) => camState(s, info) });
 let camSent = 0, camLast = null;
-try { const sv = Number(localStorage.getItem('hn_camSens')); if (sv >= 4 && sv <= 14) cam.set({ sens: sv }); } catch (e) {}
-$('#camSens').value = cam.mapper.opt.sens;
+// 감도 %: 예전 기본(배율 8)에서 시야가 돌아가던 정도를 100% 로 봄. 기본 85%
+// 저장값 hn_camSens2 = %. 예전 저장값(hn_camSens, 배율 4~14)은 기본 감도를 바꾸기 전 값이라 버림 (모두 새 기본 85% 에서 시작)
+let camPct = DEFAULT_SENS_PCT;
+try { const v2 = Number(localStorage.getItem('hn_camSens2')); if (v2 >= 40 && v2 <= 150) camPct = v2; } catch (e) {}
+function setCamPct(p) { camPct = Math.max(40, Math.min(150, p)); cam.set({ sens: sensFromPct(camPct) }); $('#camSens').value = camPct; $('#camSensV').textContent = camPct + '%'; }
+setCamPct(camPct);
 const CAM_TXT = { starting: '카메라 켜는 중…', loading: '얼굴 인식 준비 중…', calibrating: '화면 정면을 봐 주세요', tracking: '카메라 시선 켜짐', noface: '얼굴을 찾는 중…' };
 const CAM_ERR = {
   insecure: '카메라는 https 주소나 이 컴퓨터(localhost)로 연 화면에서만 쓸 수 있어요',
@@ -961,10 +965,14 @@ $('#camBtn').onclick = () => {
 };
 $('#camYes').onclick = () => { camConsent = true; try { localStorage.setItem('hn_camConsent', '1'); } catch (e) {} $('#camModal').classList.add('hidden'); cam.start(); };
 $('#camNo').onclick = () => $('#camModal').classList.add('hidden');
-$('#camOff').onclick = () => cam.stop();
+// 끄기: 누르는 순간 바로 끔 (버튼을 누른 채 표시 글자가 바뀌어 버튼이 움직여도 놓치지 않게 pointerdown 에서 처리, 키보드는 click)
+function camOffNow(e) { e?.preventDefault?.(); if (!cam.on) return; cam.stop(); $('#camPill').classList.remove('open'); toast('카메라 시선을 껐어요. 메뉴에서 다시 켤 수 있어요'); }
+$('#camOff').addEventListener('pointerdown', e => { if (e.button === 0) camOffNow(e); });
+$('#camOff').addEventListener('click', camOffNow);
 $('#camCenter').onclick = () => cam.recenter();
+$('#camSet').onclick = () => $('#camPill').classList.toggle('open');
 $('#camTxt').onclick = () => $('#camPill').classList.toggle('open');
-$('#camSens').oninput = e => { const v = Number(e.target.value); cam.set({ sens: v }); try { localStorage.setItem('hn_camSens', String(v)); } catch (er) {} };
+$('#camSens').oninput = e => { setCamPct(Number(e.target.value)); try { localStorage.setItem('hn_camSens2', String(camPct)); } catch (er) {} };
 window.__cam = cam; // 검수용
 
 // 창 전환·탭 숨김 때 누르고 있던 카드 보기/보드 보기 해제 (키를 뗀 신호를 못 받으므로)

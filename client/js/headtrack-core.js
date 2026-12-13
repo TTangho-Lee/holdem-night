@@ -25,7 +25,12 @@ export class OneEuro {
 // 배율: 실제 고개를 이만큼(라디안) 돌리면 시야가 끝까지 돌아감. sens 8 = 실제 약 9도에 게임 끝(약 75도) — "고개 10도 → 캐릭터 80도" 느낌
 // (게임 쪽 look.pitch 는 + 가 아래라서 main.js 에서 부호를 바꿔 넣음: 위로 0.55, 아래로 0.45 까지 — 마우스 드래그와 같은 범위)
 export const LOOK_LIMITS = { yawMax: 1.3, pitchUp: 0.55, pitchDown: -0.45 };
-export const DEFAULTS = { sens: 8, dead: 0.02, eyeGain: 1.0 };
+// 감도 %: 같은 고개 각도에서 시야가 예전 기본(배율 8)의 몇 % 만큼 돌아가나. 곡선이 가속이라 배율은 % 의 1/1.6 제곱으로 줄임
+// (배율 7.2 → 고개 3~8도에서 83~86%). 12-13: 너무 확확 돌아간다고 해서 기본 85%
+export const SENS_BASE = 8;
+export const sensFromPct = pct => SENS_BASE * Math.pow(pct / 100, 1 / 1.6);
+export const DEFAULT_SENS_PCT = 85;
+export const DEFAULTS = { sens: sensFromPct(DEFAULT_SENS_PCT), dead: 0.02, eyeGain: 1.0 };
 // 고개 각도 필터 설정 (잡음 섞은 계산으로 맞춤: 카메라 잡음 0.6도 → 가만히 있을 때 0.09도, 초당 30도로 돌릴 때 늦음 약 1도)
 export const HEAD_FILTER = { minCutoff: 0.1, beta: 15, dCutoff: 0.5, vFloor: 0.15 };
 

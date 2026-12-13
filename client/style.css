@@ -353,11 +353,14 @@ body.panelOpen #seatBar { display: none !important; }
 #invLinkRow input { padding: 10px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.4); color: #fff; }
 
 /* 웹캠 시선 추적 (시험판): 켜져 있다는 표시 + 끄기·정면 맞추기·감도 */
-#camPill { position: absolute; top: calc(max(8px, env(safe-area-inset-top)) + 44px); right: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 250px; background: rgba(10,6,4,0.82); border: 1px solid rgba(255,210,120,0.35); border-radius: 14px; padding: 5px 6px 5px 10px; font-size: 13px; pointer-events: auto; z-index: 3; }
+#camPill { position: absolute; top: calc(max(8px, env(safe-area-inset-top)) + 44px); right: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 290px; background: rgba(10,6,4,0.82); border: 1px solid rgba(255,210,120,0.35); border-radius: 14px; padding: 5px 6px 5px 10px; font-size: 13px; pointer-events: auto; z-index: 3; }
 #camPill > i { width: 9px; height: 9px; border-radius: 50%; background: #c9a24a; flex: none; }
 #camPill.live > i { background: #e5484d; box-shadow: 0 0 0 3px rgba(229,72,77,0.25); }
-#camTxt { background: none; padding: 2px 0; color: #f3e6cf; flex: 1; text-align: left; white-space: nowrap; }
-#camOff { background: rgba(255,255,255,0.1); padding: 4px 10px; border-radius: 9px; font-weight: 700; }
+#camTxt { padding: 2px 0; color: #f3e6cf; flex: 1; text-align: left; white-space: nowrap; }
+#camSet { background: rgba(255,255,255,0.1); padding: 4px 9px; border-radius: 9px; }
+#camPill.open #camSet { background: rgba(255,210,120,0.3); }
+#camOff { background: #8e2a22; color: #fff; padding: 4px 10px; border-radius: 9px; font-weight: 700; }
+#camOff:active { background: #b8372d; }
 #camMore { display: none; width: 100%; flex-direction: column; gap: 6px; padding: 4px 4px 4px 0; }
 #camPill.open #camMore { display: flex; }
 #camMore button { background: rgba(255,255,255,0.08); padding: 7px; border-radius: 9px; }
