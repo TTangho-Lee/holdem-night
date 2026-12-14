@@ -71,3 +71,58 @@ export function parseInvite(input, { self = '', extra = [], room: roomHint = nul
 export function serverLabel(origin) {
   try { return new URL(origin).host; } catch (e) { return ''; }
 }
+
+// ---------- 같은 와이파이 주소 · 집 PC 서버의 주소 알림판 (안드로이드 앱 시작 화면과 PC 앱 로비가 같이 씀) ----------
+const LAN_RE = /^http:\/\/(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::(\d{1,5}))?$/;
+
+// 내부 네트워크 주소(10.x, 172.16~31.x, 192.168.x)의 http 이면 true
+export function isLanOrigin(origin) {
+  const m = LAN_RE.exec(String(origin || ''));
+  if (!m) return false;
+  const o = m.slice(1, 5).map(Number);
+  if (o.some(n => n > 255) || (m[5] && +m[5] > 65535)) return false;
+  return o[0] === 10 || (o[0] === 192 && o[1] === 168) || (o[0] === 172 && o[1] >= 16 && o[1] <= 31);
+}
+
+// 집 PC 서버의 주소 알림판: https://gist.github.com/<아이디>/<번호> (번호는 16진수)
+const BOARD_RE = /^https:\/\/gist\.github\.com\/(?:[A-Za-z0-9-]{1,39}\/)?([0-9a-f]{20,40})\/?$/;
+export function boardId(url) {
+  const m = BOARD_RE.exec(String(url || '').split('#')[0]);
+  return m ? m[1] : null;
+}
+export const boardApi = id => /^[0-9a-f]{20,40}$/.test(id) ? `https://api.github.com/gists/${id}` : null;
+
+// 알림판(Gist API 응답)에서 지금 서버 주소를 꺼냄. 터널 주소나 같은 와이파이 주소만 받음 (알림판을 누가 고쳐도 다른 사이트로는 안 감)
+export function serverFromBoard(gist) {
+  const files = gist && typeof gist === 'object' && gist.files && typeof gist.files === 'object' ? Object.values(gist.files) : [];
+  for (const f of files) {
+    const text = f && typeof f.content === 'string' ? f.content.slice(0, 20000) : '';
+    const all = [...text.matchAll(/<!--\s*hn-server:\s*(\S+)\s*-->/g)];
+    const m = all[all.length - 1];
+    if (!m) continue;
+    let origin; try { origin = new URL(m[1]).origin; } catch (e) { continue; }
+    const srv = allowedServer(m[1], { self: '', extra: isLanOrigin(origin) ? [origin] : [] });
+    if (srv) return srv;
+  }
+  return null;
+}
+
+// PC 앱의 '집 서버로 들어가기': 넣은 글 → 들어갈 서버 주소 (알림판이면 지금 주소를 읽어 옴). 결과 { url } 또는 { error }
+export async function resolveHome(text, fetchJson) {
+  const v = String(text || '').trim();
+  const m = v.match(/https?:\/\/[^\s"'<>]+/i);
+  if (!m) return { error: 'bad' };
+  const id = boardId(m[0]);
+  if (id) {
+    let gist;
+    try { gist = await fetchJson(boardApi(id)); } catch (e) { return { error: 'board' }; }
+    const srv = serverFromBoard(gist);
+    return srv ? { url: srv } : { error: 'noServer' };
+  }
+  let u; try { u = new URL(m[0].replace(/\/+$/, '')); } catch (e) { return { error: 'bad' }; }
+  const origin = u.origin;
+  if (u.username || u.password || u.search || u.hash || (u.pathname !== '/' && u.pathname !== '')) return { error: 'bad' };
+  if (isLanOrigin(origin)) return { url: origin };
+  if (allowedServer(origin) || (u.protocol === 'https:' && !u.port && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(u.hostname))) return { url: origin };
+  return { error: 'bad' };
+}

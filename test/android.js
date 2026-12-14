@@ -72,8 +72,11 @@ const ok = (c, msg) => { n++; if (c) console.log('  ✓ ' + msg); else { fails++
   ok(serverFromBoard(md('http://192.168.0.7:3000')) === 'http://192.168.0.7:3000', '알림판의 같은 와이파이 주소');
   ok(serverFromBoard(md('https://evil.example.com')) === null && serverFromBoard(md('javascript:alert(1)')) === null, '알림판에 다른 사이트가 적혀 있으면 안 감');
   ok(serverFromBoard({ files: { a: { content: '주소 없음' } } }) === null && serverFromBoard(null) === null && serverFromBoard({ files: 'x' }) === null, '주소 줄이 없거나 이상한 응답');
-  const runSrc = fs.readFileSync(path.join(ROOT, 'home-server/run.cjs'), 'utf8');
-  ok(runSrc.includes('<!-- hn-server: ${url} -->'), '집 PC 실행기가 앱이 읽는 형식 그대로 알림판에 씀');
+  // 집 PC 실행기·PC 앱이 알림판에 쓰는 글(src/board.cjs)을 앱이 그대로 읽음
+  const { boardText } = require('../src/board.cjs');
+  const written = { files: { 'holdem-night.md': { content: boardText('https://home-pc.trycloudflare.com') } } };
+  ok(serverFromBoard(written) === 'https://home-pc.trycloudflare.com', '집 PC 실행기·PC 앱이 알림판에 쓴 글을 앱이 그대로 읽음');
+  ok(fs.readFileSync(path.join(ROOT, 'home-server/run.cjs'), 'utf8').includes("require('../src/board.cjs')") && fs.readFileSync(path.join(ROOT, 'desktop/main.cjs'), 'utf8').includes("require('../src/board.cjs')"), '집 PC 실행기와 PC 앱이 같은 알림판 코드를 씀');
   const html = fs.readFileSync(path.join(LAUNCHER, 'index.html'), 'utf8');
   ok(/connect-src https:\/\/api\.github\.com;?["; ]/.test(html), '시작 화면이 연결할 수 있는 곳은 GitHub API 뿐');
 

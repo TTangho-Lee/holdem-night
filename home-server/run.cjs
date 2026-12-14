@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { fork } = require('child_process');
-const https = require('https');
+const { Board } = require('../src/board.cjs');
 const { TunnelManager, probeUrl } = require('../desktop/tunnel-manager.cjs');
 
 const HERE = __dirname;
@@ -82,6 +82,19 @@ if (process.argv.includes('--status')) {
 }
 
 const cfg = readConfig();
+
+// ---------- 주소 알림판 (GitHub 비밀 Gist): src/board.cjs (PC 앱과 같이 씀) ----------
+function saveBoardId(id) {
+  try { const c = JSON.parse(fs.readFileSync(CONFIG, 'utf8')); c.boardId = id; fs.writeFileSync(CONFIG, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 }); } catch (e) { log('알림판 번호를 설정 파일에 저장하지 못했어요: ' + e.message); }
+}
+let boardUrl = '';
+const board = new Board({
+  token: cfg.boardToken, id: cfg.boardId, ua: 'HoldemNight-HomeServer', log,
+  onId: id => { cfg.boardId = id; saveBoardId(id); },
+  onUrl: url => { boardUrl = url; try { srv?.connected && srv.send({ type: 'board', url }); } catch (e) {} writeStatus(); },
+});
+const postBoard = url => board.post(url);
+
 log(`시작: 모드=${cfg.mode} 포트=${cfg.port}${cfg.publicUrl ? ' 주소=' + cfg.publicUrl : ''}${cfg.password ? ' 서버암호=있음' : ''}`);
 if (cfg.mode === 'fixed' && !cfg.publicUrl) { log('고정 주소 모드인데 publicUrl 이 없어요. node home-server/setup.cjs 로 다시 설정해 주세요'); process.exit(2); }
 
@@ -183,63 +196,6 @@ function startTunnel() {
   tunnel.on('spawn', pid => { try { srv?.connected && srv.send({ type: 'tunnelPid', pid }); } catch (e) {} });
   tunnel.on('log', s => { try { logStream.write('[cloudflared] ' + s + '\n'); } catch (e) {} });
   tunnel.start();
-}
-
-// ---------- 주소 알림판 (GitHub 비밀 Gist) ----------
-// 파일 하나(holdem-night.md)에 지금 주소를 적음. 브라우저로 열면 누를 수 있는 링크로 보이고,
-// 안드로이드 앱은 맨 아래 hn-server 줄을 읽어 새 주소로 바로 들어감 (앱은 trycloudflare·같은 와이파이 주소만 받음)
-const BOARD_FILE = 'holdem-night.md';
-let boardUrl = '', boardPosted = '', boardTimer = null, boardFails = 0;
-function gh(method, p, body) {
-  return new Promise(resolve => {
-    const data = body ? JSON.stringify(body) : null;
-    const req = https.request({ host: 'api.github.com', path: p, method, timeout: 15000, headers: {
-      Authorization: `Bearer ${cfg.boardToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'HoldemNight-HomeServer', 'X-GitHub-Api-Version': '2022-11-28',
-      ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}) } }, res => {
-      let t = ''; res.setEncoding('utf8');
-      res.on('data', c => { if (t.length < 200000) t += c; });
-      res.on('end', () => { let j = null; try { j = JSON.parse(t); } catch (e) {} resolve({ status: res.statusCode, json: j }); });
-    });
-    req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', e => resolve({ status: 0, error: e.message }));
-    if (data) req.write(data);
-    req.end();
-  });
-}
-function boardText(url) {
-  return [
-    '# 홀덤 나잇 서버 주소', '',
-    `지금 주소: [${url}](${url})`, '',
-    `바뀐 시각: ${new Date().toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })} (한국 시간)`, '',
-    '홀덤 나잇 안드로이드 앱에 이 알림판 링크를 한 번 넣어 두면, 주소가 바뀌어도 앱이 알아서 새 주소로 들어가요.', '',
-    `<!-- hn-server: ${url} -->`, '',
-  ].join('\n');
-}
-function saveBoardId(id) {
-  try { const c = JSON.parse(fs.readFileSync(CONFIG, 'utf8')); c.boardId = id; fs.writeFileSync(CONFIG, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 }); } catch (e) { log('알림판 번호를 설정 파일에 저장하지 못했어요: ' + e.message); }
-}
-async function postBoard(url) {
-  if (!cfg.boardToken || url === boardPosted) return;
-  clearTimeout(boardTimer);
-  const files = { [BOARD_FILE]: { content: boardText(url) } };
-  let r = cfg.boardId ? await gh('PATCH', `/gists/${cfg.boardId}`, { files }) : null;
-  if (!r || r.status === 404) {
-    if (r) log('알림판을 찾지 못해서 새로 만들어요');
-    r = await gh('POST', '/gists', { description: '홀덤 나잇 서버 주소 알림판', public: false, files });
-    if (r.status === 201 && r.json && /^[0-9a-f]{20,40}$/.test(r.json.id || '')) { cfg.boardId = r.json.id; saveBoardId(cfg.boardId); }
-  }
-  if (r.status === 200 || r.status === 201) {
-    boardPosted = url; boardFails = 0;
-    boardUrl = (r.json && typeof r.json.html_url === 'string' && /^https:\/\/gist\.github\.com\/[\w-]+\/[0-9a-f]+$/.test(r.json.html_url)) ? r.json.html_url : `https://gist.github.com/${cfg.boardId}`;
-    log(`주소 알림판에 새 주소를 적었어요: ${boardUrl}`);
-    try { srv?.connected && srv.send({ type: 'board', url: boardUrl }); } catch (e) {}
-    writeStatus();
-    return;
-  }
-  boardFails++;
-  const why = r.status === 401 ? '토큰이 틀렸거나 만료됐어요' : r.status === 403 || r.status === 404 ? '토큰에 Gist 쓰기 권한이 없어요' : `오류 ${r.status || r.error}`;
-  log(`주소 알림판에 적지 못했어요 (${why}). ${boardFails < 10 ? '1분 뒤 다시 해 볼게요' : '그만할게요'}`);
-  if (r.status !== 401 && boardFails < 10) boardTimer = setTimeout(() => postBoard(url), 60000);
 }
 
 // ---------- 지금 상태를 파일로 (다른 창에서 --status 로 보거나, 지금-주소.txt 를 열어 봄) ----------

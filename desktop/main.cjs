@@ -2,14 +2,16 @@
 //   1) 게임 서버(server.js)를 따로 띄움 (포트 3000, 쓰는 중이면 빈 포트)
 //   2) 외부 접속 링크(Cloudflare 빠른 터널)를 엶 → 준비되면 방장 화면의 초대 창 맨 위에 '인터넷' 주소로 나옴
 //   3) 창에 게임 화면(http://127.0.0.1:포트)을 엶 → 방장은 바로 방을 만들고 초대 링크·QR을 보냄
-// 앱을 닫으면 서버와 터널도 같이 꺼짐.
+// 앱을 닫으면 서버와 터널도 같이 꺼짐. 단 '이 PC를 상시 서버로'를 켜면 창을 닫아도 트레이에서 계속 돌고, 로그인할 때 자동으로 켜짐.
+// 로비 맨 위 '집 서버로 들어가기': 집 PC에서 늘 켜 둔 서버(home-server/ 또는 상시 서버로 켠 이 앱)의 주소·알림판 링크를 저장해 두고 이 창에서 엶.
 // 개발 중 실행: npm run app   /   설치 파일: npm run dist:win · dist:mac (desktop/README.md)
 'use strict';
-const { app, BrowserWindow, utilityProcess, session, shell, dialog, Menu } = require('electron');
+const { app, BrowserWindow, utilityProcess, session, shell, dialog, Menu, Tray, nativeImage, powerSaveBlocker, safeStorage, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const net = require('net');
 const { TunnelManager } = require('./tunnel-manager.cjs');
+const { Board } = require('../src/board.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const PREFERRED_PORT = 3000;
@@ -19,18 +21,51 @@ let win = null, srv = null, tunnel = null, port = 0;
 let others = 0;          // 다른 기기에서 접속한 수 (서버가 알려 줌)
 let quitting = false, closeOk = false, srvRestarts = 0;
 let logStream = null;
+let tray = null, sleepBlock = -1, startHidden = false, board = null, boardErr = '', homeErr = '', trayTipShown = false;
+// 로그인할 때 자동으로 켜진 경우: 창을 띄우지 않고 트레이에서만 (윈도는 인자로, 맥은 로그인 항목 정보로 앎)
+const BACKGROUND = process.argv.includes('--hn-background');
+// 집 서버 화면에서 '이 PC 로비로 돌아가기'를 누르면 가는 주소 (실제로는 열지 않고 앱이 가로챔. .invalid 는 어디에도 없는 주소)
+const LOCAL_BACK = 'https://holdem-night.invalid/local';
 
 if (!app.requestSingleInstanceLock()) { app.quit(); }
 // 그래픽 드라이버가 막혀 있는 PC(오래된 노트북 등)에서도 3D 화면이 뜨도록 소프트웨어 WebGL 대체를 허용.
 // 이 창은 우리 게임 주소만 열기 때문에(다른 사이트는 브라우저로 넘김) 낯선 페이지가 이걸 쓸 일은 없음.
 app.commandLine.appendSwitch('enable-unsafe-swiftshader');
-app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+app.on('second-instance', () => showWin());
 
 function log(...a) {
   const s = `${new Date().toISOString()} ${a.join(' ')}\n`;
   if (!app.isPackaged) process.stdout.write(s);
   try { logStream?.write(s); } catch (e) {}
 }
+
+// ---------- 설정 (userData/settings.json) ----------
+// home: 집 서버 칸에 넣은 글(주소나 알림판 링크) · homeUrl: 마지막으로 들어간 집 서버 주소 · alwaysOn: 상시 서버
+// boardTok: 주소 알림판 GitHub 토큰 (이 PC 계정으로 암호화할 수 있으면 암호화) · boardId: 알림판 Gist 번호
+let settings = { home: '', homeUrl: '', alwaysOn: false, boardTok: '', boardEnc: false, boardId: '' };
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+function loadSettings() {
+  try { settings = { ...settings, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; } catch (e) {}
+  if (!HOME_URL_RE.test(settings.homeUrl || '')) settings.homeUrl = '';
+}
+function saveSettings() {
+  try { fs.mkdirSync(app.getPath('userData'), { recursive: true }); fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2), { mode: 0o600 }); }
+  catch (e) { log('설정 저장 실패', e.message); }
+}
+function boardToken() {
+  if (!settings.boardTok) return '';
+  if (!settings.boardEnc) return settings.boardTok;
+  try { return safeStorage.decryptString(Buffer.from(settings.boardTok, 'base64')); } catch (e) { log('알림판 토큰을 풀지 못했어요', e.message); return ''; }
+}
+function setBoardToken(tok) {
+  if (!tok) { settings.boardTok = ''; settings.boardEnc = false; }
+  else if (safeStorage.isEncryptionAvailable()) { settings.boardTok = safeStorage.encryptString(tok).toString('base64'); settings.boardEnc = true; }
+  else { settings.boardTok = tok; settings.boardEnc = false; } // 암호화를 못 쓰는 PC: 이 사용자만 읽을 수 있는 설정 파일에 그대로
+  saveSettings();
+}
+// 집 서버로 받을 주소: https 도메인(포트 없음) 또는 같은 와이파이 주소. 서버(server.js)와 같은 규칙
+const HOME_URL_RE = /^(?:https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}|http:\/\/(?:10|172|192)\.\d{1,3}\.\d{1,3}\.\d{1,3}(?::\d{1,5})?)$/;
+const isHome = u => { try { return !!settings.homeUrl && new URL(u).origin === settings.homeUrl; } catch (e) { return false; } };
 
 // 포트 고르기: 3000이 비었으면 3000 (같은 와이파이 주소가 매번 같게), 아니면 운영체제가 주는 빈 포트
 function free(p) {
@@ -73,10 +108,11 @@ function startServer() {
     let up = false;
     srv.on('message', m => {
       if (!m || typeof m !== 'object') return;
-      if (m.type === 'listening') { up = true; port = m.port; sendTunnel(); resolve(); }
+      if (m.type === 'listening') { up = true; port = m.port; sendTunnel(); sendDesk(); if (board?.url) srv.postMessage({ type: 'board', url: board.url }); resolve(); }
       else if (m.type === 'error') { if (!up) reject(new Error(m.code)); }
-      else if (m.type === 'conns') { others = Math.max(0, m.others | 0); log('다른 기기 접속', others); }
+      else if (m.type === 'conns') { others = Math.max(0, m.others | 0); log('다른 기기 접속', others); updateTray(); }
       else if (m.type === 'tunnelRetry') { log('방장이 외부 링크 다시 시도'); tunnel?.retry(); }
+      else if (m.type === 'deskOp') deskOp(m);
     });
     srv.on('exit', code => {
       log('서버 종료 code=' + code);
@@ -89,6 +125,31 @@ function startServer() {
       } else fatal('게임 서버가 계속 멈춰요', new Error('exit ' + code));
     });
   });
+}
+// 화면(이 PC에서 연 로비)에 보여 줄 앱 설정
+function sendDesk() {
+  if (!srv) return;
+  srv.postMessage({ type: 'desk', home: settings.home, homeErr, board: !!board?.on, boardErr, alwaysOn: settings.alwaysOn, autostart: settings.alwaysOn && app.isPackaged });
+}
+// 로비에서 바꾼 설정 (server.js 가 이 PC에서 연 화면의 요청만 넘겨 줌)
+function deskOp(m) {
+  if (m.op === 'home') {
+    const url = typeof m.url === 'string' && HOME_URL_RE.test(m.url) ? m.url : '';
+    settings.home = typeof m.input === 'string' ? m.input.slice(0, 300) : '';
+    if (url) settings.homeUrl = url;
+    homeErr = '';
+    saveSettings(); buildMenu(); sendDesk();
+    if (url && win && !win.isDestroyed()) { log('집 서버로 들어감', url); win.loadURL(url + '/').catch(e => log('집 서버 열기', e.code || e.message)); }
+  } else if (m.op === 'board') {
+    const tok = typeof m.token === 'string' ? m.token.trim() : '';
+    setBoardToken(tok);
+    boardErr = '';
+    board.setToken(tok, settings.boardId);
+    if (!tok) srv?.postMessage({ type: 'board', url: '' });
+    sendDesk();
+    const t = tunnel?.info();
+    if (tok && t?.state === 'ready' && t.url) board.post(t.url);
+  } else if (m.op === 'alwaysOn') setAlwaysOn(m.on === true);
 }
 function sendTunnel() {
   if (!srv || !tunnel) return;
@@ -105,7 +166,7 @@ function hardenSession() {
   const ses = session.defaultSession;
   // 권한: 카메라(고개로 시야 돌리기), 클립보드 쓰기(링크 복사), 전체 화면, 알림(다른 창을 볼 때 내 차례 알림 — 메뉴에서 끌 수 있음)만. 마이크·위치 등은 거절
   const allowed = (perm, url, details = {}) => {
-    if (!(isGame(url) || isFriendHost(url))) return false;
+    if (!(isGame(url) || isFriendHost(url) || isHome(url))) return false;
     if (perm === 'media') return !(details.mediaTypes || []).includes('audio');
     return ['clipboard-sanitized-write', 'fullscreen', 'pointerLock', 'notifications'].includes(perm);
   };
@@ -120,7 +181,8 @@ function createWindow() {
     icon: path.join(__dirname, 'build', 'icon.png'),
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false },
   });
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => { if (!startHidden) win.show(); });
+  win.on('session-end', () => { quitting = true; }); // 윈도 로그아웃·종료 때는 트레이로 숨기지 않고 끔
   // 다른 창을 보는 중 내 차례가 오면 게임 화면이 탭 제목을 '🔔 내 차례예요!'로 깜빡임 → 작업 표시줄의 앱도 깜빡이게 (창으로 돌아오면 멈춤)
   win.on('page-title-updated', (e, t) => { if (/^(🔔|⏰)/.test(t) && !win.isFocused()) win.flashFrame(true); });
   win.on('focus', () => win.flashFrame(false));
@@ -128,14 +190,25 @@ function createWindow() {
   // 새 창은 열지 않고 http(s) 링크는 평소 브라우저로
   wc.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   wc.on('will-navigate', (e, url) => {
-    if (isGame(url) || isFriendHost(url)) return;
+    if (url === LOCAL_BACK) { e.preventDefault(); if (port) loadGame().catch(er => log('이 PC 로비', er.message)); return; }
+    if (isGame(url) || isFriendHost(url) || isHome(url)) return;
     e.preventDefault();
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
   });
   wc.on('will-attach-webview', e => e.preventDefault());
+  // 집 서버가 꺼져 있으면: 안내 화면 + 이 PC 로비로 돌아가는 링크
+  wc.on('did-fail-load', (e, code, desc, url, isMain) => {
+    if (!isMain || code === -3 || isGame(url) || !/^https?:/.test(url)) return;
+    log('화면 열기 실패', code, desc, url);
+    if (isHome(url)) {
+      homeErr = 'fail'; sendDesk();
+      showStatus('집 서버에 들어가지 못했어요', '집 PC가 켜져 있고 서버가 돌고 있는지 확인해 주세요. 주소가 바뀌었다면 주소 알림판 링크를 넣어 두면 알아서 따라가요.', true);
+    } else showStatus('그 서버에 들어가지 못했어요', '방장 PC 앱이 켜져 있는지, 링크가 지금 것인지 확인해 주세요.', true);
+  });
   // 창을 닫으면 서버도 꺼짐 → 친구가 접속해 있으면 한 번 물어봄
   win.on('close', e => {
     log('창 닫기 요청, 다른 기기', others);
+    if (settings.alwaysOn && !quitting && !closeOk) { e.preventDefault(); hideToTray(); return; }
     if (!needConfirm()) return;
     e.preventDefault();
     confirmQuit();
@@ -157,10 +230,10 @@ function confirmQuit() {
   }).then(r => { asking = false; if (r.response === 0) { closeOk = true; app.quit(); } });
 }
 
-function showStatus(msg, detail = '') {
+function showStatus(msg, detail = '', back = false) {
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const html = `<!doctype html><meta charset="utf-8"><title>${TITLE}</title><body style="margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0a0605;color:#f3e9d8;font-family:system-ui,sans-serif">
-<h1 style="font-weight:600">Hold'em <span style="color:#e2c478">Night</span></h1><p>${esc(msg)}</p><p style="opacity:.6;max-width:520px;text-align:center;font-size:14px">${esc(detail)}</p></body>`;
+<h1 style="font-weight:600">Hold'em <span style="color:#e2c478">Night</span></h1><p>${esc(msg)}</p><p style="opacity:.6;max-width:520px;text-align:center;font-size:14px">${esc(detail)}</p>${back && port ? `<p><a href="${esc(gameUrl())}" style="color:#e2c478">이 PC 로비로 돌아가기</a></p>` : ''}</body>`;
   return win?.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html)).catch(() => {}); // 다른 화면으로 넘어가며 끊기는 건 괜찮음
 }
 // 게임 화면 열기. 앞의 안내 화면을 읽던 중이면 '중단됨(-3)'으로 실패할 수 있어서, 실제로 게임 화면이 떴는지 보고 다시 시도
@@ -180,6 +253,7 @@ async function loadGame() {
 }
 function fatal(msg, e) {
   log('오류', msg, e?.stack || e);
+  showWin();
   if (win) showStatus(msg, `앱을 닫았다가 다시 켜 주세요. 계속 그러면 메뉴의 '기록 폴더 열기'에서 holdem-night.log 를 보내 주세요. (${e?.message || e})`);
 }
 
@@ -187,11 +261,13 @@ function buildMenu() {
   const t = [
     ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
     { label: '게임', submenu: [
-      { label: '처음 화면으로', accelerator: 'CmdOrCtrl+R', click: () => port && loadGame().catch(e => log('처음 화면', e.message)) },
+      { label: '처음 화면으로 (이 PC 로비)', accelerator: 'CmdOrCtrl+R', click: () => port && loadGame().catch(e => log('처음 화면', e.message)) },
+      { label: '집 서버로 들어가기', enabled: !!settings.home, click: goHome },
       { label: '인터넷 링크 다시 만들기', click: () => tunnel?.retry() },
+      { label: '이 PC를 상시 서버로 (창을 닫아도 계속)', type: 'checkbox', checked: settings.alwaysOn, click: i => setAlwaysOn(i.checked) },
       { type: 'separator' },
       { label: '기록 폴더 열기', click: () => shell.openPath(app.getPath('logs')) },
-      ...(process.platform === 'darwin' ? [] : [{ type: 'separator' }, { role: 'quit', label: '끝내기' }]),
+      ...(process.platform === 'darwin' ? [] : [{ type: 'separator' }, { label: '끝내기', accelerator: 'CmdOrCtrl+Q', click: quitApp }]),
     ] },
     { role: 'editMenu', label: '편집' },
     { label: '보기', submenu: [{ role: 'togglefullscreen', label: '전체 화면' }, { role: 'resetZoom', label: '원래 크기' }, { role: 'zoomIn', label: '크게' }, { role: 'zoomOut', label: '작게' }, ...(app.isPackaged ? [] : [{ role: 'toggleDevTools' }])] },
@@ -199,9 +275,70 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(t));
 }
 
+// 집 서버로: 이 PC 로비를 ?go=home 으로 열면 화면이 저장된 주소(알림판이면 지금 주소)로 들어감
+function goHome() { if (port && win && !win.isDestroyed()) { showWin(); win.loadURL(gameUrl() + '?go=home').catch(e => log('집 서버로', e.message)); } }
+function showWin() { if (!win || win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+function quitApp() { closeOk = false; if (needConfirm()) { showWin(); confirmQuit(); return; } closeOk = true; app.quit(); }
+function hideToTray() {
+  win?.hide();
+  makeTray();
+  if (!trayTipShown && process.platform === 'win32' && tray) {
+    trayTipShown = true;
+    try { tray.displayBalloon({ title: TITLE, content: '서버는 계속 켜져 있어요. 끄려면 이 아이콘을 눌러 끝내기를 골라 주세요.' }); } catch (e) {}
+  }
+}
+// 상시 서버: 로그인할 때 자동 시작, 창을 닫아도 트레이에서 계속, 켜 둔 동안 PC가 잠들지 않게
+function setAlwaysOn(on) {
+  settings.alwaysOn = !!on; saveSettings();
+  log('상시 서버', on ? '켬' : '끔');
+  if (app.isPackaged) {
+    try { app.setLoginItemSettings({ openAtLogin: !!on, args: ['--hn-background'] }); } catch (e) { log('자동 시작 설정 실패', e.message); }
+  }
+  if (on && sleepBlock < 0) sleepBlock = powerSaveBlocker.start('prevent-app-suspension');
+  if (!on && sleepBlock >= 0) { try { powerSaveBlocker.stop(sleepBlock); } catch (e) {} sleepBlock = -1; }
+  if (on) makeTray(); else if (tray) { showWin(); tray.destroy(); tray = null; }
+  buildMenu(); updateTray(); sendDesk();
+}
+function makeTray() {
+  if (tray) return updateTray();
+  try {
+    let img = nativeImage.createFromPath(path.join(__dirname, 'build', 'icon.png'));
+    img = img.resize({ width: process.platform === 'darwin' ? 18 : 16, height: process.platform === 'darwin' ? 18 : 16 });
+    tray = new Tray(img);
+    tray.setToolTip(TITLE + ' 서버');
+    tray.on('click', showWin);
+    updateTray();
+  } catch (e) { log('트레이 아이콘을 만들지 못했어요', e.message); tray = null; }
+}
+function updateTray() {
+  if (!tray) return;
+  const t = tunnel?.info() || {};
+  const url = t.state === 'ready' ? t.url : '';
+  tray.setToolTip(`${TITLE} 서버${url ? ' · ' + url.replace(/^https:\/\//, '') : ''}${others ? ` · 접속 ${others}명` : ''}`);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '창 열기', click: showWin },
+    { label: url ? '인터넷 주소 복사' : '인터넷 주소 준비 중…', enabled: !!url, click: () => clipboard.writeText(url) },
+    ...(board?.url ? [{ label: '주소 알림판 링크 복사', click: () => clipboard.writeText(board.url) }] : []),
+    { type: 'separator' },
+    { label: '이 PC를 상시 서버로', type: 'checkbox', checked: settings.alwaysOn, click: i => setAlwaysOn(i.checked) },
+    { label: '끝내기', click: quitApp },
+  ]));
+}
+
 app.whenReady().then(async () => {
   try { fs.mkdirSync(app.getPath('logs'), { recursive: true }); logStream = fs.createWriteStream(path.join(app.getPath('logs'), 'holdem-night.log'), { flags: 'w' }); } catch (e) {}
   log(`${TITLE} ${app.getVersion()} 시작 (${process.platform}-${process.arch}, Electron ${process.versions.electron})`);
+  loadSettings();
+  // 로그인할 때 자동으로 켜졌으면 창 없이 트레이에서만 (상시 서버를 꺼 둔 뒤 남은 자동 시작이면 창을 보여 줌)
+  try { startHidden = settings.alwaysOn && (BACKGROUND || (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin)); } catch (e) { startHidden = false; }
+  // 화면이 'PC 앱 창'인지 알 수 있게 (집 서버 화면에서 '이 PC 로비로 돌아가기' 버튼을 보여 줌)
+  app.userAgentFallback = `${app.userAgentFallback} HoldemNightDesktop/${app.getVersion()}`;
+  board = new Board({
+    token: boardToken(), id: settings.boardId, ua: 'HoldemNight-Desktop', log: s => log('[알림판]', s),
+    onId: id => { settings.boardId = id; saveSettings(); },
+    onUrl: url => { boardErr = ''; srv?.postMessage({ type: 'board', url }); sendDesk(); updateTray(); },
+    onError: why => { boardErr = `주소 알림판에 적지 못했어요: ${why}`; sendDesk(); },
+  });
   hardenSession();
   buildMenu();
   createWindow();
@@ -210,11 +347,12 @@ app.whenReady().then(async () => {
     const bin = cloudflaredPath();
     log('cloudflared:', bin);
     tunnel = new TunnelManager({ bin, port, dir: app.getPath('userData') });
-    tunnel.on('state', s => { log('외부 링크 상태', JSON.stringify(s)); sendTunnel(); });
+    tunnel.on('state', s => { log('외부 링크 상태', JSON.stringify(s)); sendTunnel(); updateTray(); if (s.state === 'ready' && s.url) board.post(s.url); });
     tunnel.on('spawn', pid => srv?.postMessage({ type: 'tunnelPid', pid }));
     tunnel.on('log', s => { try { logStream?.write('[cloudflared] ' + s + '\n'); } catch (e) {} });
     await startServer();
     log('게임 서버', gameUrl());
+    if (settings.alwaysOn) setAlwaysOn(true); // 자동 시작·잠들지 않기·트레이를 다시 맞춤 (설치 위치가 바뀌었을 수도)
     // 서버 주소는 정해졌으니 터널을 열고(수 초 걸림) 그동안 화면을 먼저 보여 줌
     tunnel.start();
     await loadGame();
@@ -223,6 +361,8 @@ app.whenReady().then(async () => {
 
 function shutdown() {
   quitting = true;
+  try { board?.stop(); } catch (e) {}
+  try { tray?.destroy(); } catch (e) {}
   try { tunnel?.stop(); } catch (e) {}
   try { srv?.kill(); } catch (e) {}
 }
@@ -230,5 +370,7 @@ app.on('before-quit', e => {
   if (needConfirm()) { e.preventDefault(); confirmQuit(); return; }
   shutdown();
 });
-app.on('window-all-closed', () => app.quit()); // 맥도 창을 닫으면 끝냄 (서버를 계속 켜 두지 않음)
+// 맥도 창을 닫으면 끝냄 (서버를 계속 켜 두지 않음). 상시 서버면 트레이에서 계속
+app.on('window-all-closed', () => { if (!settings.alwaysOn || quitting) app.quit(); });
+app.on('activate', showWin);
 process.on('exit', shutdown);

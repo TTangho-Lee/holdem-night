@@ -612,9 +612,10 @@ io.on('connection', socket => {
   });
 
   // 규격 번호·앱 버전 알림 (화면이 다르면 업데이트 안내). 같은 PC에서 연 방장에겐 같은 와이파이 주소도
-  socket.emit('hello', { pv: PROTOCOL, app: APP_VERSION, lan: lanUrls(socket), list: ROOM_LIST, lock: !!SERVER_PW_HASH, ...(tunnel && fromThisPc(socket) ? { tunnel, board } : {}) });
+  socket.emit('hello', { pv: PROTOCOL, app: APP_VERSION, lan: lanUrls(socket), list: ROOM_LIST, lock: !!SERVER_PW_HASH, ...(tunnel && fromThisPc(socket) ? { tunnel, board, ...(desk ? { desk } : {}) } : {}) });
   // PC 앱: 방장 화면의 '다시 시도' → 앱이 외부 접속 링크(터널)를 새로 엶
   if (tunnel && fromThisPc(socket)) socket.on('tunnelRetry', () => toApp({ type: 'tunnelRetry' }));
+  if (tunnel && fromThisPc(socket)) socket.on('desk', d => deskOp(socket, d));
   appConns();
   socket.once('disconnect', appConns);
 
@@ -1018,7 +1019,31 @@ let tunnel = parentPort || viaFork ? { state: 'starting', url: '', slow: false }
 const TUNNEL_URL_RE = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com$/;
 let tunnelPid = 0; // 앱이 띄운 cloudflared (앱이 갑자기 죽으면 이 서버가 대신 끔)
 let board = ''; // 집 PC 서버의 주소 알림판(GitHub Gist) 링크: 이 PC에서 연 방장 화면에만 보여 줌
+// PC 앱 설정 (Electron 앱만 보냄, 집 PC 서버 실행기는 안 보냄): 이 PC에서 연 화면에만 보여 주고, 바꾸는 요청은 앱으로 넘김
+//   home: 저장해 둔 '집 서버' 주소나 알림판 링크 · homeErr: 들어가지 못한 이유 · board: 이 앱이 주소 알림판에 적는 중(링크는 위 board)
+//   boardErr: 알림판에 못 적은 이유 · alwaysOn: '이 PC를 상시 서버로' 켜짐 · autostart: 로그인하면 자동 시작
+let desk = null;
+const short = (v, n) => typeof v === 'string' ? v.slice(0, n) : '';
+const HOME_URL_RE = /^(?:https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}|http:\/\/(?:10|172|192)\.\d{1,3}\.\d{1,3}\.\d{1,3}(?::\d{1,5})?)$/;
+const BOARD_TOKEN_RE = /^[A-Za-z0-9_]{20,255}$/;
+function deskOp(socket, d) {
+  if (!desk || !fromThisPc(socket) || !d || typeof d !== 'object') return;
+  if (d.op === 'home') {
+    const url = typeof d.url === 'string' && HOME_URL_RE.test(d.url) ? d.url : '';
+    if (d.url && !url) return socket.emit('netinfo', { desk: { ...desk, homeErr: 'bad' } });
+    toApp({ type: 'deskOp', op: 'home', input: short(d.input, 300).trim(), url });
+  } else if (d.op === 'board') {
+    const token = typeof d.token === 'string' ? d.token.trim() : '';
+    if (token && !BOARD_TOKEN_RE.test(token)) return socket.emit('netinfo', { desk: { ...desk, boardErr: '토큰 모양이 아니에요. GitHub에서 받은 토큰 전체를 붙여 넣어 주세요' } });
+    toApp({ type: 'deskOp', op: 'board', token });
+  } else if (d.op === 'alwaysOn') toApp({ type: 'deskOp', op: 'alwaysOn', on: d.on === true });
+}
 function onApp(m) {
+  if (m && m.type === 'desk') {
+    desk = { home: short(m.home, 300), homeErr: short(m.homeErr, 200), board: m.board === true, boardErr: short(m.boardErr, 200), alwaysOn: m.alwaysOn === true, autostart: m.autostart === true };
+    for (const s of io.sockets.sockets.values()) if (fromThisPc(s)) s.emit('netinfo', { desk });
+    return;
+  }
   if (m && m.type === 'tunnelPid' && Number.isInteger(m.pid) && m.pid > 0) { tunnelPid = m.pid; return; }
   if (m && m.type === 'board' && typeof m.url === 'string') {
     board = /^https:\/\/gist\.github\.com\/(?:[A-Za-z0-9-]+\/)?[0-9a-f]{20,40}$/.test(m.url) ? m.url : '';

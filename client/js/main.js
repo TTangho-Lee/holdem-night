@@ -4,7 +4,7 @@ import { PLAYER_AVATARS, avatarsEnabled, QUALITY } from './avatar.js';
 import { handLabel, cardChip } from './handeval.js';
 import { connect, inviteUrl, roomFromLocation, goToRoom, showRoom, showLobby, lobbyUrl, isLoopbackPage, SERVER_ORIGIN, REMOTE } from './net.js';
 import { PROTOCOL, APP_VERSION } from './version.js';
-import { parseInvite, makeInviteLink, serverLabel } from './invite.js';
+import { parseInvite, makeInviteLink, serverLabel, resolveHome } from './invite.js';
 import { HeadTracker, cameraSupport, sensFromPct, DEFAULT_SENS_PCT } from './headtrack.js';
 import { bindCameraSelect, currentCamera } from './camera.js';
 import { isAndroidBrowser, openInApp, autoOpen, appMissing } from './openapp.js';
@@ -487,8 +487,15 @@ let tunnel = null;
 const TUNNEL_RE = /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 let board = ''; // 집 PC 서버의 주소 알림판 (GitHub Gist)
 const BOARD_RE = /^https:\/\/gist\.github\.com\/(?:[A-Za-z0-9-]+\/)?[0-9a-f]{20,40}$/;
+// PC 앱 설정 (Electron 앱으로 띄운 서버를 이 PC에서 열었을 때만): 집 서버 주소, 상시 서버, 주소 알림판
+let desk = null;
 function setNet(h) {
   if (typeof h.board === 'string') board = BOARD_RE.test(h.board) ? h.board : '';
+  if (h.desk && typeof h.desk === 'object') {
+    const d = h.desk;
+    desk = { home: String(d.home || ''), homeErr: String(d.homeErr || ''), board: d.board === true, boardErr: String(d.boardErr || ''), alwaysOn: d.alwaysOn === true, autostart: d.autostart === true };
+    renderHome();
+  }
   if (Array.isArray(h.lan)) lanUrls = h.lan.filter(u => typeof u === 'string' && /^http:\/\/[\d.]+:\d+$/.test(u));
   if (h.tunnel && typeof h.tunnel === 'object') {
     const t = h.tunnel, ready = t.state === 'ready' && TUNNEL_RE.test(t.url || '');
@@ -500,6 +507,68 @@ function setNet(h) {
   if (!$('#inviteModal').classList.contains('hidden')) renderInvite();
 }
 socket.on('netinfo', h => { if (h && typeof h === 'object') setNet(h); });
+// ---------- PC 앱: 이 PC를 상시 서버로 · 주소 알림판 (방장 서버 칸 아래) ----------
+function deskRows() {
+  if (!desk) return '';
+  const on = desk.alwaysOn;
+  const always = `<div class="deskRow">🖥 이 PC를 상시 서버로: <b class="${on ? 'ok' : 'dim'}">${on ? '켜짐' : '꺼짐'}</b> <button id="deskAlways">${on ? '끄기' : '켜기'}</button>
+<div class="dim">${on ? `창을 닫아도 작업 표시줄 아이콘(트레이)에서 계속 돌아요${desk.autostart ? ', 컴퓨터를 켜고 로그인하면 자동으로 켜져요' : ''}. 켜 둔 동안은 PC가 잠들지 않아요` : '켜면 창을 닫아도 서버가 계속 돌고, 로그인할 때 자동으로 켜져요. 친구들이 아무 때나 들어올 수 있어요'}</div></div>`;
+  const brd = desk.board
+    ? `<div class="deskRow">📌 주소 알림판: <b class="ok">연결됨</b> <button id="deskBoardOff">끊기</button>${board ? '' : '<div class="dim">인터넷 주소가 준비되면 알림판에 적어요</div>'}</div>`
+    : `<div class="deskRow">📌 주소 알림판 연결 <span class="dim">(선택)</span><div class="dim">인터넷 주소는 앱을 다시 켤 때마다 바뀌어요. GitHub 토큰(Gist 읽기·쓰기)을 넣어 두면 새 주소를 알림판에 적어서, 친구 앱이 알아서 따라와요</div>
+<div class="tokRow"><input id="deskTok" type="password" maxlength="300" placeholder="GitHub 토큰 붙여 넣기" autocomplete="off" spellcheck="false"><button id="deskBoardOn">연결</button></div></div>`;
+  const err = desk.boardErr ? `<div class="bad">${esc(desk.boardErr)}</div>` : '';
+  return always + brd + err;
+}
+function bindDeskRows(box) {
+  const a = box.querySelector('#deskAlways');
+  if (a) a.onclick = () => { a.disabled = true; socket.emit('desk', { op: 'alwaysOn', on: !desk.alwaysOn }); };
+  const off = box.querySelector('#deskBoardOff');
+  if (off) off.onclick = () => { off.disabled = true; socket.emit('desk', { op: 'board', token: '' }); };
+  const go = box.querySelector('#deskBoardOn'), tok = box.querySelector('#deskTok');
+  if (go && tok) {
+    go.onclick = () => { const v = tok.value.trim(); if (!v) return; go.disabled = true; socket.emit('desk', { op: 'board', token: v }); tok.value = ''; };
+    tok.addEventListener('keydown', e => { if (e.key === 'Enter') go.click(); });
+  }
+}
+
+// ---------- PC 앱: 집 서버로 들어가기 (로비 맨 위) ----------
+// 집 PC에서 늘 켜 둔 서버의 주소나 주소 알림판(GitHub Gist) 링크. 앱이 저장해 두고 다음부터 버튼 하나로 들어감.
+// 알림판이면 지금 주소를 읽어서 들어감 (터널 주소·같은 와이파이 주소만). 직접 넣은 주소는 https 도메인이나 같은 와이파이 주소
+const HOME_ERR = {
+  bad: '서버 주소(https://…)나 주소 알림판 링크(https://gist.github.com/…)를 넣어 주세요',
+  board: '주소 알림판을 읽지 못했어요. 인터넷 연결과 링크를 확인해 주세요',
+  noServer: '알림판에 아직 서버 주소가 없어요. 집 PC 서버가 켜져 있는지 확인해 주세요',
+  fail: '집 서버에 들어가지 못했어요. 집 PC가 켜져 있고 서버가 돌고 있는지 확인해 주세요',
+};
+let homeAuto = new URLSearchParams(location.search).get('go') === 'home';
+if (homeAuto) history.replaceState(null, '', location.pathname);
+function renderHome() {
+  const box = $('#homeBox');
+  if (!desk || !isLoopbackPage()) { box.classList.add('hidden'); return; }
+  if (document.activeElement !== $('#homeIn') && !$('#homeIn').value) $('#homeIn').value = desk.home;
+  $('#homeErr').textContent = desk.homeErr ? (HOME_ERR[desk.homeErr] || desk.homeErr) : '';
+  box.classList.remove('hidden');
+  if (homeAuto && desk.home) { homeAuto = false; $('#homeGo').click(); }
+}
+$('#homeGo').onclick = async () => {
+  const v = $('#homeIn').value.trim();
+  if (!v) { $('#homeErr').textContent = HOME_ERR.bad; return; }
+  $('#homeGo').disabled = true; $('#homeErr').textContent = '';
+  const r = await resolveHome(v, async u => { const res = await fetch(u, { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' }); if (!res.ok) throw new Error(res.status); return res.json(); });
+  $('#homeGo').disabled = false;
+  if (r.error) { $('#homeErr').textContent = HOME_ERR[r.error]; return; }
+  $('#homeGo').textContent = '들어가는 중…';
+  socket.emit('desk', { op: 'home', input: v, url: r.url }); // 앱이 저장하고 그 서버를 이 창에 엶
+  setTimeout(() => { $('#homeGo').textContent = '들어가기'; }, 8000);
+};
+$('#homeIn').addEventListener('keydown', e => { if (e.key === 'Enter') $('#homeGo').click(); });
+// PC 앱 창에서 집 서버(다른 서버)를 보고 있을 때: 이 PC 로비로 돌아가는 버튼 (앱이 이 주소를 가로채서 이 PC 화면을 엶)
+if (/\bHoldemNightDesktop\b/.test(navigator.userAgent) && !isLoopbackPage()) {
+  $('#deskBack').classList.remove('hidden');
+  $('#deskBack').onclick = () => { location.href = 'https://holdem-night.invalid/local'; };
+}
+
 // 로비의 '방장 서버' 칸 (PC 앱으로 띄운 서버를 이 PC에서 열었을 때만)
 function renderHostNet() {
   const box = $('#hostNet');
@@ -515,9 +584,10 @@ function renderHostNet() {
   // 서버 주소 자체(로비): 방을 만들지 않은 친구도 들어와 방 목록에서 고르거나 자기 방을 만들 수 있음
   const srvRow = st === 'ready' ? `<div class="srvLink"><input readonly value="${esc(tunnel.url)}"><button data-copy="${esc(tunnel.url)}">주소 복사</button></div>` : '';
   const boardRow = board ? `<div>📌 주소 알림판: <a href="${esc(board)}" target="_blank" rel="noopener">${esc(board.replace(/^https:\/\//, ''))}</a> <button data-copy="${esc(board)}">복사</button><div class="dim">안드로이드 앱에 이 링크를 한 번 넣어 두면 주소가 바뀌어도 알아서 따라가요</div></div>` : '';
-  box.innerHTML = `<div>🌐 인터넷 주소: ${net}</div>${srvRow}${boardRow}<div>📶 같은 와이파이: ${lan}</div><div class="dim">방을 만들면 초대 링크와 QR이 나와요</div>`;
+  box.innerHTML = `<div>🌐 인터넷 주소: ${net}</div>${srvRow}${boardRow}<div>📶 같은 와이파이: ${lan}</div><div class="dim">방을 만들면 초대 링크와 QR이 나와요</div>${deskRows()}`;
   box.classList.remove('hidden');
   box.querySelectorAll('button[data-copy]').forEach(b => b.onclick = () => navigator.clipboard?.writeText(b.dataset.copy).then(() => toast('복사됨'), () => toast('길게 눌러 복사해 주세요')));
+  bindDeskRows(box);
   const b = $('#tunnelRetry');
   if (b) b.onclick = () => { socket.emit('tunnelRetry'); tunnel.state = 'starting'; renderHostNet(); };
 }

@@ -37,6 +37,7 @@ class TunnelManager extends EventEmitter {
       urlTimeout: 45000,   // 주소가 안 나오면 다시 시작
       probeEvery: 2000,    // 열리는지 확인 간격
       probeGiveUp: 40000,  // 이만큼 확인이 안 돼도 주소는 알림 (slow 표시)
+      probeLate: 300000,   // slow 로 알린 뒤에도 이만큼은 계속 확인해서, 열리면 slow 를 지움 (새 주소가 DNS 에 퍼지는 데 40초 넘게 걸리기도 함)
       backoff: [2000, 5000, 10000, 20000], // 실패 뒤 기다리는 시간
       maxFails: 4,         // 연속 실패가 이만큼이면 failed 로 멈춤
       rateBackoff: [20000, 40000, 60000, 90000, 120000], // Cloudflare 가 잠시 막았을 때(429)는 더 길게 기다림
@@ -127,14 +128,20 @@ class TunnelManager extends EventEmitter {
       let ok = false;
       try { ok = await this.probe(url); } catch (e) { ok = false; }
       if (gen !== this.gen || this.stopped) return;
-      const slow = !ok && Date.now() - t0 >= this.t.probeGiveUp;
-      if (ok || slow) {
-        this.fails = 0;
-        this.log(ok ? `외부 링크 준비됨 ${url}` : `확인이 늦지만 주소를 알림 ${url}`);
-        this.set('ready', { url, slow, error: '', limited: false });
-        return;
+      const late = this.state === 'ready' && this.slow; // 이미 slow 로 알린 뒤 계속 확인하는 중
+      if (late) {
+        if (ok) { this.log(`외부 링크 열림 확인 ${url}`); this.set('ready', { url, slow: false }); return; }
+        if (Date.now() - t0 >= this.t.probeGiveUp + this.t.probeLate) { this.log(`계속 확인이 안 돼서 그만 확인함 ${url}`); return; }
+      } else {
+        const slow = !ok && Date.now() - t0 >= this.t.probeGiveUp;
+        if (ok || slow) {
+          this.fails = 0;
+          this.log(ok ? `외부 링크 준비됨 ${url}` : `확인이 늦지만 주소를 알림 ${url}`);
+          this.set('ready', { url, slow, error: '', limited: false });
+          if (ok) return;
+        }
       }
-      await new Promise(r => this.later(this.t.probeEvery, r));
+      await new Promise(r => this.later(this.state === 'ready' ? this.t.probeEvery * 2 : this.t.probeEvery, r));
     }
   }
 

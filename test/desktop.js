@@ -82,6 +82,24 @@ async function tunnelTests() {
   ok(m.states.filter(s => s.state === 'ready').length === 1, 'ready 는 한 번만 알림');
   m.stop();
 
+  // slow 로 알린 뒤 늦게라도 열리면 slow 를 지움, 끝내 안 열리면 일정 시간 뒤 확인을 멈춤
+  let late = false;
+  m = manager('ok', { probe: async () => late, timing: { ...fast, probeLate: 500 } });
+  m.start();
+  ok(await until(() => m.state === 'ready' && m.info().slow), '(늦게 열리는 주소) 처음엔 slow 로 알림');
+  late = true;
+  ok(await until(() => m.state === 'ready' && !m.info().slow), '그 뒤 열리면 slow 를 지워서 다시 알림');
+  ok(m.states.filter(s => s.state === 'ready').map(s => s.slow).join() === 'true,false', 'ready 알림은 slow 한 번, 열림 한 번');
+  m.stop();
+  let probes = 0;
+  m = manager('ok', { probe: async () => { probes++; return false; }, timing: { ...fast, probeLate: 300 } });
+  m.start();
+  await until(() => m.state === 'ready');
+  await sleep(900);
+  const p1 = probes; await sleep(300);
+  ok(probes === p1 && m.info().slow, '끝내 안 열리면 정해진 시간 뒤 확인을 멈춤 (주소는 slow 로 그대로)');
+  m.stop();
+
   // cloudflared 가 없음
   m = new TunnelManager({ bin: path.join(TMP, 'no-such-cloudflared'), port: 1, dir: TMP, timing: fast });
   const st = [];
@@ -141,6 +159,47 @@ async function serverTests() {
     ok(!msgs.some(m => m.type === 'tunnelRetry'), '터널로 온 화면은 터널 다시 시도를 못 함');
     host.emit('tunnelRetry');
     ok(await until(() => msgs.some(m => m.type === 'tunnelRetry')), '방장 화면의 다시 시도 → 앱에 전달');
+
+    // PC 앱 설정 (집 서버로 들어가기 · 상시 서버 · 주소 알림판): 앱이 desk 를 보내기 전에는 요청을 받지 않음
+    host.emit('desk', { op: 'alwaysOn', on: true });
+    await sleep(150);
+    ok(!msgs.some(m => m.type === 'deskOp'), '앱 설정이 오기 전(집 PC 서버 실행기 등)에는 설정 요청을 넘기지 않음');
+    ok(host.last.hello.desk === undefined, '앱 설정이 없으면 hello 에 desk 없음');
+    srv.send({ type: 'desk', home: 'https://gist.github.com/me/' + 'a'.repeat(32), board: false, alwaysOn: false, autostart: false, extra: 'x' });
+    ok(await until(() => host.last.netinfo?.desk), '앱 설정을 방장 화면에 알림');
+    ok(host.last.netinfo.desk.home.startsWith('https://gist.github.com/') && host.last.netinfo.desk.alwaysOn === false && !('extra' in host.last.netinfo.desk), '앱 설정은 정해진 칸만');
+    await sleep(100);
+    ok(remote.last.netinfo?.desk === undefined, '터널로 온 화면은 앱 설정을 못 받음');
+    const h2 = cl();
+    ok(await until(() => h2.last.hello), '새로 연 화면');
+    ok(h2.last.hello.desk?.home === host.last.netinfo.desk.home, '새로 연 방장 화면 hello 에도 앱 설정');
+    h2.close();
+    const ops = () => msgs.filter(m => m.type === 'deskOp');
+    remote.emit('desk', { op: 'alwaysOn', on: true });
+    remote.emit('desk', { op: 'home', input: 'x', url: 'https://evil.example.com' });
+    remote.emit('desk', { op: 'board', token: 'ghp_' + 'a'.repeat(36) });
+    await sleep(150);
+    ok(ops().length === 0, '터널로 온 화면은 앱 설정을 못 바꿈 (상시 서버·집 서버·알림판 토큰)');
+    host.emit('desk', { op: 'alwaysOn', on: true });
+    ok(await until(() => ops().some(m => m.op === 'alwaysOn' && m.on === true)), '방장 화면의 상시 서버 켜기 → 앱에 전달');
+    host.emit('desk', { op: 'home', input: ' https://home-pc.trycloudflare.com ', url: 'https://home-pc.trycloudflare.com' });
+    ok(await until(() => ops().some(m => m.op === 'home' && m.url === 'https://home-pc.trycloudflare.com' && m.input === 'https://home-pc.trycloudflare.com')), '집 서버로 들어가기 → 앱에 주소와 넣은 글 전달');
+    host.emit('desk', { op: 'home', input: 'http://192.168.0.5:3000', url: 'http://192.168.0.5:3000' });
+    ok(await until(() => ops().some(m => m.op === 'home' && m.url === 'http://192.168.0.5:3000')), '같은 와이파이 집 서버 주소도 전달');
+    const nBefore = ops().length;
+    host.last.netinfo = null;
+    for (const bad of ['javascript:alert(1)', 'http://evil.example.com', 'https://evil.example.com/path', 'https://evil.example.com:8443', 'file:///etc/passwd']) host.emit('desk', { op: 'home', input: bad, url: bad });
+    ok(await until(() => host.last.netinfo?.desk?.homeErr === 'bad'), '이상한 집 서버 주소는 화면에 bad 로 알림');
+    await sleep(100);
+    ok(ops().length === nBefore, '이상한 집 서버 주소는 앱에 넘기지 않음');
+    host.last.netinfo = null;
+    host.emit('desk', { op: 'board', token: 'not a token!' });
+    ok(await until(() => /토큰/.test(host.last.netinfo?.desk?.boardErr || '')), '토큰 모양이 아니면 화면에 알림');
+    host.emit('desk', { op: 'board', token: ' github_pat_' + 'A1b_'.repeat(10) + ' ' });
+    ok(await until(() => ops().some(m => m.op === 'board' && m.token === 'github_pat_' + 'A1b_'.repeat(10))), '알림판 토큰 → 앱에 전달 (앞뒤 공백 지움)');
+    host.emit('desk', { op: 'board', token: '' });
+    ok(await until(() => ops().some(m => m.op === 'board' && m.token === '')), '알림판 끊기 → 앱에 전달');
+    ok(!JSON.stringify(host.last).includes('A1b_A1b_'), '토큰을 화면에 다시 보내지 않음');
 
     remote.close();
     ok(await until(() => msgs.filter(m => m.type === 'conns').pop()?.others === 0), '다른 기기가 나가면 0');

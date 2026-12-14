@@ -197,6 +197,28 @@ const connected = s => until(() => s.connected);
     ok(!!guest.last.needKnock, '초대 없이 입장 요청 가능 (방장 허락은 그대로)');
   } catch (e) { console.error(e); failed++; } finally { all2.forEach(s => s.close()); srv2.kill(); }
 
+  console.log('PC 앱의 집 서버로 들어가기 (resolveHome)');
+  {
+    const G = 'c'.repeat(32);
+    const gist = url => ({ files: { 'holdem-night.md': { content: `지금 주소\n<!-- hn-server: ${url} -->\n` } } });
+    let asked = '';
+    const fetchOk = url => async u => { asked = u; return gist(url); };
+    let h = await inv.resolveHome(`https://gist.github.com/me/${G}`, fetchOk('https://home-pc.trycloudflare.com'));
+    ok(h.url === 'https://home-pc.trycloudflare.com' && asked === `https://api.github.com/gists/${G}`, '알림판 링크 → GitHub 에서 지금 주소를 읽어 들어감');
+    h = await inv.resolveHome(`https://gist.github.com/${G}`, fetchOk('https://evil.example.com'));
+    ok(h.error === 'noServer', '알림판에 터널·같은 와이파이가 아닌 주소가 적혀 있으면 안 들어감');
+    h = await inv.resolveHome(`https://gist.github.com/${G}`, async () => { throw new Error('net'); });
+    ok(h.error === 'board', '알림판을 못 읽으면 board 오류');
+    ok((await inv.resolveHome('https://home-pc.trycloudflare.com/', null)).url === 'https://home-pc.trycloudflare.com', '서버 주소(끝 / 포함) 그대로');
+    ok((await inv.resolveHome('https://holdem.example.com', null)).url === 'https://holdem.example.com', '고정 도메인(https) 서버 주소');
+    ok((await inv.resolveHome('http://192.168.0.10:3000', null)).url === 'http://192.168.0.10:3000', '같은 와이파이 주소');
+    ok((await inv.resolveHome('http://holdem.example.com', null)).error === 'bad', 'https 가 아닌 인터넷 주소는 안 받음');
+    ok((await inv.resolveHome('https://holdem.example.com/r/ABCD#v=1', null)).error === 'bad', '서버 주소가 아닌 링크(경로·#)는 안 받음');
+    ok((await inv.resolveHome('https://a:b@holdem.example.com', null)).error === 'bad', '아이디·암호가 든 주소는 안 받음');
+    ok((await inv.resolveHome('https://holdem.example.com:8443', null)).error === 'bad', '포트가 붙은 https 주소는 안 받음');
+    ok((await inv.resolveHome('그냥 글', null)).error === 'bad', '주소가 없으면 bad');
+  }
+
   console.log(failed ? `\n실패 ${failed}개` : '\n초대 테스트 모두 통과');
   process.exit(failed ? 1 : 0);
 })();

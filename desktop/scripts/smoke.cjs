@@ -35,8 +35,10 @@ async function tunnelOnly() {
   const t = new TunnelManager({ bin: BIN, port, dir });
   t.on('log', s => process.stdout.write('    [cf] ' + s + '\n'));
   const started = Date.now();
-  const st = await new Promise(res => { t.on('state', s => { if (s.state === 'ready' || s.state === 'failed') res(s); }); t.start(); });
-  ok(st.state === 'ready', `인터넷 링크 열림: ${st.url || st.error} (${((Date.now() - started) / 1000).toFixed(1)}초)`);
+  // 새 주소가 DNS 에 퍼지는 데 40초 넘게 걸리기도 함: 앱처럼 주소를 먼저 알리고(slow) 그 뒤 열리면 slow 를 지움 → 그때까지 기다림
+  let first = null;
+  const st = await new Promise(res => { t.on('state', s => { if (s.state === 'ready' && !first) first = s; if ((s.state === 'ready' && !s.slow) || s.state === 'failed') res(s); }); t.start(); setTimeout(() => res(t.info()), 360000); });
+  ok(st.state === 'ready', `인터넷 링크 열림: ${st.url || st.error} (${((Date.now() - started) / 1000).toFixed(1)}초${first?.slow ? ', 처음엔 확인이 늦음' : ''})`);
   ok(!st.slow, '링크로 실제 게임 화면이 열리는 것까지 확인됨');
   if (st.state === 'ready') {
     const a = await httpsGet(st.url + '/');
@@ -78,10 +80,14 @@ async function appRun(exe) {
   const base = await c.evalp(`({ url: location.href, secure: isSecureContext, lobby: !document.querySelector('#lobby').classList.contains('hidden') })`);
   ok(base?.secure && base?.lobby, `첫 화면(로비) 표시, 보안 연결로 인정됨 (${base?.url})`);
   let net = '';
-  for (let i = 0; i < 300; i++) { net = await c.evalp(`document.querySelector('#hostNet').innerText`) || ''; if (/준비됨|못 만들었어요/.test(net)) break; await sleep(1000); }
+  // 확인이 늦으면(늦었어요) 앱이 계속 확인하다 열리면 표시를 지움 → 그때까지 기다림
+  for (let i = 0; i < 420; i++) { net = await c.evalp(`document.querySelector('#hostNet').innerText`) || ''; if ((/준비됨/.test(net) && !/늦었어요/.test(net)) || /못 만들었어요/.test(net)) break; await sleep(1000); }
   console.log('    ' + net.replace(/\n/g, ' | '));
   ok(/준비됨/.test(net), '로비에 인터넷 링크 준비됨 표시');
   ok(!/늦었어요/.test(net), '링크로 게임이 열리는 것까지 확인됨');
+  const desk = await c.evalp(`({ home: !document.querySelector('#homeBox').classList.contains('hidden'), rows: document.querySelector('#hostNet').innerText })`);
+  ok(desk?.home, "로비 맨 위에 '집 서버로 들어가기' 칸");
+  ok(/상시 서버/.test(desk?.rows || '') && /주소 알림판/.test(desk?.rows || ''), "방장 서버 칸에 '이 PC를 상시 서버로'·주소 알림판 연결");
   await c.shot('1-lobby.png');
   const cam = await c.evalp(`navigator.mediaDevices.getUserMedia({ video: true }).then(s => { const l = s.getVideoTracks()[0].label; s.getTracks().forEach(t => t.stop()); return 'ok ' + l; }, e => 'ERR ' + e.name + ' ' + e.message)`);
   console.log('    카메라: ' + cam);
