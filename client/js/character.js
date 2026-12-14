@@ -351,7 +351,7 @@ export class Character {
       rH: this.rest.r.clone().add(v3(sway, Math.max(0, Math.sin(t * 0.29 + this.seed)) * 0.012, Math.sin(t * 0.47 + this.seed) * 0.01)),
       lH: this.rest.l.clone().add(v3(-sway, Math.max(0, Math.sin(t * 0.31 + this.seed * 1.7)) * 0.012, Math.sin(t * 0.41 + this.seed * 2) * 0.01)),
       rPitch: 0, lPitch: this.dealer ? -0.15 : 0, rRoll: 0, lRoll: this.dealer ? (this.deckRoll ?? 2.6) * (1 - (this.noDeck || 0)) + 0.4 * (this.noDeck || 0) : 0, // 딜러 왼손: 손바닥을 위로 돌려 덱을 받치고 손가락이 덱 옆을 감쌈 // 딜러 왼손은 덱을 쥐도록 손바닥을 안쪽·위로
-      rCurl: 0.35 + 0.12 * fid, lCurl: this.dealer ? (this.deckCurl ?? 0.15) + (0.35 - (this.deckCurl ?? 0.15)) * (this.noDeck || 0) : 0.35 - 0.12 * fid, thumb: this.dealer ? 0.3 + 0.3 * Math.max(0, Math.sin(t * 1.1)) : 0, // 딜러는 엄지로 덱 모서리를 만지작
+      rCurl: 0.35 + 0.12 * fid, lCurl: this.dealer ? (this.deckCurl ?? (this.body ? 0.75 : 0.15)) + (0.35 - (this.deckCurl ?? (this.body ? 0.75 : 0.15))) * (this.noDeck || 0) : 0.35 - 0.12 * fid, thumb: this.dealer ? 0.3 + 0.3 * Math.max(0, Math.sin(t * 1.1)) : 0, // 딜러는 엄지로 덱 모서리를 만지작
       cardLift: 0, mugHeld: 0, stand: 0, fwd: 0, shiftZ: 0, shuffle: 0, rShuf: 0, lShuf: 0, rGrip: 0, lGrip: 0, rFist: 0, lFist: 0, rAlign: 0, lAlign: 0, rAxisW: 0, rGuard: 0, lGuard: 0, tap: 0, push: 0, cardPush: 0, cardHide: 0, shiftX: 0, lThumb: 0, rFwd: 0, lFwd: 0,
     };
   }
@@ -613,7 +613,7 @@ export class Character {
         const tap = t0 => Math.exp(-(((u - t0) / 0.035) ** 2)); // 펠트에 닿는 순간
         const kb = this.knockB || [-0.13, 0.06, 0.53], knock = v3(kb[0], TABLE_Y + kb[1] + 0.04 * (1 - Math.max(tap(0.277), tap(0.431))), kb[2]); // 카드 옆 펠트 위 (음료칸이 아니라)
         P.rH = lerpV(lerpV(restR, knock, a), restR, c);
-        P.rCurl = 1; P.lean = 0.1 + 0.08 * a * (1 - c); P.rPitch = (-0.2 - 0.25 * (1 - Math.max(tap(0.277), tap(0.431)))) * a * (1 - c); // 들 땐 손목을 세우고 칠 땐 내림
+        P.rCurl = 1; P.lean = 0.1 + 0.08 * a * (1 - c); P.rPitch = (-0.08 - 0.14 * (1 - Math.max(tap(0.277), tap(0.431)))) * a * (1 - c); // 들 땐 손목을 살짝 세우고 칠 땐 내림 (예전 값은 손등 쪽으로 56° 꺾여 손목이 부러질 듯 젖혀졌음, 실제는 20~30°)
         break;
       }
       case 'call':
@@ -683,6 +683,8 @@ export class Character {
           if (ex.roll) P[k + 'Roll'] = ex.roll * (k === 'r' ? -1 : 1) * (ex.rollIn ? Math.sin(Math.min(1, u * 1.25) * Math.PI) : 1); // rollIn: 뻗는 동안만 손목을 돌렸다가 돌아올 땐 원래대로
         }
         if (ex.snap) P.rPitch += ex.snap * Math.sin(seg(u, 0.45, 0.75) * Math.PI); // 카드를 놓는 순간 손목 스냅
+        // 카드를 쥔 동안: 손가락을 모아 굽히고 엄지를 마주 대어 카드 뒤 끝을 집음 (예전엔 손가락을 쫙 편 채 카드가 손가락 밑에 떠 있었음)
+        if (ex.grip) P.rGrip = ex.grip * easeIO(seg(u, 0.22, 0.4)) * (1 - easeIO(seg(u, 0.64, 0.74)));
         P.lean += (ex.lean ?? 0.25) * Math.sin(u * Math.PI);
         if (ex.look) P.headPitch += ex.look * Math.sin(u * Math.PI);
         break;

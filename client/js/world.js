@@ -919,12 +919,13 @@ export class World {
   }
   deckWorld() { return this.deck.position.clone().add(v3(0, 1, 0).applyQuaternion(this.deck.quaternion).multiplyScalar(0.011 * this.deck.scale.y + 0.003)); } // 덱 윗면 (손바닥 기울기를 따라)
   dLocal(w) { this.dealer.root.updateMatrixWorld(true); return this.dealer.root.worldToLocal(w.clone()); }
-  dealerPath(pts, { hand = 'r', dur = 0.8, delay = 0, lean = 0.3, curl, minY = TABLE_Y + 0.07, roll, look, snap } = {}) {
+  dealerPath(pts, { hand = 'r', dur = 0.8, delay = 0, lean = 0.3, curl, minY = TABLE_Y + 0.07, roll, look, snap, grip } = {}) {
     later(delay, () => {
       const ex = { dur, lean, curl };
       if (snap) ex.snap = snap; // 카드를 놓는 순간 손목을 톡 튕김 (실제 딜러의 피치)
       if (roll) { ex.roll = roll; ex.rollIn = true; }
       if (look) ex.look = look;
+      if (grip) ex.grip = grip;
       const base = this.dealer.basePos || this.dealer.root.position; // 몸을 옆으로 옮긴 중이어도 원래 자리 기준
       ex[hand] = pts.map(p => { const l = p.clone().sub(base); l.y = Math.max(l.y, minY); return l; }); // 손가락이 펠트를 뚫지 않는 최소 높이
       if (hand === 'r') { // 팔이 닿지 않는 먼 곳이면 그쪽으로 한 걸음 옮김
@@ -992,7 +993,7 @@ export class World {
     // 놓는 지점: 덱에서 목표 쪽으로 내밀되, 오른손이 덱 든 왼손보다 왼쪽(딜러 기준)으로 넘어가지 않게 → 양팔 교차 방지
     const rel = dk.clone().addScaledVector(dir, reach).add(v3(0, 0.02, 0));
     rel.x = Math.min(rel.x, dk.x - 0.035); if (rel.z < dk.z + 0.05) rel.z = dk.z + 0.05;
-    this.dealerPath([dk.clone().add(v3(-0.02, 0.025, 0)), rel], { dur: T, delay: start, lean: 0.1, curl: 0.45, roll, snap });
+    this.dealerPath([dk.clone().add(v3(-0.02, 0.025, 0)), rel], { dur: T, delay: start, lean: 0.1, curl: 0.45, roll, snap, grip: 0.85 });
     const hold = Math.max(0.05, delay - start - T * 0.22);
     [c, ...pack].forEach((cc, i) => {
       cc.busy = true;
@@ -1761,8 +1762,12 @@ export class World {
       // 손바닥 방향은 실제 손 뼈 기준 (도형 손 방향을 쓰면 손목 한계·비틀림 한계로 실제 손이 덜 돈 만큼 덱이 손바닥을 뚫었음)
       const n = v3(0, -1, 0).applyQuaternion(B.L_Hand.getWorldQuaternion(new THREE.Quaternion()).multiply(d.body.handOff.l.clone().invert()));
       const fwd = f.clone().sub(h); fwd.addScaledVector(n, -fwd.dot(n)).normalize();
-      this.deck.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(n, fwd), n, fwd));
-      this.deck.position.copy(h.lerp(f, this.deckF ?? 0.5)).addScaledVector(n, this.deckOff ?? 0.015); // 0.02일 땐 덱 위를 감싼 손가락이 덱 속으로 4mm 들어갔음 (측정: 0.015에서 손바닥·손가락 모두 겹침 0)
+      if (this.deckYaw) fwd.applyAxisAngle(n, this.deckYaw);
+      const sideV = new THREE.Vector3().crossVectors(n, fwd);
+      this.deck.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(sideV, n, fwd));
+      // 손바닥 피부 정점을 덱 상자와 직접 비교해 정함: 예전 값(뼈에서 15mm, 가운데)은 손바닥 가운데 살이 덱 속으로 14mm 들어가 위에서 보면 엄지 두덩이 덱을 뚫고 나왔음
+      // → 36mm 띄우고 손목 쪽으로 조금(0.42) 당겨, 손바닥에 얹힌 덱을 손가락이 앞 가장자리에서 감싸게 함 (character.js의 deckCurl 0.75와 짝)
+      this.deck.position.copy(h.lerp(f, this.deckF ?? 0.42)).addScaledVector(n, this.deckOff ?? 0.036).addScaledVector(sideV, this.deckSide ?? 0);
       return;
     } else {
       const h = d.root.localToWorld(d.cur.lH.clone());
