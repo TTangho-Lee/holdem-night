@@ -57,6 +57,7 @@ async function preview(el, name, made) {
     r.outputColorSpace = THREE.SRGBColorSpace; r.setPixelRatio(Math.min(2, devicePixelRatio || 1));
     const sc = new THREE.Scene();
     sc.add(new THREE.HemisphereLight(0xffffff, 0x445566, 2.0));
+    sc.add(new THREE.AmbientLight(0x808080, 1)); // 예전엔 캐릭터 파일에 딸려 오던 주변광 (avatar.js에서 뺌) — 미리보기 밝기 그대로
     const dl = new THREE.DirectionalLight(0xffffff, 1.8); dl.position.set(0.6, 1.5, 2); sc.add(dl);
     view = { r, sc, cam: new THREE.PerspectiveCamera(30, 1, 0.05, 20), obj: null, n: 0 };
   }

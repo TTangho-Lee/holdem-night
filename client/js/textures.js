@@ -316,3 +316,56 @@ export function stadiumFelt(A, R) {
   const t = tex(c);
   return t;
 }
+
+// ---------- 화질 높음: 질감(노멀맵·거칠기맵) ----------
+// 그림의 밝기를 높이로 보고 노멀맵을 만듦 (어두운 곳 = 홈: 나뭇결, 벽돌 사이 줄눈, 마루 틈). invert: 밝은 곳을 홈으로
+export function normalFrom(src, strength = 2, { invert = false, repeat } = {}) {
+  const img = src.image || src;
+  const w = img.width, h = img.height;
+  const [c0, g0] = canvas(w, h); g0.drawImage(img, 0, 0);
+  const d = g0.getImageData(0, 0, w, h).data;
+  const H = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) { const v = (d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11) / 255; H[i] = invert ? 1 - v : v; }
+  const [c, g] = canvas(w, h);
+  const out = g.createImageData(w, h), o = out.data;
+  const at = (x, y) => H[((y + h) % h) * w + ((x + w) % w)];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const dx = (at(x + 1, y) - at(x - 1, y)) * strength, dy = (at(x, y + 1) - at(x, y - 1)) * strength;
+    const l = Math.hypot(dx, dy, 1), i = (y * w + x) * 4;
+    o[i] = (-dx / l * 0.5 + 0.5) * 255; o[i + 1] = (dy / l * 0.5 + 0.5) * 255; o[i + 2] = (1 / l * 0.5 + 0.5) * 255; o[i + 3] = 255;
+  }
+  g.putImageData(out, 0, 0);
+  const t = tex(c, false);
+  t.wrapS = src.wrapS ?? THREE.RepeatWrapping; t.wrapT = src.wrapT ?? THREE.RepeatWrapping;
+  if (repeat) t.repeat.copy(repeat); else if (src.repeat) t.repeat.copy(src.repeat);
+  return t;
+}
+// 거칠기맵: 어두운 곳(홈·줄눈)은 더 거칠게
+export function roughFrom(src, lo = 0.35, hi = 0.85) {
+  const img = src.image || src, w = img.width, h = img.height;
+  const [c, g] = canvas(w, h); g.drawImage(img, 0, 0);
+  const id = g.getImageData(0, 0, w, h), d = id.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const v = (d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11) / 255;
+    const r = Math.round((hi - (hi - lo) * Math.min(1, v * 2.2)) * 255); d[i] = d[i + 1] = d[i + 2] = r;
+  }
+  g.putImageData(id, 0, 0);
+  const t = tex(c, false);
+  t.wrapS = src.wrapS ?? THREE.RepeatWrapping; t.wrapT = src.wrapT ?? THREE.RepeatWrapping; if (src.repeat) t.repeat.copy(src.repeat);
+  return t;
+}
+// 펠트 올: 아주 고운 섬유 결 (반복 타일, 노멀맵 전용)
+export function feltFiberNormal() {
+  const S = 256, [c, g] = canvas(S, S);
+  g.fillStyle = '#808080'; g.fillRect(0, 0, S, S);
+  for (let i = 0; i < 2600; i++) { // 짧은 섬유들
+    const x = Math.random() * S, y = Math.random() * S, a = Math.random() * Math.PI, l = 2 + Math.random() * 5;
+    g.strokeStyle = `rgba(${Math.random() < 0.5 ? '255,255,255' : '0,0,0'},${0.12 + Math.random() * 0.18})`; g.lineWidth = 0.6 + Math.random() * 0.7;
+    for (const ox of [-S, 0, S]) for (const oy of [-S, 0, S]) { g.beginPath(); g.moveTo(x + ox, y + oy); g.lineTo(x + ox + Math.cos(a) * l, y + oy + Math.sin(a) * l); g.stroke(); }
+  }
+  const id = g.getImageData(0, 0, S, S); // 고운 알갱이
+  for (let i = 0; i < id.data.length; i += 4) { const n = (Math.random() - 0.5) * 40; id.data[i] += n; id.data[i + 1] += n; id.data[i + 2] += n; }
+  g.putImageData(id, 0, 0);
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return normalFrom(t, 1.6);
+}

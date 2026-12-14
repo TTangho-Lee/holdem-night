@@ -4,9 +4,9 @@ import { LookInterp } from './headtrack-core.js';
 import { FACE_KEYS, unpackFace } from './face-core.js';
 import * as TX from './textures.js';
 import { sfx } from './sound.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { loadAvatar, AvatarBody, PLAYER_AVATARS, DEALER_AVATAR, avatarsEnabled, QUALITY, setAnisotropy, customizeBody } from './avatar.js';
 import { AVATAR_LOOKS } from './makechar-core.js';
+import { PostFX, AutoTier, FX_TIERS, initialTier, backroomEnvironment } from './graphics.js';
 
 const softKnee = x => x - 0.04 * (1 - Math.exp(-x / 0.04)); // 0에서 기울기 0으로 시작해 점점 x-0.04에 가까워짐
 const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -146,13 +146,21 @@ function ringFinish(g, rep) {
 }
 
 // ---------- 칩 ----------
+const HQ = QUALITY !== 'low'; // 화질 높음 (조명을 받는 재질·질감)
 const chipGeo = new THREE.CylinderGeometry(CHIP_R, CHIP_R, CHIP_H, 40);
 const chipMats = {};
 function chipMat(denom) {
   if (!chipMats[denom]) {
     const [, c, sp, l] = DENOM_BY[denom];
-    const side = new THREE.MeshStandardMaterial({ map: TX.chipSideTexture(c, sp), roughness: 0.6 });
-    const top = new THREE.MeshStandardMaterial({ map: TX.chipTopTexture(c, sp, l), roughness: 0.55 });
+    let side, top;
+    if (HQ) { // 높음: 반질한 세라믹 칩 (가장자리 무늬가 살짝 도드라짐)
+      const st = TX.chipSideTexture(c, sp), tt = TX.chipTopTexture(c, sp, l);
+      side = new THREE.MeshPhysicalMaterial({ map: st, roughness: 0.5, clearcoat: 0.5, clearcoatRoughness: 0.3, normalMap: TX.normalFrom(st, 1.2) });
+      top = new THREE.MeshPhysicalMaterial({ map: tt, roughness: 0.45, clearcoat: 0.6, clearcoatRoughness: 0.25, normalMap: TX.normalFrom(tt, 0.8), normalScale: new THREE.Vector2(0.5, 0.5) });
+    } else {
+      side = new THREE.MeshStandardMaterial({ map: TX.chipSideTexture(c, sp), roughness: 0.6 });
+      top = new THREE.MeshStandardMaterial({ map: TX.chipTopTexture(c, sp, l), roughness: 0.55 });
+    }
     chipMats[denom] = [side, top, top];
   }
   return chipMats[denom];
@@ -222,7 +230,7 @@ function makePile(amount, { cap = 18, maxCols = 8, row = false } = {}) {
 function disposePile(g) { if (!g) return; g.parent?.remove(g); g.traverse(o => o.isInstancedMesh && o.dispose()); }
 
 // ---------- 휘어지는 카드 ----------
-const backMat = new THREE.MeshStandardMaterial({ map: TX.cardBack(), roughness: 0.4, side: THREE.FrontSide, alphaTest: 0.5 });
+const backMat = new THREE.MeshStandardMaterial({ map: TX.cardBack(), roughness: HQ ? 0.5 : 0.4, side: THREE.FrontSide, alphaTest: 0.5 });
 class Card3D {
   constructor(scene) {
     const g = new THREE.PlaneGeometry(CW, CL, 10, 14);
@@ -235,7 +243,9 @@ class Card3D {
     for (let i = 0; i < uv.count; i++) uv.setX(i, 1 - uv.getX(i));
     this.base = Float32Array.from(g.attributes.position.array);
     // 앞면은 조명·톤매핑 영향을 받지 않게 해서 인쇄된 색 그대로 선명하게
-    this.faceMat = new THREE.MeshBasicMaterial({ map: TX.cardBack(), color: '#f4f4f4', toneMapped: false, alphaTest: 0.5 });
+    // 높음: 앞면도 램프 빛과 그림자를 받는 종이 (어두운 쪽에서도 읽히게 자체 밝기를 조금 줌)
+    this.faceMat = HQ ? new THREE.MeshStandardMaterial({ map: TX.cardBack(), roughness: 0.55, emissive: '#ffffff', emissiveMap: TX.cardBack(), emissiveIntensity: 0.12, alphaTest: 0.5 })
+      : new THREE.MeshBasicMaterial({ map: TX.cardBack(), color: '#f4f4f4', toneMapped: false, alphaTest: 0.5 });
     this.top = new THREE.Mesh(this.topGeo, backMat);
     this.bot = new THREE.Mesh(this.botGeo, this.faceMat);
     this.top.castShadow = true; this.bot.castShadow = true; this.top.receiveShadow = true;
@@ -262,6 +272,7 @@ class Card3D {
     if (this.card === card) return;
     this.card = card;
     this.faceMat.map = card ? TX.cardFace(card) : TX.cardBack();
+    if (this.faceMat.emissiveMap) this.faceMat.emissiveMap = this.faceMat.map;
     this.faceMat.needsUpdate = true;
   }
   setBend(s, tight = 1) {
@@ -618,9 +629,13 @@ export class World {
     r.toneMapping = THREE.ACESFilmicToneMapping;
     r.toneMappingExposure = 1.0;
     r.outputColorSpace = THREE.SRGBColorSpace;
+    // 화질 '높음': 어두운 뒷방 + 램프 아래 테이블 (사진 같은 조명·재질·화면 효과). '낮음'은 예전처럼 밝고 가볍게
+    this.hq = !this.low;
     const s = this.scene = new THREE.Scene();
-    s.background = new THREE.Color('#2a2018');
-    s.fog = new THREE.FogExp2('#2a2018', 0.035);
+    const bg = this.hq ? '#0c0907' : '#2a2018';
+    s.background = new THREE.Color(bg);
+    s.fog = new THREE.FogExp2(bg, this.hq ? 0.085 : 0.035);
+    if (this.hq) { r.toneMapping = THREE.NeutralToneMapping; r.toneMappingExposure = 1.1; }
     this.camera = new THREE.PerspectiveCamera(62, 1, 0.03, 60);
     this.baseFov = 62;
     this.orbit = true;
@@ -629,14 +644,11 @@ export class World {
     this.mySeat = -1;
     this.glowMat = this.makeGlowMat();
     // 주변 반사광 (실사 재질용, 한 번만 계산)
-    if (!this.low) {
-      const pm = new THREE.PMREMGenerator(r);
-      s.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture; s.environmentIntensity = 0.35; pm.dispose();
-    }
+    if (this.hq) { s.environment = backroomEnvironment(r); s.environmentIntensity = 0.9; }
     this.buildRoom();
     this.buildTable();
     this.seats = Array.from({ length: NSEAT }, (_, i) => new SeatView(this, i));
-    this.board = Array.from({ length: 5 }, () => { const c = new Card3D(s); c.group.scale.setScalar(BOARD_S); c.faceMat.emissiveIntensity = 0.05; return c; });
+    this.board = Array.from({ length: 5 }, () => { const c = new Card3D(s); c.group.scale.setScalar(BOARD_S); if (!HQ) c.faceMat.emissiveIntensity = 0.05; return c; });
     this.burns = Array.from({ length: 3 }, () => new Card3D(s));
     this.shownBoard = 0;
     this.potPile = null; this.shownPot = 0;
@@ -650,6 +662,11 @@ export class World {
     this.raycaster = new THREE.Raycaster();
     this.state = null;
     this.turnEnd = 0;
+    if (this.hq) {
+      this.fx = new PostFX(r, s, this.camera, initialTier(QUALITY));
+      this.autoFx = new AutoTier(ms => this.lowerFx(ms));
+      if (/[?&]fx=/.test(location.search)) this.autoFx.tick = () => {}; // 주소로 단계를 정했으면 자동으로 내리지 않음 (검수용)
+    }
     window.addEventListener('resize', () => this.resize());
     this.resize();
   }
@@ -665,60 +682,88 @@ export class World {
 
   buildRoom() {
     const s = this.scene;
+    const hq = this.hq;
     const floorT = TX.plankTexture(); floorT.repeat.set(4, 4);
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), new THREE.MeshLambertMaterial({ map: floorT }));
+    const floorM = hq ? new THREE.MeshStandardMaterial({ map: floorT, normalMap: TX.normalFrom(floorT, 3), roughnessMap: TX.roughFrom(floorT, 0.45, 0.9), roughness: 1, color: '#c9b29a' }) : new THREE.MeshLambertMaterial({ map: floorT });
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), floorM);
     floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; s.add(floor);
     const brick = TX.brickTexture(); brick.repeat.set(3, 1.5);
-    const wallM = new THREE.MeshLambertMaterial({ map: brick });
+    const wallM = hq ? new THREE.MeshStandardMaterial({ map: brick, normalMap: TX.normalFrom(brick, 4), normalScale: new THREE.Vector2(1.2, 1.2), roughness: 0.92 }) : new THREE.MeshLambertMaterial({ map: brick });
     for (let i = 0; i < 4; i++) {
       const w = new THREE.Mesh(new THREE.PlaneGeometry(14, 5), wallM);
       w.position.y = 2.5; w.rotation.y = i * Math.PI / 2;
       w.position.x = Math.sin(i * Math.PI / 2) * -5.5; w.position.z = Math.cos(i * Math.PI / 2) * -5.5;
       s.add(w);
     }
-    const shelfM = new THREE.MeshLambertMaterial({ map: TX.woodTexture('#3b2112') });
+    const shelfM = hq ? new THREE.MeshStandardMaterial({ map: TX.woodTexture('#3b2112'), roughness: 0.6 }) : new THREE.MeshLambertMaterial({ map: TX.woodTexture('#3b2112') });
+    const stripM = new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.72, 0.42).multiplyScalar(hq ? 3 : 1) });
     const bottleMats = {};
     const bottleCols = ['#3c6e2f', '#7a3d12', '#244a6e', '#8a7a2a', '#5e1d1d'];
     for (const [z, ry] of [[-5.3, 0], [5.3, Math.PI]]) for (let k = 0; k < 2; k++) {
       const g = new THREE.Group(); g.rotation.y = ry; s.add(g);
       const shelf = new THREE.Mesh(new THREE.BoxGeometry(4, 0.05, 0.35), shelfM);
       shelf.position.set(0, 1.4 + k * 0.6, -5.3); g.add(shelf);
+      if (hq) { const st = new THREE.Mesh(new THREE.BoxGeometry(3.9, 0.012, 0.02), stripM); st.position.set(0, 1.37 + k * 0.6, -5.17); g.add(st); } // 선반 아래 조명 줄 (병이 뒤에서 빛남)
       for (let b = 0; b < 14; b++) {
         const h = 0.25 + Math.random() * 0.15;
         const col = bottleCols[(b + k) % 5];
-        const m = bottleMats[col] || (bottleMats[col] = new THREE.MeshLambertMaterial({ color: col, emissive: col, emissiveIntensity: 0.25 }));
+        const m = bottleMats[col] || (bottleMats[col] = hq ? new THREE.MeshStandardMaterial({ color: col, roughness: 0.12, metalness: 0.1, emissive: col, emissiveIntensity: 0.35, envMapIntensity: 1.6 }) : new THREE.MeshLambertMaterial({ color: col, emissive: col, emissiveIntensity: 0.25 }));
         const bt = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.05, h, 12), m);
         bt.position.set(-1.8 + b * 0.27, 1.425 + k * 0.6 + h / 2, -5.25);
         const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.03, 0.1, 8), m);
         neck.position.y = h / 2 + 0.05; bt.add(neck); g.add(bt);
       }
     }
-    if (this.q === 'high') { // 배경 네온은 PC에서만
+    if (hq) { // 배경 네온 (빛번짐이 나는 진짜 네온관 + 벽을 물들이는 빛)
+      const neon = new THREE.PointLight('#ff3050', 2.2, 5, 2); neon.position.set(-3, 2.5, -5.0); s.add(neon);
+      const neon2 = new THREE.PointLight('#3a8cff', 1.4, 5, 2); neon2.position.set(3.5, 2, 5.0); s.add(neon2);
+      const tube = (w, h, col, k) => {
+        const sh = new THREE.Shape(), r = h / 2; sh.absarc(-w / 2 + r, 0, r, Math.PI / 2, Math.PI * 1.5); sh.absarc(w / 2 - r, 0, r, -Math.PI / 2, Math.PI / 2); sh.closePath();
+        const pts = sh.getPoints(48).map(p => new THREE.Vector3(p.x, p.y, 0));
+        return new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 96, 0.012, 6, true), new THREE.MeshBasicMaterial({ color: new THREE.Color(col).multiplyScalar(k) }));
+      };
+      const n1 = tube(1.5, 0.42, '#ff2a4a', 4); n1.position.set(-3, 2.5, -5.47); s.add(n1);
+      const n1b = tube(1.2, 0.2, '#ffd0d8', 3); n1b.position.set(-3, 2.5, -5.47); s.add(n1b);
+      const n2 = tube(1.0, 0.3, '#3a9cff', 4); n2.position.set(3.5, 2.0, 5.47); n2.rotation.y = Math.PI; s.add(n2);
+      // 양쪽 벽등 (방이 완전히 검게 묻히지 않게, 그림자 없는 약한 빛)
+      for (const x of [-5.3, 5.3]) {
+        const sc = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.32, 0.22), new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.75, 0.48).multiplyScalar(2.5) }));
+        sc.position.set(x, 2.2, 0); s.add(sc);
+      }
+    } else if (this.q === 'high') { // (예전 'high' 값은 이제 쓰지 않음)
       const neon = new THREE.PointLight('#ff4060', 1, 6, 2); neon.position.set(-3, 2.5, -4.8); s.add(neon);
       const neon2 = new THREE.PointLight('#40a0ff', 0.6, 6, 2); neon2.position.set(3.5, 2, 3.5); s.add(neon2);
     }
-    s.add(new THREE.HemisphereLight('#fff6ea', '#6b5a48', 1.6)); // 방 전체를 고르게 밝힘
-    s.add(new THREE.AmbientLight('#ffffff', 0.35));
-    const sun = new THREE.DirectionalLight('#fff4e0', 1.1); // 천장 조명 (부드러운 그림자)
-    const sm = this.q === 'high' ? 2048 : 1024;
-    sun.position.set(0.8, 4, 1.2); sun.castShadow = true; sun.shadow.mapSize.set(sm, sm);
+    // 높음: 방은 어둡게 두고 빛은 거의 램프에서만 (주변광은 환경맵이 대신함). 낮음: 예전처럼 방 전체를 고르게 밝힘
+    this.lights = { spots: [] };
+    s.add(this.lights.hemi = new THREE.HemisphereLight(hq ? '#ffe2c4' : '#fff6ea', hq ? '#3a2a1c' : '#6b5a48', hq ? 0.45 : 1.6));
+    s.add(new THREE.AmbientLight('#ffffff', hq ? 0.0 : 0.35));
+    const sun = new THREE.DirectionalLight(hq ? '#ffe6c2' : '#fff4e0', hq ? 0.35 : 1.1); // 천장 조명 (부드러운 그림자)
+    const sm = hq ? 2048 : 1024;
+    if (hq) sun.position.set(0.1, 4, 0.35); else sun.position.set(0.8, 4, 1.2);
+    sun.castShadow = true; sun.shadow.mapSize.set(sm, sm);
     Object.assign(sun.shadow.camera, { left: -2.3, right: 2.3, top: 2.0, bottom: -2.0, near: 1.5, far: 6 }); sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.02; // 테이블 주변만 그림자
-    s.add(sun);
+    if (hq) { sun.shadow.radius = 5; sun.shadow.blurSamples = 12; }
+    s.add(sun); this.lights.sun = sun;
     // 긴 테이블이라 램프 2개
     for (const x of [-0.75, 0.75]) {
-      const spot = new THREE.SpotLight('#ffe2b8', 6, 8, 0.8, 0.6, 1.6);
+      const spot = hq ? new THREE.SpotLight('#ffd4a0', 14, 7, 0.7, 0.8, 2) : new THREE.SpotLight('#ffe2b8', 6, 8, 0.8, 0.6, 1.6);
       spot.position.set(x, 2.5, 0); spot.target.position.set(x * 0.8, 0, 0);
       spot.castShadow = false; spot.shadow.mapSize.set(1024, 1024); spot.shadow.bias = -0.0004; spot.shadow.normalBias = 0.02;
-      s.add(spot, spot.target);
-      const shadeM = new THREE.MeshLambertMaterial({ color: '#1b2a1f', side: THREE.DoubleSide });
-      const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.34, 0.24, 24, 1, true), shadeM);
+      s.add(spot, spot.target); this.lights.spots.push(spot);
+      const shadeM = hq ? new THREE.MeshStandardMaterial({ color: '#16271b', metalness: 0.7, roughness: 0.35 }) : new THREE.MeshLambertMaterial({ color: '#1b2a1f', side: THREE.DoubleSide });
+      const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.34, 0.24, 32, 1, true), shadeM);
       shade.position.set(x, 2.6, 0); s.add(shade); (this.lamps = this.lamps || []).push(shade);
-      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 10), new THREE.MeshBasicMaterial({ color: '#fff2cc' }));
+      if (hq) { // 갓 안쪽: 전구 빛을 받아 밝게
+        const inner = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.335, 0.235, 32, 1, true), new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.85, 0.62).multiplyScalar(1.6), side: THREE.BackSide }));
+        inner.position.set(x, 2.6, 0); s.add(inner); this.lamps.push(inner);
+      }
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 10), new THREE.MeshBasicMaterial({ color: hq ? new THREE.Color(1, 0.92, 0.75).multiplyScalar(12) : '#fff2cc' }));
       bulb.position.set(x, 2.54, 0); s.add(bulb); this.lamps.push(bulb);
       const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 2.5, 6), new THREE.MeshBasicMaterial({ color: '#111' }));
       cord.position.set(x, 3.95, 0); s.add(cord); this.lamps.push(cord);
     }
-    const fill = new THREE.PointLight('#ffb070', 0.6, 5, 2); fill.position.set(0, 1.7, 0); s.add(fill);
+    const fill = new THREE.PointLight(hq ? '#ffd2a8' : '#ffb070', hq ? 2.0 : 0.6, hq ? 4 : 5, 2); fill.position.set(0, hq ? 1.3 : 1.7, 0); // 화질 높음: 펠트에서 튀어 올라 얼굴을 비추는 빛 느낌 s.add(fill); this.lights.fill = fill;
     // 지금 차례인 사람 칸을 비추는 불빛 (처음부터 넣어 두고 밝기만 바꿈 — 빛 개수가 바뀌면 모든 재질을 다시 만들어 화면이 멈칫함)
     this.turnLight = new THREE.SpotLight('#ffc768', 0, 2.2, 0.42, 0.55, 1.2); this.turnLightI = 7;
     this.turnLight.castShadow = false; s.add(this.turnLight, this.turnLight.target);
@@ -746,7 +791,12 @@ export class World {
     // 딜러 칩 트레이는 테이블에 매립 (실제 카지노처럼) → 딜러 팔·손이 트레이에 걸리지 않음
     const tz = -(NOTCH_CY - railInnerR) + 0.07; this.trayZ = tz;
     const feltShape = () => { const sh = tableShape(RF, THREE.Shape, railInnerR); const h = new THREE.Path(); const y0 = -tz - 0.058, y1 = -tz + 0.058; h.moveTo(-0.256, y0); h.lineTo(-0.256, y1); h.lineTo(0.256, y1); h.lineTo(0.256, y0); h.lineTo(-0.256, y0); sh.holes.push(h); return sh; };
-    const felt = new THREE.Mesh(new THREE.ShapeGeometry(feltShape(), 40), new THREE.MeshStandardMaterial({ map: feltT, roughness: 0.95 }));
+    const hq = this.hq;
+    // 높음: 펠트는 천처럼 (올 노멀맵 + 비스듬히 볼 때 은은하게 빛나는 sheen)
+    const feltM = hq ? new THREE.MeshPhysicalMaterial({ map: feltT, roughness: 0.95, sheen: 1, sheenRoughness: 0.75, sheenColor: '#2f6e4b', normalMap: TX.feltFiberNormal(), normalScale: new THREE.Vector2(0.55, 0.55), envMapIntensity: 0.6 })
+      : new THREE.MeshStandardMaterial({ map: feltT, roughness: 0.95 });
+    if (hq) feltM.normalMap.repeat.set(26, 15);
+    const felt = new THREE.Mesh(new THREE.ShapeGeometry(feltShape(), 40), feltM);
     const uv = felt.geometry.attributes.uv, p = felt.geometry.attributes.position;
     for (let i = 0; i < uv.count; i++) uv.setXY(i, (p.getX(i) + A + RF) / (2 * (A + RF)), (p.getY(i) + RF) / (2 * RF));
     felt.rotation.x = -Math.PI / 2; felt.position.y = TABLE_Y; felt.receiveShadow = true;
@@ -755,11 +805,13 @@ export class World {
     feltSide.rotation.x = -Math.PI / 2; feltSide.position.y = TABLE_Y - 0.0505; s.add(feltSide);
     // 음료 칸 (한 단 낮은 원목 선반)
     const ledgeWood = TX.woodTexture('#6b3d1f', 'rgba(30,12,4,0.3)'); ledgeWood.repeat.set(3, 3);
-    const ledgeM = new THREE.MeshStandardMaterial({ map: ledgeWood, roughness: 0.4, metalness: 0.05 });
+    const ledgeM = hq ? new THREE.MeshPhysicalMaterial({ map: ledgeWood, normalMap: TX.normalFrom(ledgeWood, 2.5), roughnessMap: TX.roughFrom(ledgeWood, 0.3, 0.6), roughness: 1, clearcoat: 0.35, clearcoatRoughness: 0.35 })
+      : new THREE.MeshStandardMaterial({ map: ledgeWood, roughness: 0.4, metalness: 0.05 });
     ext(tableShape(RO - RAIL_W), tableShape(RF, THREE.Path, railInnerR), 0.03, ledgeM, LEDGE_Y - 0.03, 0, 3);
     // 원목 레일 (가장 바깥, 가장 높음)
     const railWood = TX.woodTexture('#3a1d0e', 'rgba(10,4,1,0.4)'); railWood.repeat.set(6, 6);
-    const railM = new THREE.MeshPhysicalMaterial({ map: railWood, roughness: 0.3, clearcoat: 0.6, clearcoatRoughness: 0.25 });
+    const railM = hq ? new THREE.MeshPhysicalMaterial({ map: railWood, normalMap: TX.normalFrom(railWood, 2), normalScale: new THREE.Vector2(0.6, 0.6), roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.12 })
+      : new THREE.MeshPhysicalMaterial({ map: railWood, roughness: 0.3, clearcoat: 0.6, clearcoatRoughness: 0.25 });
     ext(tableShape(RO - 0.02), tableShape(RO - RAIL_W + 0.02, THREE.Path), RAIL_Y - LEDGE_Y - 0.04, railM, LEDGE_Y + 0.02, 0.02, 6);
     // 앞판(에이프런)과 다리
     ext(tableShape(RO), tableShape(RO - 0.06, THREE.Path), 0.14, new THREE.MeshStandardMaterial({ map: TX.woodTexture(), roughness: 0.6 }), LEDGE_Y - 0.17, 0, 2);
@@ -1005,9 +1057,22 @@ export class World {
     return m;
   }
 
+  // 화면 효과 한 단계 낮추기 (느릴 때 저절로). 이 기기에선 다음에도 그 단계부터
+  lowerFx(ms) {
+    const fx = this.fx; if (!fx) return;
+    const i = FX_TIERS.indexOf(fx.tier);
+    if (i < 0 || i >= FX_TIERS.length - 1) return;
+    const nx = FX_TIERS[i + 1];
+    console.info(`화면 효과: ${fx.tier} → ${nx} (평균 ${ms.toFixed(1)}ms)`);
+    fx.setTier(nx);
+    try { localStorage.setItem('hn_fx', nx); } catch (e) {}
+  }
+  gfxInfo() { return { quality: this.q, fx: this.fx?.tier || 'off', pr: this.renderer.getPixelRatio() }; }
+
   resize() {
     const w = window.innerWidth, h = window.innerHeight;
     this.renderer.setSize(w, h, false);
+    this.fx?.setSize(w, h);
     this.camera.aspect = w / h;
     this.baseFov = w / h < 0.8 ? 84 : w / h < 1.3 ? 74 : 62;
     this.camera.fov = this.baseFov;
@@ -1997,8 +2062,8 @@ export class World {
       // 연출 카메라 사용 중
     } else if (this.orbit) {
       const a = t * 0.08;
-      this.camera.position.set(Math.sin(a) * 3.6, 2.3, Math.cos(a) * 3.0);
-      this.camera.lookAt(0, 0.8, 0);
+      if (this.hq) { this.camera.position.set(Math.sin(a) * 3.3, 1.95 + Math.sin(t * 0.11) * 0.2, Math.cos(a) * 2.7); this.camera.lookAt(0, 0.86, 0); }
+      else { this.camera.position.set(Math.sin(a) * 3.6, 2.3, Math.cos(a) * 3.0); this.camera.lookAt(0, 0.8, 0); }
     } else {
       // 카드 볼 때 시야를 살짝 좁혀서 집중
       const ch = this.selfChar();
@@ -2099,11 +2164,29 @@ export class World {
           _qa.premultiply(pq.invert());
           cam.position.lerp(cam.parent.worldToLocal(P), w); cam.quaternion.slerp(_qa, w);
         }
+        // 화질 높음: 숨 쉬듯 아주 살짝 흔들리는 시점 (0.1도 안팎). 카드 볼 때와 보드 볼 때는 줄임
+        if (this.hq && !tp && this.sway !== false) {
+          const sk = (1 - 0.7 * Math.min(1, k)) * (1 - 0.7 * (this._bk || 0));
+          cam.rotateX((Math.sin(t * 1.21) * 0.0013 + Math.sin(t * 0.43 + 2) * 0.0011) * sk);
+          cam.rotateY((Math.sin(t * 0.83 + 1) * 0.0012 + Math.sin(t * 0.31) * 0.0009) * sk);
+          cam.position.y += Math.sin(t * 1.21 + 0.6) * 0.0012 * sk;
+        }
       }
       if (Math.abs(this.camera.fov - target) > 0.05) { this.camera.fov += (target - this.camera.fov) * (1 - Math.exp(-dt * 5)); this.camera.updateProjectionMatrix(); }
     }
     if (this._dbg && !this.debugCam) { this._dbg = false; this.camera.fov = this.baseFov; this.camera.updateProjectionMatrix(); this.attachCamera(); }
     if (this.debugCam) { this._dbg = true; const [p, l] = this.debugCam; if (this.camera.parent !== this.scene) this.scene.attach(this.camera); this.camera.position.set(...p); this.camera.lookAt(...l); this.camera.fov = 40; this.camera.updateProjectionMatrix(); }
-    this.renderer.render(this.scene, this.camera);
+    if (this.fx) {
+      // 초점: 1인칭은 테이블과 사람까지 또렷하게(그 뒤 벽·선반만 흐림), 카드 볼 때는 카드에, 그 밖엔 테이블 가운데에
+      const ch = this.selfChar(), H = this.renderer.getDrawingBufferSize(_v2).y;
+      const peekK = !this.orbit && !this.spec && !this.debugCam && ch ? ch.cur.cardLift : 0;
+      const far = this.debugCam ? this._dbgFocus ?? 2.0 : this.orbit ? 4.6 : this.spec || this.cine ? 4.2 : 2.7 - 1.6 * peekK;
+      this.fx.setFocus(far);
+      this.fx.mat.uniforms.maxBlur.value = (this.orbit ? 5 : 6) * H / 1080;
+      this.fx.mat.uniforms.focusRange.value = this.orbit ? 4 : 2.8;
+      this.autoFx.tick(dt, !this._forceDt && !this.frozen && !this.manual && !document.hidden && this.fx.tier !== 'plain');
+      this.fx.render(dt);
+    } else this.renderer.render(this.scene, this.camera);
   }
 }
+const _v2 = new THREE.Vector2();

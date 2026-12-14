@@ -37,21 +37,29 @@ export function loadAvatar(name) {
   // FBX 안의 원본 텍스처 경로(.tga)는 무시하고 변환해 둔 파일을 씀
   loader.manager.setURLModifier(u => (/\.(tga|png|jpe?g|dds|tif|bmp)$/i.test(u) ? 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' : u));
   cache[name] = loader.loadAsync(base + 'model.fbx').then(obj => {
-    const normal = QUALITY === 'high';
+    const normal = QUALITY === 'mid' && !isMobile; // PC 화질 높음: 얼굴 주름·옷 주름 노멀맵 (휴대폰은 내려받기·메모리를 아끼려고 뺌)
     const mats = {};
     const make = part => {
       if (mats[part]) return mats[part];
       if (part === 'opacity') {
         mats[part] = new THREE.MeshStandardMaterial({ map: tex(base + 'opacity.webp', true), roughness: 0.8, alphaTest: 0.35, side: THREE.DoubleSide, alphaToCoverage: true });
       } else {
-        mats[part] = new THREE.MeshStandardMaterial({
+        const opts = {
           map: tex(`${base}${part}_color.jpg`, true),
           normalMap: normal ? tex(`${base}${part}_normal.jpg`, false) : null,
           roughness: part === 'head' ? 0.55 : 0.8, metalness: 0,
-        });
+        };
+        // 화질 높음: 어두운 방에서도 얼굴이 보이게 방 반사광을 더 받고, 피부는 빛이 살짝 스며 붉게 번지는 느낌(sheen)과 낮은 반사, 옷은 천처럼 가장자리가 은은하게
+        mats[part] = QUALITY === 'mid'
+          ? new THREE.MeshPhysicalMaterial({ ...opts, envMapIntensity: 2, ...(part === 'head'
+            ? { roughness: 0.5, specularIntensity: 0.45, sheen: 0.45, sheenRoughness: 0.55, sheenColor: '#c9563c' }
+            : { roughness: 0.82, specularIntensity: 0.4, sheen: 0.35, sheenRoughness: 0.8, sheenColor: '#6f6a64' }) })
+          : new THREE.MeshStandardMaterial(opts);
       }
       return mats[part];
     };
+    // FBX 파일마다 회색 주변광(AmbientLight)이 하나씩 딸려 와서, 사람이 늘수록 방 전체가 평평하게 밝아졌음 → 빼고 조명은 world.js에서만 정함
+    const lights = []; obj.traverse(m => { if (m.isLight) lights.push(m); }); lights.forEach(l => l.removeFromParent());
     obj.traverse(m => {
       if (!m.isMesh) return;
       const list = Array.isArray(m.material) ? m.material : [m.material];
