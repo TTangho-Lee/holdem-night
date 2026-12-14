@@ -8,6 +8,7 @@ import { parseInvite, makeInviteLink, serverLabel } from './invite.js';
 import { HeadTracker, cameraSupport, sensFromPct, DEFAULT_SENS_PCT } from './headtrack.js';
 import { packFace } from './face-core.js';
 import { cleanMade } from './makechar-core.js';
+import { PreAction, roundKey, stamp } from './preact.js';
 
 const $ = s => document.querySelector(s);
 const world = new World($('#c'));
@@ -346,12 +347,13 @@ socket.on('state', st => {
     // 핸드 기록 창은 화면 전체(동작 버튼 포함)를 덮음 → 내 차례가 오면 닫고 알림 (예전엔 기록을 읽다 차례를 놓쳐 시간 초과)
     if (!$('#histPanel').classList.contains('hidden') && state?.toAct === mySeat) { $('#histClose').click(); toast('내 차례예요', true); }
   }, st.readyIn || 0);
-  if (newHand) resetRaise();
+  // 판·라운드가 바뀌면 지난 라운드에 열어 둔 레이즈 창·폴드 확인·예약은 모두 닫음 (남은 입력이 다음 라운드에 쓰이지 않게)
+  if (newHand || prev.stage !== st.stage) { resetRaise(); $('#foldAsk').classList.add('hidden'); setPre(null); }
   updateHud();
 });
 socket.on('deal', () => { pendingDeal = true; });
 socket.on('act', ev => {
-  if (ev.seat === mySeat) { stopToggles(); if (ev.auto) toast(ev.type === 'fold' ? '시간이 지나 자동으로 폴드했어요' : '시간이 지나 자동으로 체크했어요', true); }
+  if (ev.seat === mySeat) { stopToggles(); setPre(null); if (ev.auto) toast(ev.type === 'fold' ? '시간이 지나 자동으로 폴드했어요' : '시간이 지나 자동으로 체크했어요', true); }
   world.playAction(ev);
 });
 socket.on('gesture', ({ seat, type, on }) => world.gesture(seat, type, on));
@@ -550,7 +552,8 @@ $('#rebuyBtn').onclick = () => socket.emit('rebuy');
 let readyAbs = 0;
 // 느린 기기: 서버 기준 딜링 시간이 지나도 내 카드·보드 카드가 아직 날아가는 중이면 버튼을 조금 더 늦게 (최대 12초) — 카드보다 버튼이 먼저 뜨던 것
 const cardsOk = () => world.cardsSettled() || Date.now() > readyAbs + 12000;
-let readyAt = 0, pre = null, preAmt = 0, preTimer = null, hudHand = { no: -1, board: 0, hole: false };
+const PRE = new PreAction(); // 예약 액션: 누른 그 판·그 라운드에서만 (preact.js)
+let readyAt = 0, preTimer = null, hudHand = { no: -1, board: 0, hole: false };
 function myCtx() {
   const st = state, me = st?.seats[mySeat];
   if (!me) return null;
@@ -652,11 +655,11 @@ function updateHud() {
   document.querySelector('#actionPanel .btns').classList.toggle('hidden', !myTurn);
   // 예약 버튼: 낼 돈이 없으면 '체크 or 폴드'만 의미 있음. '콜 N'은 걸린 금액이 바뀌면 자동 취소
   const tc = Math.min(c.toCall, me.chips);
-  if (pre === 'call' && tc !== preAmt) setPre(null);
-  $('#cofBtn').textContent = '체크 or 폴드';
   const allinCall = tc >= me.chips && tc > 0;
+  // 다른 라운드·다른 판으로 넘어갔거나 '콜 N' 금액이 바뀌었거나 콜이 곧 올인이면(숨긴 '아무거나 콜'로 전 재산 콜 방지) 예약 취소
+  if (PRE.on && !PRE.sync(st, { toCall: tc, allinCall })) setPre(null);
+  $('#cofBtn').textContent = '체크 or 폴드';
   $('#preCallBtn').textContent = tc > 0 ? `콜 ${tc.toLocaleString()}${allinCall ? ' 올인' : ''}` : '체크';
-  if (allinCall && pre === 'any') setPre(null); // 콜이 곧 올인이 되면 숨긴 '아무거나 콜'이 켜진 채 남지 않게 취소 (보이지 않는 예약으로 전 재산 콜 방지)
   $('#anyCallBtn').classList.toggle('hidden', allinCall);
   ['#raiseBtn', '#callBtn', '#foldBtn'].forEach(q => ($(q).disabled = !myTurn));
   $('#callBtn').textContent = c.toCall > 0 ? (c.toCall >= me.chips ? `콜 올인 ${me.chips.toLocaleString()}` : `콜 ${c.toCall.toLocaleString()}`) : '체크';
@@ -669,15 +672,16 @@ function updateHud() {
   if (!myTurn) $('#raisePanel').classList.add('hidden');
   // 체크 or 폴드 예약 실행
   // 예약 액션: 바로 쏘지 않고 앞 사람 액션 뒤 잠깐 쉬었다가 실행 (사람처럼, 앞 사람 동작이 보이게)
-  if (myTurn && pre && !preTimer) {
-    const hand = st.handNo, stage = st.stage;
+  // 예약은 그 라운드에서 한 번만: 실행하든, 그사이 직접 액션했든, 라운드가 넘어갔든 실행 시점에 지움 (예전엔 남아서 다음 라운드에 저절로 나감)
+  if (myTurn && PRE.on && !preTimer) {
+    const key = roundKey(st);
     preTimer = setTimeout(() => {
       preTimer = null;
       const s2 = state, c2 = myCtx();
-      if (!pre || !s2 || s2.handNo !== hand || s2.stage !== stage || s2.toAct !== mySeat || !c2) return;
-      const p0 = pre; setPre(null);
-      if (p0 === 'cof') socket.emit('action', { type: c2.toCall > 0 ? 'fold' : 'check' });
-      else socket.emit('action', { type: c2.toCall > 0 ? 'call' : 'check' }); // 콜 N(금액 그대로일 때만 남아 있음) / 아무거나 콜
+      if (!s2 || roundKey(s2) !== key) { setPre(null); return; }
+      if (s2.toAct !== mySeat || !c2) return; // 그사이 직접 액션했으면 sendAction에서 이미 지움
+      const a = PRE.take(s2, c2.toCall); setPre(null);
+      if (a) sendAction(a);
     }, 1100 + Math.random() * 500);
   }
 }
@@ -726,17 +730,22 @@ function resetRaise() { raiseTouched = false; $('#raisePanel').classList.add('hi
 $('#foldBtn').onclick = () => {
   const c = myCtx();
   if (c && c.toCall === 0) { $('#foldAsk').classList.remove('hidden'); return; } // 체크할 수 있는데 폴드: 한 번 확인
-  stopToggles(); socket.emit('action', { type: 'fold' });
+  stopToggles(); sendAction({ type: 'fold' });
 };
-$('#askCheck').onclick = () => { $('#foldAsk').classList.add('hidden'); stopToggles(); socket.emit('action', { type: 'check' }); };
-$('#askFold').onclick = () => { $('#foldAsk').classList.add('hidden'); stopToggles(); socket.emit('action', { type: 'fold' }); };
+$('#askCheck').onclick = () => { $('#foldAsk').classList.add('hidden'); stopToggles(); sendAction({ type: 'check' }); };
+$('#askFold').onclick = () => { $('#foldAsk').classList.add('hidden'); stopToggles(); sendAction({ type: 'fold' }); };
 $('#askCancel').onclick = () => $('#foldAsk').classList.add('hidden');
-$('#callBtn').onclick = () => { stopToggles(); socket.emit('action', { type: 'call' }); };
+$('#callBtn').onclick = () => { stopToggles(); sendAction({ type: 'call' }); };
 function setPre(p) {
-  pre = p; preAmt = p === 'call' && state && myCtx() ? Math.min(myCtx().toCall, state.seats[mySeat]?.chips || 0) : 0;
-  document.querySelectorAll('#preRow .pre').forEach(b => b.classList.toggle('on', b.dataset.p === pre));
+  const c = p && state ? myCtx() : null;
+  if (p && c) PRE.set(p, state, Math.min(c.toCall, c.me.chips)); else PRE.clear();
+  if (!PRE.on) { clearTimeout(preTimer); preTimer = null; }
+  document.querySelectorAll('#preRow .pre').forEach(b => b.classList.toggle('on', b.dataset.p === PRE.on));
 }
-document.querySelectorAll('#preRow .pre').forEach(b => b.onclick = () => setPre(pre === b.dataset.p ? null : b.dataset.p));
+document.querySelectorAll('#preRow .pre').forEach(b => b.onclick = () => setPre(PRE.on === b.dataset.p ? null : b.dataset.p));
+// 액션 보내기: 예약은 항상 지우고(직접 액션한 뒤 예약이 남아 다음 라운드에 저절로 나가던 것), 지금 판·라운드를 붙여 보냄
+// (서버는 판·라운드가 다르면 버림 → 라운드가 넘어가는 순간 눌린 액션이 다음 라운드에 쓰이지 않음)
+function sendAction(a) { setPre(null); socket.emit('action', stamp(a, state)); }
 // 자리비움 / 돌아오기
 $('#awayBtn').onclick = () => { socket.emit(state?.seats[mySeat]?.sitOut ? 'back' : 'sitOut'); $('#menu').classList.add('hidden'); };
 $('#backBtn').onclick = () => socket.emit('back');
@@ -761,7 +770,7 @@ $('#raiseGo').onclick = () => {
   const c = myCtx(); if (!c) return;
   const v = Math.max(c.minTo, Math.min(c.maxTo, Math.floor(+$('#raiseAmt').value) || c.minTo));
   stopToggles();
-  socket.emit('action', v >= c.maxTo ? { type: 'allin' } : { type: 'raise', amount: v });
+  sendAction(v >= c.maxTo ? { type: 'allin' } : { type: 'raise', amount: v });
   resetRaise();
 };
 // PC 단축키: F 폴드, C 체크/콜, R 레이즈 창, Enter 레이즈 확정

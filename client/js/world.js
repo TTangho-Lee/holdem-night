@@ -457,6 +457,7 @@ class SeatView {
     this.cards.forEach((c, i) => {
       c.gen = (c.gen || 0) + 1; c.revealing = false; // 걸려 있던 딜·공개 동작이 바로 맞춘 자리를 다시 옮기지 않게
       if (!show) { c.hide(); return; }
+      c.busy = false; // 걸려 있던 동작을 멈췄으니 '움직이는 중' 표시도 풂 (남으면 수거에서 빠져 테이블에 남았음)
       const s = this.cardSpot(i);
       c.pos.copy(s.pos); c.yaw = s.yaw; c.flip = 0; c.apply(); c.group.visible = true;
     });
@@ -1199,15 +1200,21 @@ export class World {
       this.dealerPath([from.clone().add(v3(0, 0.02, 0)), to.clone().add(v3(0, 0.02, 0))], { dur: 1.0, delay: sh + 0.45, lean: 0.4 });
       movePile(this.dealerBtn, to, 0.6, sh + 0.75, 0.01);
     }
-    later(sh, () => {
-      this.cardsCollected = false;
-      // 지난 판 보드·번 카드가 수거 중 건너뛰어져(움직이던 중이라) 테이블에 남아 있으면 딜링 전에 확실히 치움
-      for (const c of [...this.board, ...this.burns]) if (c.group.visible || c.busy) { c.gen = (c.gen || 0) + 1; c.revealing = false; c.flip = 0; c.hide(); }
-      this.shownBoard = 0;
-    });
     // 3) 딜링: 스몰블라인드부터 시계방향으로 한 장씩, 두 바퀴
     const order = [];
     for (let k = 1; k <= NSEAT; k++) { const s = (st.dealer + k) % NSEAT; if (st.seats[s]?.inHand) order.push(s); }
+    const dealt = new Set(order.flatMap(s => this.viewOf(s).cards));
+    later(sh, () => {
+      this.cardsCollected = false;
+      // 새 판 딜링 직전: 지난 판 카드는 어떤 것도 남기지 않음 (보드·번 카드, 이번 판에 안 받는 자리의 카드, 받을 자리에 남은 지난 카드)
+      // (예전엔 보드·번 카드만 치워서, 수거 때 움직이던 공개 카드·폴드 카드가 이번 판에 빠진 자리에 남아 다음 판 내내 테이블에 있었음)
+      for (const c of this.allCards()) {
+        if (dealt.has(c)) { if (c.group.visible) { c.group.visible = false; c.setBend(0); } continue; } // 새로 받을 카드: 던지기 동작이 다시 보이게 함 (움직이는 중 표시는 그대로)
+        if (c.group.visible || c.busy || c.revealing) { c.gen = (c.gen || 0) + 1; c.revealing = false; c.flip = 0; c.hide(); }
+      }
+      this.seats.forEach(sv => { sv.inMuck = false; });
+      this.shownBoard = 0; this.muckN = 0;
+    });
     let n = 0;
     for (let r = 0; r < 2; r++) for (const seat of order) {
       const sv = this.viewOf(seat), c = sv.cards[r], spot = sv.cardSpot(r);
@@ -1424,9 +1431,17 @@ export class World {
     this.collectTimer = later(at, () => this.collectCards());
   }
 
+  // 테이블 위 카드 객체 전부 (보드 5 · 번 3 · 자리마다 2)
+  allCards() { return [...this.board, ...this.burns, ...this.seats.flatMap(sv => sv.cards)]; }
+  // 지금 테이블에 보이는 카드 수 (검수·테스트용)
+  visibleCards() { return this.allCards().filter(c => c.group.visible).length; }
+
   collectCards() {
     this.cardsCollected = true;
-    const old = [...this.board, ...this.burns, ...this.seats.flatMap(sv => sv.cards)].filter(c => c.group.visible && !c.busy);
+    // 움직이는 중인 카드(공개·폴드·딜 동작 중)도 같이 거둠: 그 동작은 멈추고(gen 변경) 지금 자리에서 수거
+    // (예전엔 움직이는 카드를 빼고 거둬서, 마침 카드를 보여 주던 사람의 카드가 다음 판까지 테이블에 남았음)
+    const old = this.allCards().filter(c => c.group.visible);
+    old.forEach(c => { if (c.busy || c.revealing) { c.gen = (c.gen || 0) + 1; c.busy = false; c.revealing = false; } });
     if (!old.length) return 0;
     if (this.cine && this.cine.t < this.cine.dur) this.cine.t = this.cine.dur;
     // 딜러 오른손이 오른쪽 → 왼쪽 순서로 카드를 쓸어 트레이 앞(G)에 모으고 → 집어서 왼손 덱에 합침

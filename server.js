@@ -325,7 +325,10 @@ function armTurn(room, deadline) {
   clearTimeout(room.turnTimer);
   room.turnDeadline = deadline;
   room.timerKind = 'turn';
+  const key = `${g.handNo}:${g.stage}:${g.toAct}`; // 이 타이머가 맡은 차례 (판·라운드·자리)
   room.turnTimer = setTimeout(() => {
+    // 다른 판·라운드·사람 차례로 넘어간 뒤에 늦게 울린 타이머는 아무것도 하지 않음 (지난 차례의 자동 체크/폴드가 새 차례에 쓰이지 않게)
+    if (room.timerKind !== 'turn' || room.hold || `${g.handNo}:${g.stage}:${g.toAct}` !== key) return;
     const cur = g.seats[g.toAct];
     if (!cur) return;
     // 접속해 있는데 두 번 연속 시간을 넘기면 자리비움 (다음 핸드부터 빠짐, '돌아오기'로 복귀)
@@ -797,8 +800,14 @@ io.on('connection', socket => {
     startHand(room);
   });
 
-  socket.on('action', ({ type, amount } = {}) => {
+  socket.on('action', ({ type, amount, hand, stage } = {}) => {
     if (!room || seat < 0) return;
+    // 화면이 판·라운드를 붙여 보냈는데 이미 넘어갔으면 버림 (라운드가 바뀌는 순간 눌린·예약된 액션이 다음 라운드·다음 판에 쓰이지 않게)
+    // 예전 화면(번호를 안 붙임)은 그대로 받음
+    if (hand !== undefined || stage !== undefined) {
+      const g = room.game;
+      if (hand !== g.handNo || stage !== g.stage || room.hold) return; // 조용히 버림: 화면은 새 상태를 이미 받았거나 곧 받음
+    }
     if (room.paused) return socket.emit('err', '일시정지 중이에요');
     if (Date.now() < (room.readyAt || 0) - 150) return socket.emit('err', '딜러가 카드를 돌리는 중');
     const r = doAction(room, seat, type, amount);

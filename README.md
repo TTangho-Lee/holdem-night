@@ -17,6 +17,8 @@ npm test           # 규칙 엔진 랜덤 시뮬레이션 + 서버 보안 테스
 npm run test:security  # 서버 보안 테스트만 (임시 포트에 서버를 띄워 검사)
 npm run test:invite    # 초대 링크 테스트만 (토큰, 참가 전 확인, 링크 끄기·새로 만들기, 게임 끝내기, 버전 확인)
 npm run test:client    # 화면 분리 테스트만 (웹 화면 파일, 앱 출처 접속, 앱용 묶음)
+npm run test:clean     # 라운드·판이 넘어갈 때 지난 액션(예약·늦게 온 액션)이 쓰이지 않는지 (봇 40판)
+# 새 판에 지난 카드가 안 남는지는 실제 화면으로: CHROME=<크롬 경로> node test/clean-reset-browser.js (puppeteer-core 필요)
 ```
 
 ### PC 앱 (명령어 없이 방장 하기)
