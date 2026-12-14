@@ -1176,15 +1176,32 @@ function renderSeatBar(st) {
 }
 
 // ---------- 채팅 ----------
+// 화면 구석 작은 채팅창: 최근 3줄 + 입력창. 접으면 예전처럼 💬 버튼 + 잠깐 뜨는 말풍선
 let chatUnread = 0;
+const chatMsgs = [];
+let miniOn = lsStore.get('hn_chatmini') !== '0';
 const chatLine = m => `<div class="cm${m.seat === mySeat && m.seat >= 0 ? ' mine' : ''}"><b>${esc(m.name)}</b><span>${esc(m.text)}</span></div>`;
+function renderMini(fresh) {
+  const log = $('#chatMiniLog');
+  log.innerHTML = chatMsgs.slice(-3).map(chatLine).join('');
+  log.classList.toggle('empty', !chatMsgs.length);
+  if (fresh && log.lastElementChild) log.lastElementChild.classList.add('new');
+}
+function setMini(on) {
+  miniOn = on; lsStore.set('hn_chatmini', on ? '1' : '0');
+  $('#chatMini').classList.toggle('hidden', !on);
+  $('#chatMiniBtn').textContent = on ? '💬 구석 채팅창 켜짐' : '💬 구석 채팅창 꺼짐';
+  if (on) { chatUnread = 0; $('#chatBadge').classList.add('hidden'); $('#chatPeek').innerHTML = ''; placeMini(); }
+}
 function addChat(m, quiet) {
   const log = $('#chatLog');
   log.insertAdjacentHTML('beforeend', chatLine(m));
   while (log.children.length > 80) log.firstChild.remove();
   log.scrollTop = log.scrollHeight;
+  chatMsgs.push(m); if (chatMsgs.length > 80) chatMsgs.shift();
+  renderMini(!quiet);
   if (quiet) return;
-  if ($('#chatPanel').classList.contains('hidden')) {
+  if ($('#chatPanel').classList.contains('hidden') && !miniOn) {
     chatUnread++; $('#chatBadge').textContent = chatUnread > 9 ? '9+' : chatUnread; $('#chatBadge').classList.remove('hidden');
     // 채팅창이 닫혀 있으면 잠깐 말풍선으로
     const el = document.createElement('div'); el.className = 'peek'; el.innerHTML = chatLine(m);
@@ -1192,20 +1209,64 @@ function addChat(m, quiet) {
     while ($('#chatPeek').children.length > 3) $('#chatPeek').firstChild.remove();
   }
 }
-socket.on('chatLog', list => { $('#chatLog').innerHTML = ''; list.forEach(m => addChat(m, true)); });
+socket.on('chatLog', list => { $('#chatLog').innerHTML = ''; chatMsgs.length = 0; list.forEach(m => addChat(m, true)); });
 socket.on('chat', m => addChat(m));
-$('#chatBtn').onclick = () => {
-  const open = $('#chatPanel').classList.toggle('hidden') === false;
-  document.body.classList.toggle('panelOpen', open);
+function openChatPanel(open) {
+  $('#chatPanel').classList.toggle('hidden', !open);
+  document.body.classList.toggle('panelOpen', open || !$('#histPanel').classList.contains('hidden'));
   if (open) { chatUnread = 0; $('#chatBadge').classList.add('hidden'); $('#chatLog').scrollTop = 1e9; setTimeout(() => $('#chatIn').focus(), 50); }
+}
+$('#chatBtn').onclick = () => openChatPanel($('#chatPanel').classList.contains('hidden'));
+$('#chatMiniLog').onclick = () => openChatPanel(true);
+function sendChat(inp) {
+  const t = inp.value.trim(); if (!t) return false;
+  socket.emit('chat', { text: t }); inp.value = ''; return true;
+}
+$('#chatForm').onsubmit = e => { e.preventDefault(); sendChat($('#chatIn')); };
+$('#chatMiniForm').onsubmit = e => {
+  e.preventDefault();
+  // 빈 칸에서 Enter면 그냥 입력 끝내기. 보낸 뒤엔 입력창에서 빠져나와 단축키(Space·B·F·C·R)가 다시 먹게
+  sendChat($('#chatMiniIn')); $('#chatMiniIn').blur();
 };
-$('#chatForm').onsubmit = e => {
-  e.preventDefault(); const t = $('#chatIn').value.trim(); if (!t) return;
-  socket.emit('chat', { text: t }); $('#chatIn').value = '';
-};
+$('#chatMiniFold').onclick = () => { setMini(false); toast('채팅창을 접었어요. ☰ 메뉴나 💬 버튼으로 다시 볼 수 있어요'); };
+$('#chatMiniBtn').onclick = () => setMini(!miniOn);
+if (matchMedia('(pointer: fine)').matches) $('#chatMiniIn').placeholder = '채팅 (Enter)';
 // 채팅 입력 중엔 단축키(Space 카드 보기 등)가 먹지 않게
-$('#chatIn').addEventListener('keydown', e => e.stopPropagation());
-$('#chatIn').addEventListener('keyup', e => e.stopPropagation());
+for (const q of ['#chatIn', '#chatMiniIn']) {
+  $(q).addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape') e.target.blur(); });
+  $(q).addEventListener('keyup', e => e.stopPropagation());
+}
+// PC: 게임 중 Enter → 구석 채팅창에 바로 입력 (레이즈 창이 열려 있으면 Enter는 레이즈 확정이라 건드리지 않음)
+window.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.isComposing || !miniOn || $('#hud').classList.contains('hidden')) return;
+  if (document.activeElement && /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(document.activeElement.tagName)) return;
+  if (!$('#raisePanel').classList.contains('hidden') || document.body.classList.contains('panelOpen')) return;
+  e.preventDefault(); $('#chatMiniIn').focus();
+});
+// 위치: 왼쪽 아래 버튼들(카드 보기·내 칩·리바인·카드 공개 줄 등) 바로 위.
+// 위쪽엔 팟 표시·공개 패널이 있으니, 자리가 모자라면 지난 줄을 줄여서 겹치지 않게
+const MINI_BELOW = ['#peekBtn', '#boardBtn', '#myInfo', '#rebuyBtn', '#actionPanel', '#afterHand', '#rebuyBox'];
+const MINI_ABOVE = ['#tableInfo', '#showPanel', '#seatBar', '#topbar'];
+let miniKey = '';
+function placeMini() {
+  const mini = $('#chatMini');
+  if (!miniOn || $('#hud').classList.contains('hidden') || mini.offsetParent === null) return;
+  const r = mini.getBoundingClientRect(), H = innerHeight;
+  const over = el => { const b = el.getBoundingClientRect(); return b.height > 0 && b.width > 0 && b.right > r.left && b.left < r.right ? b : null; };
+  let low = H - 10, high = 0;
+  for (const q of MINI_BELOW) { const el = $(q); const b = el && over(el); if (b && b.top > H * 0.35) low = Math.min(low, b.top); }
+  for (const q of MINI_ABOVE) { const el = $(q); const b = el && over(el); if (b && b.bottom < H * 0.75) high = Math.max(high, b.bottom); }
+  const formH = $('#chatMiniForm').offsetHeight || 40;
+  const room = Math.max(0, low - 8 - (high + 6) - formH - 6);
+  const key = `${Math.round(H - low + 8)}|${Math.round(room)}`;
+  if (key === miniKey) return; miniKey = key;
+  mini.style.bottom = Math.round(H - low + 8) + 'px';
+  mini.style.setProperty('--logMax', Math.min(room, 66) + 'px');
+  mini.classList.toggle('noLog', room < 18);
+}
+addEventListener('resize', () => { miniKey = ''; placeMini(); });
+setInterval(placeMini, 250);
+setMini(miniOn);
 
 // ---------- 핸드 기록·통계 ----------
 let histData = null, histTab = 'hands';

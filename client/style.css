@@ -438,3 +438,25 @@ body.panelOpen #seatBar { display: none !important; }
 #makeSw { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 8px 0 2px; font-size: 13px; }
 #makeSw span { display: inline-flex; align-items: center; gap: 4px; }
 #makeSw i { width: 16px; height: 16px; border-radius: 50%; border: 1px solid #fff8; display: inline-block; }
+
+/* 화면 구석 작은 채팅창 (최근 3줄 + 입력창). 아래 위치는 JS가 버튼들 위로 맞춤 */
+#chatMini { position: absolute; left: 10px; bottom: 112px; width: 280px; display: flex; flex-direction: column; gap: 5px; pointer-events: none; z-index: 5; }
+#chatMini.hidden { display: none; }
+#chatMiniLog { --fade: linear-gradient(to bottom, transparent 0, #000 14px); max-height: var(--logMax, 66px); overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; gap: 2px; pointer-events: auto; cursor: pointer; -webkit-mask-image: var(--fade); mask-image: var(--fade); }
+#chatMiniLog.empty, #chatMini.noLog #chatMiniLog { display: none; }
+#chatMiniLog .cm { flex: none; align-self: flex-start; max-width: 100%; background: rgba(0,0,0,0.58); border-radius: 9px; padding: 2px 8px; font-size: 12.5px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 2px rgba(0,0,0,0.8); }
+#chatMiniLog .cm:not(:last-child) { opacity: 0.78; }
+#chatMiniLog .cm.new { animation: miniIn 0.35s ease-out; background: rgba(40,28,10,0.8); }
+@keyframes miniIn { from { transform: translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
+#chatMiniForm { display: flex; gap: 4px; pointer-events: auto; }
+#chatMiniForm input { flex: 1; min-width: 0; height: 34px; padding: 0 10px; border-radius: 10px; background: rgba(0,0,0,0.55); color: #fff; border: 1px solid rgba(255,255,255,0.18); font-size: 14px; }
+#chatMiniForm input:focus { outline: none; border-color: #e0a640; background: rgba(0,0,0,0.78); }
+#chatMiniForm input::placeholder { color: rgba(255,255,255,0.5); }
+#chatMiniGo { flex: none; height: 34px; padding: 0 11px; border-radius: 10px; background: rgba(224,166,64,0.85); color: #1a0f05; font-weight: 800; font-size: 13px; }
+#chatMiniFold { flex: none; width: 28px; height: 34px; border-radius: 10px; background: rgba(0,0,0,0.45); color: rgba(255,255,255,0.65); font-size: 12px; }
+body.panelOpen #chatMini { display: none; }
+@media (pointer: coarse) { #chatMiniForm input { font-size: 16px; } }
+/* 세로 폰: 오른쪽 동작 버튼 줄과 안 겹치게 폭을 줄임 */
+@media (max-width: 640px) { #chatMini { width: min(300px, calc(100vw - 74px)); } }
+/* 폰 가로(낮은 화면): 조금 더 작게 */
+@media (max-height: 500px) { #chatMini { width: 250px; } #chatMiniForm input, #chatMiniGo, #chatMiniFold { height: 30px; } #chatMiniLog .cm { font-size: 12px; } }

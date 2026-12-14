@@ -159,6 +159,7 @@
   </div>
   <div id="menu" class="hidden">
     <button id="soundBtn">🔊 소리 켜짐</button>
+    <button id="chatMiniBtn">💬 구석 채팅창 켜짐</button>
     <button id="vibBtn" class="hidden">📳 차례 진동 켜짐</button>
     <button id="notifyBtn" class="hidden">🔔 다른 창일 때 차례 알림</button>
     <button id="qualityBtn">🎨 화질</button>
@@ -176,6 +177,10 @@
     <form id="chatForm" autocomplete="off"><input id="chatIn" maxlength="120" placeholder="메시지 입력"><button class="primary">보내기</button></form>
   </div>
   <div id="chatPeek"></div>
+  <div id="chatMini">
+    <div id="chatMiniLog" title="눌러서 지난 채팅 모두 보기"></div>
+    <form id="chatMiniForm" autocomplete="off"><input id="chatMiniIn" maxlength="120" placeholder="채팅" enterkeyhint="send"><button id="chatMiniGo">보내기</button><button type="button" id="chatMiniFold" title="채팅창 접기 (☰ 메뉴에서 다시 켜요)">✕</button></form>
+  </div>
   <div id="histPanel" class="hidden">
     <div class="hpHead"><button data-tab="hands" class="on">핸드 기록</button><button data-tab="stats">통계</button><button id="histClose">✕</button></div>
     <div id="histBody"></div>
