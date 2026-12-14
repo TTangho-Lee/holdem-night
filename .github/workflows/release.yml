@@ -1,6 +1,8 @@
 # main 에 합칠 때마다 윈도·맥 설치 파일과 안드로이드 APK 를 만들어 Releases 페이지의 "최신 설치 파일"(latest)에 올림.
 # 받는 곳: 저장소 → Releases → 최신 설치 파일 (매번 새 파일로 바뀜)
 # 설치 파일 테스트(PC 앱 테스트, 진짜 인터넷 링크 확인, 안드로이드 시험)를 통과해야 올라감.
+# 버전: 올릴 때마다 끝자리가 하나씩 오름 (1.0.1 → 1.0.2 …). 올린 버전마다 v1.0.1 같은 태그를 남겨서 다음 번호를 정함.
+#   앞자리(1.0)는 package.json 을 따름. 1.1 로 올리고 싶으면 package.json 의 version 을 1.1.0 으로 바꾸면 다음부터 1.1.1.
 name: 설치 파일 Releases 에 올리기
 
 on:
@@ -17,16 +19,42 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 다음 버전 정하기
+        id: next
+        run: |
+          base=$(node -p "require('./package.json').version")
+          major=${base%%.*}; rest=${base#*.}; minor=${rest%%.*}; patch=${rest#*.}; patch=${patch%%[^0-9]*}
+          # 지금까지 올린 v{앞자리}.* 태그 중 가장 큰 끝자리 (없으면 package.json 의 끝자리)
+          last=$(git ls-remote --tags origin "refs/tags/v$major.$minor.*" \
+            | sed -n "s#.*refs/tags/v$major\.$minor\.\([0-9][0-9]*\)\$#\1#p" | sort -n | tail -1)
+          [ -n "$last" ] && [ "$last" -gt "$patch" ] && patch=$last
+          v="$major.$minor.$((patch + 1))"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "이번 버전: $v (package.json $base, 마지막 태그 끝자리 ${last:-없음})"
+
   desktop:
+    needs: version
     uses: ./.github/workflows/desktop-app.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
 
   android:
+    needs: version
     uses: ./.github/workflows/android-app.yml
+    secrets: inherit   # 안드로이드 고정 서명 키 (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD)
     with:
       skip_emulator: true
+      version: ${{ needs.version.outputs.version }}
 
   publish:
-    needs: [desktop, android]
+    needs: [version, desktop, android]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -47,12 +75,24 @@ jobs:
           [ "$(ls upload/*.apk 2>/dev/null | wc -l)" -ge 1 ] || { echo "안드로이드 APK 가 없음"; exit 1; }
           (cd upload && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
+      - name: 버전 맞는지 확인
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          for f in upload/HoldemNight-*; do
+            case "$(basename "$f")" in HoldemNight-"$VERSION"-*) ;; *) echo "버전이 다른 파일: $f (기대 $VERSION)"; exit 1 ;; esac
+          done
+          echo "모든 설치 파일이 $VERSION"
+
       - name: 설명 쓰기
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          SIGNED: ${{ needs.android.outputs.signed }}
         run: |
           when=$(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M')
           short=${GITHUB_SHA::7}
           {
-            echo "main 의 \`$short\` 로 만든 설치 파일이에요 ($when 한국 시간). main 에 새로 합칠 때마다 자동으로 바뀌어요."
+            echo "**버전 $VERSION** · main 의 \`$short\` 로 만든 설치 파일이에요 ($when 한국 시간). main 에 새로 합칠 때마다 버전이 하나씩 올라가며 자동으로 바뀌어요."
             echo
             echo "| 기기 | 받을 파일 |"
             echo "|---|---|"
@@ -68,7 +108,11 @@ jobs:
             echo
             echo "- **윈도**: 서명하지 않은 앱이라 처음 설치할 때 \"Windows의 PC 보호\" 창이 떠요. \"추가 정보 → 실행\"을 누르면 돼요."
             echo "- **맥**: 처음 열 때 \"확인되지 않은 개발자\" 창이 뜨면 앱을 오른쪽 클릭 → 열기, 또는 시스템 설정 → 개인정보 보호 및 보안 → \"그래도 열기\"."
-            echo "- **안드로이드**: 시험판 서명이라 만들 때마다 서명이 바뀌어요. 새 APK 가 \"앱이 설치되지 않음\"으로 나오면 예전 홀덤 나잇 앱을 지우고 깔아 주세요."
+            if [ "$SIGNED" = true ]; then
+              echo "- **안드로이드**: 서명이 고정돼 있어서 새 APK 를 예전 앱 위에 그대로 깔면 업데이트돼요. 버전 1.0.0 앱(고정 서명 전)만 한 번 지우고 깔아 주세요."
+            else
+              echo "- **안드로이드**: 시험판 서명이라 만들 때마다 서명이 바뀌어요. 새 APK 가 \"앱이 설치되지 않음\"으로 나오면 예전 홀덤 나잇 앱을 지우고 깔아 주세요."
+            fi
           } > notes.md
           cat notes.md
 
@@ -76,15 +120,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           if [ "$GITHUB_REF" = "refs/heads/main" ]; then
             tag=latest
-            title="최신 설치 파일"
+            title="최신 설치 파일 v$VERSION"
             extra="--latest"
           else
-            # main 이 아닌 곳에서 실행하면 시험용 미리보기로만 올림
+            # main 이 아닌 곳에서 실행하면 시험용 미리보기로만 올림 (버전 태그도 안 남김)
             tag="test-$(printf '%s' "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9._-' '-')"
-            title="시험용 설치 파일 ($GITHUB_REF_NAME)"
+            title="시험용 설치 파일 v$VERSION ($GITHUB_REF_NAME)"
             extra="--prerelease --latest=false"
           fi
           if [ "$tag" = latest ]; then
@@ -96,3 +141,8 @@ jobs:
           gh release delete "$tag" --cleanup-tag --yes || true
           gh release create "$tag" upload/* --target "$GITHUB_SHA" --title "$title" --notes-file notes.md $extra
           gh release view "$tag"
+          if [ "$tag" = latest ]; then
+            # 다음 번호를 정할 때 쓰는 버전 태그 (이미 있으면 그대로 둠)
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$GITHUB_SHA" >/dev/null \
+              && echo "태그 v$VERSION 남김" || echo "::warning::태그 v$VERSION 을 못 남겼어요 (이미 있을 수 있음)"
+          fi

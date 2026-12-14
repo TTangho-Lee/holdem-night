@@ -5,6 +5,11 @@ name: PC 앱 설치 파일
 on:
   workflow_dispatch:
   workflow_call:   # main 에 합칠 때 release.yml 이 불러서 Releases 에 올림
+    inputs:
+      version:
+        description: 앱 버전 (비우면 package.json 그대로)
+        type: string
+        default: ''
   push:
     branches: [desktop-app]
     tags: ['v*']
@@ -27,6 +32,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: 앱 버전 정하기
+        if: ${{ inputs.version != '' }}
+        run: node scripts/set-version.cjs "${{ inputs.version }}"
       - name: PC 앱 테스트
         run: node test/desktop.js
       - name: 설치 파일 만들기
@@ -64,6 +72,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: 앱 버전 정하기
+        if: ${{ inputs.version != '' }}
+        run: node scripts/set-version.cjs "${{ inputs.version }}"
       - name: PC 앱 테스트
         run: node test/desktop.js
       - name: 설치 파일 만들기 (애플 실리콘 + 인텔)

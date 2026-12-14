@@ -10,6 +10,17 @@ on:
         description: 에뮬레이터 확인을 건너뜀 (Releases 용)
         type: boolean
         default: false
+      version:
+        description: 앱 버전 (비우면 package.json 그대로)
+        type: string
+        default: ''
+    outputs:
+      signed:
+        description: 고정 서명 키로 서명했으면 true
+        value: ${{ jobs.build.outputs.signed }}
+      version:
+        description: 만든 APK 의 버전
+        value: ${{ jobs.build.outputs.version }}
   push:
     branches: [android-app]
 
@@ -24,6 +35,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      signed: ${{ steps.key.outputs.signed }}
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -31,6 +45,34 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: 앱 버전 정하기
+        id: ver
+        env:
+          WANT: ${{ inputs.version }}
+        run: |
+          if [ -n "$WANT" ]; then node scripts/set-version.cjs "$WANT"; fi
+          v=$(node -p "require('./package.json').version")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "APK_NAME=HoldemNight-$v-android.apk" >> "$GITHUB_ENV"
+          echo "앱 버전: $v"
+      # 고정 서명 키 (저장소 Settings → Secrets and variables → Actions 에 넣은 것). 없으면 예전처럼 시험판 키로 서명
+      - name: 서명 키 꺼내기
+        id: key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/holdemnight.p12"
+            echo "HN_KEYSTORE_FILE=$RUNNER_TEMP/holdemnight.p12" >> "$GITHUB_ENV"
+            echo "::add-mask::$KEYSTORE_PASSWORD"
+            echo "HN_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "고정 서명 키로 서명해요"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::저장소 Secrets 에 ANDROID_KEYSTORE_BASE64·ANDROID_KEYSTORE_PASSWORD 가 없어서 시험판 키로 서명해요 (만들 때마다 서명이 바뀜)"
+          fi
       - name: 시작 화면·링크 규칙 시험
         run: node test/android.js
       - uses: actions/setup-java@v4
@@ -43,14 +85,28 @@ jobs:
       - name: APK 이름 붙이기
         run: |
           mkdir -p dist/android
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist/android/HoldemNight-1.0.0-android.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk "dist/android/$APK_NAME"
           ls -l dist/android
           sha256sum dist/android/*.apk
+      - name: 서명·버전 확인
+        env:
+          SIGNED: ${{ steps.key.outputs.signed }}
+          WANT_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$bt/apksigner" verify --print-certs "dist/android/$APK_NAME" | tee certs.txt
+          "$bt/aapt2" dump badging "dist/android/$APK_NAME" | head -1 | tee badging.txt
+          grep -q "versionName='$WANT_VERSION'" badging.txt || { echo "APK 버전이 $WANT_VERSION 이 아님"; exit 1; }
+          if [ "$SIGNED" = true ]; then
+            ! grep -q 'CN=Android Debug' certs.txt || { echo "고정 키가 아니라 시험판 키로 서명됨"; exit 1; }
+            # 이 지문이 매번 같아야 새 APK 가 예전 앱 위에 업데이트됨
+            grep 'certificate SHA-256 digest' certs.txt | head -1
+          fi
       # Artifacts 를 받을 수 없는 곳(일부 작업 환경)에서도 APK 를 받을 수 있게 로그에 글자(base64)로도 남김
       - name: APK 글자로 남기기
         run: |
           echo "HN-APK-BEGIN"
-          base64 -w 0 dist/android/HoldemNight-1.0.0-android.apk | fold -w 4000
+          base64 -w 0 "dist/android/$APK_NAME" | fold -w 4000
           echo
           echo "HN-APK-END"
       - uses: actions/upload-artifact@v4
@@ -94,7 +150,7 @@ jobs:
           disable-animations: true
           ram-size: 4096M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front emulated -camera-back emulated
-          script: node android/scripts/emulator-check.cjs dist/android/HoldemNight-1.0.0-android.apk
+          script: node android/scripts/emulator-check.cjs "$(ls dist/android/HoldemNight-*-android.apk | head -1)"
       - name: 확인 결과 글자로 남기기
         if: always()
         run: |

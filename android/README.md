@@ -19,14 +19,25 @@
 
 ## 설치 파일(APK) 받기
 
-main 에 합칠 때마다 저장소의 **Releases → 최신 설치 파일** 에 `HoldemNight-1.0.0-android.apk` 가 올라와요. 보통은 거기서 받으면 돼요.
+main 에 합칠 때마다 저장소의 **Releases → 최신 설치 파일** 에 `HoldemNight-1.0.1-android.apk` 처럼 버전이 붙은 APK 가 올라와요. 합칠 때마다 끝자리가 하나씩 올라가요 (1.0.1 → 1.0.2 …, PC 앱과 같은 번호). 보통은 거기서 받으면 돼요.
 
 `android-app` 브랜치에 올리거나 GitHub 의 Actions 탭에서 **안드로이드 앱 설치 파일** 을 실행하면 APK 를 만들고, 안드로이드 에뮬레이터에 설치해서 진짜 인터넷 링크로 들어가 보는 확인까지 해요.
 
-- 실행 결과의 Artifacts → `HoldemNight-android` 안에 `HoldemNight-1.0.0-android.apk`
+- 실행 결과의 Artifacts → `HoldemNight-android` 안에 `HoldemNight-<버전>-android.apk` (따로 실행하면 package.json 의 버전)
 - `android-emulator-check` 안에 에뮬레이터 확인 결과(`result.md`)와 화면 사진
 
-지금 APK 는 **시험판(debug) 서명**이에요. 만들 때마다 서명 키가 새로 생겨서, 새 APK 를 깔 때 "앱이 설치되지 않음"이 나오면 예전 앱을 지우고 깔면 돼요. 고정 서명 키를 쓰려면 키를 만들어 GitHub 저장소 Secrets 에 넣어야 해요 (스토어에 올릴 때도 필요).
+### 서명
+
+저장소 **Settings → Secrets and variables → Actions** 에 아래 두 가지가 있으면 APK 를 늘 같은 키로 서명해요. 그러면 새 APK 를 예전 앱 위에 그대로 깔아서 업데이트할 수 있어요.
+
+| 이름 | 내용 |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | PKCS12 키 파일(별칭 `holdemnight`)을 base64 글자로 바꾼 것 |
+| `ANDROID_KEYSTORE_PASSWORD` | 그 키 파일의 비밀번호 (키 비밀번호도 같음) |
+
+없으면 예전처럼 **시험판(debug) 서명**이라 만들 때마다 서명 키가 바뀌어요. 이때는 새 APK 가 "앱이 설치되지 않음"으로 나오면 예전 앱을 지우고 깔아야 해요. 키 파일은 저장소에 절대 넣지 말고, 잃어버리면 다음 APK 는 한 번 지우고 깔아야 하니 따로 보관해 두세요.
+
+버전 1.0.0 APK 는 시험판 키로 서명돼 있어서, 고정 키로 서명한 첫 APK 로 바꿀 때만 한 번 지우고 깔아야 해요.
 
 ## 실제 폰으로 시험하기
 
@@ -47,6 +58,8 @@ main 에 합칠 때마다 저장소의 **Releases → 최신 설치 파일** 에
 cd android
 ./gradlew testDebugUnitTest assembleDebug   # → app/build/outputs/apk/debug/app-debug.apk
 ```
+
+앱 버전(versionName·versionCode)은 `package.json` 의 version 을 그대로 써요. 버전을 직접 바꿀 때는 `node scripts/set-version.cjs 1.0.7` (package.json, 게임 화면 번호를 함께 바꿈).
 
 빌드할 때 게임의 `client/js/invite.js`(초대 링크 규칙)와 아이콘을 앱 처음 화면으로 복사해 써요. 규칙을 따로 고치지 않아도 돼요.
 

@@ -10,6 +10,19 @@ def copyShared = tasks.register('copyLauncherShared', Copy) {
     into sharedAssets
 }
 
+// 앱 버전은 package.json 하나로 정함 (PC 앱과 같은 번호). main 에 합칠 때 Actions 가 1.0.1, 1.0.2 … 로 올림
+// versionCode 는 안드로이드가 "더 새 앱"인지 볼 때 쓰는 숫자: 1.2.34 → 10200034 (버전이 오르면 늘 커짐)
+def appVersion = new groovy.json.JsonSlurper().parse(rootProject.file('../package.json')).version
+def vParts = appVersion.tokenize('.-')
+def appVersionCode = vParts[0].toInteger() * 10000000 + vParts[1].toInteger() * 100000 + vParts[2].toInteger()
+
+// 고정 서명 키: Actions 가 저장소 Secrets(ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD)로 키 파일을 만들어
+// HN_KEYSTORE_FILE·HN_KEYSTORE_PASSWORD 로 알려 줌. 그러면 만들 때마다 같은 키로 서명돼서 새 APK 가 예전 앱 위에 업데이트됨.
+// 없으면 예전처럼 시험판(debug) 키로 서명 (만들 때마다 키가 바뀜). 키 파일은 저장소에 절대 넣지 않음.
+def hnKeystore = System.getenv('HN_KEYSTORE_FILE')
+def hnKeystorePassword = System.getenv('HN_KEYSTORE_PASSWORD')
+def useFixedKey = hnKeystore && hnKeystorePassword && file(hnKeystore).exists()
+
 android {
     namespace 'com.holdemnight.app'
     compileSdk 35
@@ -18,13 +31,29 @@ android {
         applicationId 'com.holdemnight.app'
         minSdk 24
         targetSdk 35
-        versionCode 1
-        versionName '1.0.0'
+        versionCode appVersionCode
+        versionName appVersion
+    }
+
+    signingConfigs {
+        if (useFixedKey) {
+            fixed {
+                storeFile file(hnKeystore)
+                storePassword hnKeystorePassword
+                storeType 'pkcs12'
+                keyAlias 'holdemnight'
+                keyPassword hnKeystorePassword
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            if (useFixedKey) signingConfig signingConfigs.fixed
+        }
         release {
             minifyEnabled false
+            if (useFixedKey) signingConfig signingConfigs.fixed
         }
     }
 
