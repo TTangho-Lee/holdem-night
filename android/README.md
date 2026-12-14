@@ -19,6 +19,8 @@
 
 ## 설치 파일(APK) 받기
 
+main 에 합칠 때마다 저장소의 **Releases → 최신 설치 파일** 에 `HoldemNight-1.0.0-android.apk` 가 올라와요. 보통은 거기서 받으면 돼요.
+
 `android-app` 브랜치에 올리거나 GitHub 의 Actions 탭에서 **안드로이드 앱 설치 파일** 을 실행하면 APK 를 만들고, 안드로이드 에뮬레이터에 설치해서 진짜 인터넷 링크로 들어가 보는 확인까지 해요.
 
 - 실행 결과의 Artifacts → `HoldemNight-android` 안에 `HoldemNight-1.0.0-android.apk`

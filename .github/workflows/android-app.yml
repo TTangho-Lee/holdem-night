@@ -4,6 +4,12 @@ name: 안드로이드 앱 설치 파일
 
 on:
   workflow_dispatch:
+  workflow_call:   # main 에 합칠 때 release.yml 이 불러서 Releases 에 올림
+    inputs:
+      skip_emulator:
+        description: 에뮬레이터 확인을 건너뜀 (Releases 용)
+        type: boolean
+        default: false
   push:
     branches: [android-app]
 
@@ -54,6 +60,8 @@ jobs:
 
   emulator:
     needs: build
+    # Releases 로 올릴 때는 건너뜀. 에뮬레이터가 카메라 확인 중 꺼지는 문제가 있어 실제 폰으로 확인함.
+    if: ${{ !inputs.skip_emulator }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

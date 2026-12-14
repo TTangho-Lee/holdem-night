@@ -4,6 +4,7 @@ name: PC 앱 설치 파일
 
 on:
   workflow_dispatch:
+  workflow_call:   # main 에 합칠 때 release.yml 이 불러서 Releases 에 올림
   push:
     branches: [desktop-app]
     tags: ['v*']

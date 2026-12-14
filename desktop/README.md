@@ -21,7 +21,9 @@
 
 ## 설치 파일 만들기
 
-가장 쉬운 방법은 GitHub Actions 예요. `desktop-app` 브랜치에 올리거나 Actions 탭에서 "PC 앱 설치 파일"을 실행하면, 윈도·맥 컴퓨터에서 설치 파일을 만들고 진짜 인터넷 링크까지 켜 보는 확인을 해요. 결과의 Artifacts 에서 받으면 돼요.
+main 에 합칠 때마다 GitHub 가 설치 파일을 만들어 저장소의 **Releases → 최신 설치 파일** 에 올려요 (`.github/workflows/release.yml`). 보통은 거기서 받으면 돼요.
+
+다른 브랜치를 시험할 때는 GitHub Actions 를 써요. `desktop-app` 브랜치에 올리거나 Actions 탭에서 "PC 앱 설치 파일"을 실행하면, 윈도·맥 컴퓨터에서 설치 파일을 만들고 진짜 인터넷 링크까지 켜 보는 확인을 해요. 결과의 Artifacts 에서 받으면 돼요.
 
 내 컴퓨터에서 만들 때:
 

@@ -1,0 +1,92 @@
+# main 에 합칠 때마다 윈도·맥 설치 파일과 안드로이드 APK 를 만들어 Releases 페이지의 "최신 설치 파일"(latest)에 올림.
+# 받는 곳: 저장소 → Releases → 최신 설치 파일 (매번 새 파일로 바뀜)
+# 설치 파일 테스트(PC 앱 테스트, 진짜 인터넷 링크 확인, 안드로이드 시험)를 통과해야 올라감.
+name: 설치 파일 Releases 에 올리기
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# 연달아 합치면 앞의 것이 끝난 뒤 가장 마지막 것만 이어서 올림 (올리는 도중에 끊기지 않게)
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  desktop:
+    uses: ./.github/workflows/desktop-app.yml
+
+  android:
+    uses: ./.github/workflows/android-app.yml
+    with:
+      skip_emulator: true
+
+  publish:
+    needs: [desktop, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: HoldemNight-*
+          path: artifacts
+
+      - name: 올릴 파일 모으기
+        run: |
+          mkdir -p upload
+          find artifacts -type f \( -name 'HoldemNight-*-win-x64.exe' -o -name 'HoldemNight-*-mac-*.dmg' -o -name 'HoldemNight-*-android.apk' \) -exec cp {} upload/ \;
+          ls -l upload
+          [ "$(ls upload/*.exe 2>/dev/null | wc -l)" -ge 1 ] || { echo "윈도 설치 파일이 없음"; exit 1; }
+          [ "$(ls upload/*.dmg 2>/dev/null | wc -l)" -ge 1 ] || { echo "맥 설치 파일이 없음"; exit 1; }
+          [ "$(ls upload/*.apk 2>/dev/null | wc -l)" -ge 1 ] || { echo "안드로이드 APK 가 없음"; exit 1; }
+          (cd upload && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: 설명 쓰기
+        run: |
+          when=$(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M')
+          short=${GITHUB_SHA::7}
+          {
+            echo "main 의 \`$short\` 로 만든 설치 파일이에요 ($when 한국 시간). main 에 새로 합칠 때마다 자동으로 바뀌어요."
+            echo
+            echo "| 기기 | 받을 파일 |"
+            echo "|---|---|"
+            for f in upload/*; do
+              n=$(basename "$f")
+              case "$n" in
+                *-win-x64.exe)   echo "| 윈도 PC (방장) | \`$n\` |" ;;
+                *-mac-arm64.dmg) echo "| 맥, 애플 실리콘 M1 이후 (방장) | \`$n\` |" ;;
+                *-mac-x64.dmg)   echo "| 맥, 인텔 (방장) | \`$n\` |" ;;
+                *-android.apk)   echo "| 안드로이드 폰·태블릿 (참가) | \`$n\` |" ;;
+              esac
+            done
+            echo
+            echo "- **윈도**: 서명하지 않은 앱이라 처음 설치할 때 \"Windows의 PC 보호\" 창이 떠요. \"추가 정보 → 실행\"을 누르면 돼요."
+            echo "- **맥**: 처음 열 때 \"확인되지 않은 개발자\" 창이 뜨면 앱을 오른쪽 클릭 → 열기, 또는 시스템 설정 → 개인정보 보호 및 보안 → \"그래도 열기\"."
+            echo "- **안드로이드**: 시험판 서명이라 만들 때마다 서명이 바뀌어요. 새 APK 가 \"앱이 설치되지 않음\"으로 나오면 예전 홀덤 나잇 앱을 지우고 깔아 주세요."
+          } > notes.md
+          cat notes.md
+
+      - name: Releases 에 올리기
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            tag=latest
+            title="최신 설치 파일"
+            extra="--latest"
+          else
+            # main 이 아닌 곳에서 실행하면 시험용 미리보기로만 올림
+            tag="test-$(echo "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9._-' '-')"
+            title="시험용 설치 파일 ($GITHUB_REF_NAME)"
+            extra="--prerelease --latest=false"
+          fi
+          gh release delete "$tag" --cleanup-tag --yes || true
+          gh release create "$tag" upload/* --target "$GITHUB_SHA" --title "$title" --notes-file notes.md $extra
+          gh release view "$tag"
