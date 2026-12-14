@@ -361,6 +361,16 @@ body.panelOpen #seatBar { display: none !important; }
 #camPill.open #camSet { background: rgba(255,210,120,0.3); }
 #camOff { background: #8e2a22; color: #fff; padding: 4px 10px; border-radius: 9px; font-weight: 700; }
 #camOff:active { background: #b8372d; }
+/* 세로 폰: 위쪽 좌석 미니 바(#seatBar)가 이 표시를 덮어 설정·끄기 버튼이 안 눌렸음 → 좌석 바 아래 왼쪽으로 내리고 맨 위에 둠.
+   닫혀 있을 땐 점·설정·끄기만 (가운데 팟 표시와 안 겹치게). 상태 글자는 설정을 열면 보임 */
+@media (max-width: 640px) {
+  #camPill { z-index: 6; max-width: min(290px, calc(100vw - 20px)); }
+  body.hasSeatBar #camPill { top: calc(max(8px, env(safe-area-inset-top)) + 92px); left: 8px; right: auto; }
+  #camPill:not(.open) { flex-wrap: nowrap; padding: 4px 5px 4px 8px; gap: 5px; }
+  #camPill:not(.open) #camTxt { display: none; }
+  #camPill button { min-height: 30px; }
+  #camPill:not(.open) #camSet, #camPill:not(.open) #camOff { padding: 4px 8px; }
+}
 #camMore { display: none; width: 100%; flex-direction: column; gap: 6px; padding: 4px 4px 4px 0; }
 #camPill.open #camMore { display: flex; }
 #camMore button { background: rgba(255,255,255,0.08); padding: 7px; border-radius: 9px; }
