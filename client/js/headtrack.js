@@ -3,9 +3,12 @@
 // - 저해상도(320x240), 초당 15회 인식. 게임 화면이 버벅이면 인식 횟수를 줄이고, 그래도 느리면 스스로 꺼짐 → 드래그로 돌아감
 import { HeadMapper, LookInterp, headAnglesFromMatrix, eyeFromBlendshapes, DEFAULTS } from './headtrack-core.js';
 import { FaceMapper, faceFromBlendshapes, NEUTRAL_FACE } from './face-core.js';
+import { openCamera, cameraClosed } from './camera.js';
 
 const ROOT = new URL('../', import.meta.url).href; // client/ (웹·앱 어디서 열어도 같은 기준)
 const KEYS = ['yaw', 'pitch', 'eyeYaw', 'eyePitch'];
+const VIDEO = { width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 30, max: 30 }, facingMode: 'user' };
+const camErr = e => e && e.name === 'NotAllowedError' ? 'denied' : e && e.name === 'NotFoundError' ? 'nocamera' : 'camera';
 
 export function cameraSupport() {
   if (!window.isSecureContext) return 'insecure'; // 브라우저가 https 나 localhost 에서만 카메라를 허락
@@ -54,9 +57,9 @@ export class HeadTracker {
     if (sup !== 'ok') { this.setState('error', sup); return; }
     this.on = true; this.setState('starting');
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 30, max: 30 }, facingMode: 'user' } });
+      this.stream = await openCamera(VIDEO); // 고른 카메라 (없으면 PC 웹캠을 휴대폰·가상 카메라보다 먼저)
     } catch (e) {
-      this.on = false; this.setState('error', e && e.name === 'NotAllowedError' ? 'denied' : e && e.name === 'NotFoundError' ? 'nocamera' : 'camera'); return;
+      this.on = false; this.setState('error', camErr(e)); return;
     }
     if (!this.on) { this.stopStream(); return; } // 기다리는 동안 껐음
     const v = this.video = document.createElement('video');
@@ -207,9 +210,23 @@ export class HeadTracker {
     this.setState('error', reason);
   }
 
-  stopStream() { this.stream?.getTracks().forEach(tr => tr.stop()); this.stream = null; }
+  // 켜 둔 채 다른 카메라로 바꾸기 (얼굴 인식 엔진은 그대로, 영상만 바꿈). 바꾼 뒤엔 정면을 다시 맞춤
+  async switchCamera() {
+    if (!this.on || !this.video) return false;
+    const tok = this.camTok = (this.camTok || 0) + 1; // 바꾸는 사이에 끄거나 또 바꾸면 이번 결과는 버림
+    this.stopStream();
+    let s;
+    try { s = await openCamera(VIDEO); } catch (e) { if (this.on && tok === this.camTok) { this.stop(); this.setState('error', camErr(e)); } return false; }
+    if (!this.on || tok !== this.camTok || !this.video) { s.getTracks().forEach(tr => tr.stop()); return false; }
+    this.stream = s; this.video.srcObject = s;
+    try { await this.video.play(); } catch (e) {}
+    this.lastFace = 0; this.recenter();
+    return true;
+  }
+
+  stopStream() { this.stream?.getTracks().forEach(tr => tr.stop()); this.stream = null; cameraClosed(); }
   stop() {
-    this.on = false;
+    this.on = false; this.camTok = (this.camTok || 0) + 1;
     clearTimeout(this.timer); clearTimeout(this.loadTimer);
     try { this.worker?.postMessage({ type: 'close' }); } catch (e) {}
     const w = this.worker; this.worker = null; this.gen = (this.gen || 0) + 1;

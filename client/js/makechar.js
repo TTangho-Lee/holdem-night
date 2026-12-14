@@ -3,12 +3,13 @@
 // 사진은 화면 메모리에서만 쓰고 버림. 밖으로 나가는 값: 고른 기본 캐릭터 이름 + { s 피부, h 머리, t 옷 색, l 머리 길이 }
 import * as THREE from 'three';
 import { analyzePhoto, rankAvatars, cleanMade, AVATAR_LOOKS } from './makechar-core.js';
+import { openCamera, cameraClosed, bindCameraSelect } from './camera.js';
 import { loadAvatar, AvatarBody, customizeBody, avatarsEnabled, PLAYER_AVATARS } from './avatar.js';
 import { Character } from './character.js';
 
 const ROOT = new URL('../', import.meta.url).href;
 const $ = s => document.querySelector(s);
-let tools = null, stream = null, view = null;
+let tools = null, stream = null, view = null, camBound = false, recam = null;
 
 // 얼굴 점(FaceLandmarker) + 머리카락 판별(ImageSegmenter, 머리카락 모델). 사진 한 장용(IMAGE), CPU
 // (MediaPipe 는 만들 때마다 전역 ModuleFactory 를 지움 → 로더를 한 번만 불러 두고 만들 때마다 다시 넣음. headtrack-engine.js 와 같은 이유)
@@ -94,7 +95,7 @@ async function preview(el, name, made) {
   view.r.render(view.sc, view.cam);
 }
 
-function stopCam() { stream?.getTracks().forEach(t => t.stop()); stream = null; }
+function stopCam() { if (stream) cameraClosed(); stream?.getTracks().forEach(t => t.stop()); stream = null; }
 
 // 창 열기. done({ avatar, made, color }) 또는 null(그만두기)
 export function openMaker(done) {
@@ -132,7 +133,7 @@ export function openMaker(done) {
   const startCam = async () => {
     step('cam'); msg.textContent = '카메라를 켜는 중…';
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }, audio: false });
+      stopCam(); stream = await openCamera({ width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }); // 시선 추적과 같은 카메라 고르기
       video.srcObject = stream; await video.play().catch(() => {});
       msg.textContent = '얼굴과 어깨가 보이게 앉아 주세요';
       loadTools().catch(e => console.warn(e)); // 찍기 전에 미리 받아 둠
@@ -140,6 +141,9 @@ export function openMaker(done) {
       msg.textContent = e && e.name === 'NotAllowedError' ? '카메라 사용이 막혀 있어요. 브라우저 주소창의 카메라 권한을 허용해 주세요' : '카메라를 켜지 못했어요: ' + (e && (e.message || e.name));
     }
   };
+  // 카메라 고르기 목록 (시선 추적과 같은 저장값). 찍는 화면에서 바꾸면 바로 그 카메라로 다시 켬
+  if (!camBound) { camBound = true; bindCameraSelect($('#makeDev'), () => { if (stream) recam?.(); }); }
+  recam = startCam;
   $('#makeYes').onclick = startCam;
   $('#makeNo').onclick = () => close(null);
   $('#makeCancel').onclick = () => close(null);

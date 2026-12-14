@@ -6,6 +6,7 @@ import { connect, inviteUrl, roomFromLocation, goToRoom, showRoom, showLobby, lo
 import { PROTOCOL, APP_VERSION } from './version.js';
 import { parseInvite, makeInviteLink, serverLabel } from './invite.js';
 import { HeadTracker, cameraSupport, sensFromPct, DEFAULT_SENS_PCT } from './headtrack.js';
+import { bindCameraSelect, currentCamera } from './camera.js';
 import { packFace } from './face-core.js';
 import { cleanMade } from './makechar-core.js';
 import { PreAction, roundKey, stamp } from './preact.js';
@@ -1062,6 +1063,14 @@ $('#camCenter').onclick = () => cam.recenter();
 $('#camSet').onclick = () => $('#camPill').classList.toggle('open');
 $('#camTxt').onclick = () => $('#camPill').classList.toggle('open');
 $('#camSens').oninput = e => { setCamPct(Number(e.target.value)); try { localStorage.setItem('hn_camSens2', String(camPct)); } catch (er) {} };
+// 쓸 카메라 고르기 (켜기 전 안내 창, 켜진 뒤 설정). 고른 건 이 기기에 저장되고 캐릭터 만들기도 같은 카메라를 씀
+// 고른 게 없으면 PC 웹캠을 먼저 잡음 (윈도에 연결된 휴대폰 카메라·가상 카메라는 뒤로)
+const onCamPick = async d => {
+  if (!cam.on || (d && d.deviceId === currentCamera())) return;
+  if (await cam.switchCamera()) toast(d ? '카메라를 바꿨어요. 화면 정면을 봐 주세요' : '카메라를 자동으로 다시 골랐어요. 화면 정면을 봐 주세요');
+};
+bindCameraSelect($('#camDev'), onCamPick);
+bindCameraSelect($('#camDev2'), onCamPick);
 window.__cam = cam; // 검수용
 
 // 창 전환·탭 숨김 때 누르고 있던 카드 보기/보드 보기 해제 (키를 뗀 신호를 못 받으므로)

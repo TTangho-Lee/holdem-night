@@ -395,6 +395,10 @@ body.panelOpen #seatBar { display: none !important; }
 #camMore .camOpts { margin: 2px 0 4px; gap: 6px; }
 #camMore .camOpts label { font-size: 13px; display: flex; } #camMore .camOpts input { flex: none; }
 #camSensRow.off { opacity: 0.45; }
+.camDevRow { display: flex; align-items: center; gap: 8px; font-size: 14px; color: #f3e6cf; margin: 0 0 12px; text-align: left; }
+.camDev { flex: 1; min-width: 0; font: inherit; font-size: 13px; color: #f3e6cf; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); border-radius: 8px; padding: 6px 8px; }
+.camDev option { color: #111; background: #fff; }
+#camMore .camDevRow { margin: 0; font-size: 13px; } #camMore .camDev { flex: 1; }
 
 /* 카메라로 내 캐릭터 만들기 */
 .makeBtn { width: 100%; margin-top: 6px; }
