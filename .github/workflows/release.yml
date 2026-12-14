@@ -87,6 +87,12 @@ jobs:
             title="시험용 설치 파일 ($GITHUB_REF_NAME)"
             extra="--prerelease --latest=false"
           fi
+          if [ "$tag" = latest ]; then
+            # 브랜치에서 시험으로 올린 test-* 미리보기는 main 에 올릴 때 지움
+            gh release list --limit 100 --json tagName,isPrerelease \
+              --jq '.[] | select(.isPrerelease and (.tagName | startswith("test-"))) | .tagName' |
+              while read -r old; do gh release delete "$old" --cleanup-tag --yes || true; done
+          fi
           gh release delete "$tag" --cleanup-tag --yes || true
           gh release create "$tag" upload/* --target "$GITHUB_SHA" --title "$title" --notes-file notes.md $extra
           gh release view "$tag"
