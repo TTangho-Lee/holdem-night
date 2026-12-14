@@ -32,9 +32,24 @@ const peekRate = new WindowLimiter(60, 60000);   // IP당 참가 전 방 정보 
 const connsByIp = new Counter();
 let connsTotal = 0;
 setInterval(() => { for (const l of [connRate, createRate, knockRate, missRate, inviteMiss, peekRate]) l.sweep(); }, 60000).unref();
+setInterval(() => pwRate.sweep(), 60000).unref();
 // 새로 들어오는 사람은 방장이 보낸 초대 링크(초대 토큰)가 있어야 입장 요청 가능. 0이면 예전처럼 방 코드만으로 요청 (방장 허락은 그대로)
 // 방장·이미 허락받은 사람·앉아 있던 사람은 토큰 없이 /r/ABCD 로 그대로 돌아옴
 const REQUIRE_INVITE = process.env.HN_REQUIRE_INVITE !== '0';
+// 로비의 '열린 방' 목록: 방장이 '방 목록에 보이기'로 연 방은 초대 링크 없이 목록에서 입장 요청 가능 (방장 허락은 그대로). 0이면 목록 기능 끔
+const ROOM_LIST = process.env.HN_ROOM_LIST !== '0';
+// 서버 암호(선택): 정해 두면 방 목록 보기·방 만들기·목록의 방 입장 요청 전에 암호를 넣어야 함 (초대 링크로 오는 사람은 암호 없이 그대로)
+// 늘 켜 두는 서버를 인터넷 주소로 열어 둘 때 모르는 사람이 방을 만들거나 목록을 보지 못하게
+const SERVER_PW = String(process.env.HN_SERVER_PASSWORD || '');
+const pwHash = s => require('crypto').createHash('sha256').update(String(s)).digest();
+const SERVER_PW_HASH = SERVER_PW ? pwHash(SERVER_PW) : null;
+const pwRate = new WindowLimiter(10, 60000); // IP당 틀린 서버 암호 1분 10회
+// 늘 켜 두는 서버의 고정 인터넷 주소(선택, 예: https://holdem.example.com). 집 PC 서버 실행기(home-server/)가 정함
+// 이 PC에서 연 방장 화면의 초대 링크가 localhost 대신 이 주소로 나오게 함
+const PUBLIC_URL = (() => {
+  const v = String(process.env.HN_PUBLIC_URL || '').trim();
+  try { const u = new URL(v); return u.protocol === 'https:' && !u.port && !u.username && !u.password && (u.pathname === '/' || !u.pathname) && !u.search && !u.hash ? u.origin : ''; } catch (e) { return ''; }
+})();
 
 const app = express();
 app.disable('x-powered-by');
@@ -208,10 +223,26 @@ function broadcast(room) {
   for (const [sid, c] of room.sockets) {
     const st = publicState(room, seatOfToken(room, c.token));
     st.isHost = c.token === room.hostToken;
-    if (st.isHost) st.invite = inviteState(room);
+    if (st.isHost) { st.invite = inviteState(room); st.listed = !!room.listed; st.listAvail = ROOM_LIST; }
     io.to(sid).emit('state', st);
   }
+  if (room.listed || room.wasListed) { room.wasListed = !!room.listed; lobbyDirty(); }
 }
+
+// ---------- 로비의 열린 방 목록 ----------
+// 목록에 보이기로 연 방만, 참가 전 확인 화면과 같은 정보로 (초대 토큰·플레이어 토큰은 없음)
+function listedRooms() {
+  return [...rooms.values()].filter(r => r.listed && !r.closed).map(roomInfo)
+    .sort((a, b) => (b.seated > 0) - (a.seated > 0) || b.seated - a.seated || a.code.localeCompare(b.code)).slice(0, 60);
+}
+let lobbyTimer = null;
+function lobbyDirty() {
+  if (!ROOM_LIST || lobbyTimer) return;
+  lobbyTimer = setTimeout(() => { lobbyTimer = null; io.to('lobby').emit('roomList', { rooms: listedRooms() }); }, 400);
+}
+function lobbyOk(socket) { return !SERVER_PW_HASH || socket.data.pwOk === true; }
+// 목록에서 들어오는 경우: 방장이 목록에 연 방이고 (암호가 있으면) 암호를 넣은 연결이면 초대 토큰 없이 입장 요청 가능
+function listJoinOk(room, socket) { return ROOM_LIST && !!room.listed && lobbyOk(socket); }
 
 // ---------- 초대 링크 ----------
 // 방장 화면에 보여 줄 초대 상태 (토큰 원문은 없음. id로 방장 화면이 저장해 둔 링크가 지금 것인지 확인)
@@ -259,6 +290,7 @@ function closeRoom(room) {
   for (const sid of room.pending.keys()) io.to(sid).emit('closed', { code: room.code });
   io.to(room.code).emit('closed', { code: room.code });
   rooms.delete(room.code);
+  lobbyDirty();
   // 알림이 먼저 도착하도록 조금 뒤에 이 방 연결을 끊음 (화면은 로비로 돌아가 다시 접속)
   setTimeout(() => io.in(room.code).disconnectSockets(true), 300);
 }
@@ -580,7 +612,7 @@ io.on('connection', socket => {
   });
 
   // 규격 번호·앱 버전 알림 (화면이 다르면 업데이트 안내). 같은 PC에서 연 방장에겐 같은 와이파이 주소도
-  socket.emit('hello', { pv: PROTOCOL, app: APP_VERSION, lan: lanUrls(socket), ...(tunnel && fromThisPc(socket) ? { tunnel } : {}) });
+  socket.emit('hello', { pv: PROTOCOL, app: APP_VERSION, lan: lanUrls(socket), list: ROOM_LIST, lock: !!SERVER_PW_HASH, ...(tunnel && fromThisPc(socket) ? { tunnel, board } : {}) });
   // PC 앱: 방장 화면의 '다시 시도' → 앱이 외부 접속 링크(터널)를 새로 엶
   if (tunnel && fromThisPc(socket)) socket.on('tunnelRetry', () => toApp({ type: 'tunnelRetry' }));
   appConns();
@@ -603,7 +635,7 @@ io.on('connection', socket => {
     if (!OPEN_ROOMS && r.hostToken && !isMember(r, token)) {
       // 새로 오는 사람: 방장이 보낸 초대 링크의 토큰이 맞아야 입장 요청 가능
       // (한 번 맞힌 사람은 이 초대가 살아 있는 동안 토큰 없이 다시 요청 가능: 거절 1분 뒤·새로고침)
-      if (REQUIRE_INVITE && r.invited?.get(token) !== r.invite?.gen) {
+      if (REQUIRE_INVITE && !listJoinOk(r, socket) && r.invited?.get(token) !== r.invite?.gen) {
         const res = checkInvite(r.invite, inv);
         if (res !== 'ok') {
           if (res === 'bad' && !inviteMiss.take(ip)) return socket.emit('err', '잠시 후 다시 시도해 주세요');
@@ -620,6 +652,7 @@ io.on('connection', socket => {
     }
     r.pending.delete(socket.id);
     room = r;
+    socket.leave('lobby');
     seat = r.tokens.has(token) ? r.tokens.get(token) : -1;
     const p = seat >= 0 ? r.game.seats[seat] : null;
     if (p) { p.connected = true; p.awaySince = 0; p.id = socket.id; } else seat = -1;
@@ -634,8 +667,9 @@ io.on('connection', socket => {
     if (p) resumeIfIdle(r);
   }
 
-  socket.on('create', ({ token: tok, sb, bb, chips, mode, lvlMin } = {}) => {
+  socket.on('create', ({ token: tok, sb, bb, chips, mode, lvlMin, listed } = {}) => {
     if (room) return;
+    if (!lobbyOk(socket)) { socket.emit('locked'); return socket.emit('err', '서버 암호를 먼저 넣어 주세요'); }
     if (rooms.size >= LIM.rooms) return socket.emit('err', '지금은 방을 더 만들 수 없어요. 잠시 후 다시 시도해 주세요');
     if (!createRate.take(ip)) return socket.emit('err', '방을 너무 자주 만들었어요. 잠시 후 다시 시도해 주세요');
     tok = useToken(tok);
@@ -647,6 +681,7 @@ io.on('connection', socket => {
       game: new Game({ sb: (() => { const v = clampInt(sb, 1, bbv, Math.floor(bbv / 2)); return v >= bbv ? Math.max(1, Math.floor(bbv / 2)) : v; })(), bb: bbv, startChips: clampInt(chips, bbv * 10, 100000000, 10000) }),
       sockets: new Map(), tokens: new Map(), hostToken: tok, approved: new Set(), pending: new Map(), deniedUntil: new Map(),
       tourney: tour ? { min: clampInt(lvlMin, 1, 120, 10), elapsed: 0, since: null, started: false } : null,
+      listed: ROOM_LIST && listed === true,
     };
     r.game.dealAway = tour; // 토너먼트: 자리 비운 사람도 블라인드를 내며 자동 체크/폴드 (안 그러면 칩이 묶여 우승자가 안 나오고 멈춤)
     rooms.set(r.code, r);
@@ -663,7 +698,7 @@ io.on('connection', socket => {
     if (!r) { if (!missRate.take(ip)) return socket.emit('err', '잠시 후 다시 시도해 주세요'); return socket.emit('peeked', { code: c, ok: false, reason: 'noroom' }); }
     const member = isValidToken(tok) && isMember(r, tok);
     let res = 'ok';
-    if (!member && !OPEN_ROOMS && REQUIRE_INVITE) {
+    if (!member && !OPEN_ROOMS && REQUIRE_INVITE && !listJoinOk(r, socket)) {
       res = isValidToken(tok) && r.invite && r.invited?.get(tok) === r.invite.gen ? 'ok' : checkInvite(r.invite, inv);
       if (res === 'bad' && !inviteMiss.take(ip)) return socket.emit('err', '잠시 후 다시 시도해 주세요');
     }
@@ -682,6 +717,29 @@ io.on('connection', socket => {
     if (!room || token !== room.hostToken) return;
     newInvite(room, socket);
     broadcast(room);
+  });
+  // 방장: 로비의 방 목록에 보이기 / 숨기기
+  socket.on('setListed', ({ on } = {}) => {
+    if (!room || token !== room.hostToken || !ROOM_LIST) return;
+    room.listed = on === true;
+    broadcast(room);
+  });
+  // 로비: 열린 방 목록 받기 (목록 화면을 보는 동안 바뀌면 다시 보내 줌) / 그만 받기
+  socket.on('lobbyList', () => {
+    if (room) return;
+    if (!ROOM_LIST) return socket.emit('roomList', { off: true });
+    if (!lobbyOk(socket)) return socket.emit('roomList', { locked: true });
+    socket.join('lobby');
+    socket.emit('roomList', { rooms: listedRooms() });
+  });
+  socket.on('lobbyLeave', () => socket.leave('lobby'));
+  // 서버 암호 넣기 (암호가 정해진 서버만)
+  socket.on('unlock', ({ pw } = {}) => {
+    if (!SERVER_PW_HASH || socket.data.pwOk) return socket.emit('unlocked', { ok: true });
+    if (!pwRate.take(ip)) return socket.emit('unlocked', { ok: false, wait: true });
+    const ok = typeof pw === 'string' && pw.length <= 200 && require('crypto').timingSafeEqual(pwHash(pw), SERVER_PW_HASH);
+    if (ok) socket.data.pwOk = true;
+    socket.emit('unlocked', { ok });
   });
   socket.on('closeSession', () => {
     if (!room || token !== room.hostToken) return;
@@ -943,7 +1001,7 @@ io.on('connection', socket => {
         broadcast(r); sendReqs(r);
       }, T(15000));
     }
-    if (r.sockets.size === 0) setTimeout(() => { if (r.sockets.size === 0) { clearTimers(r); rooms.delete(r.code); } }, 600000);
+    if (r.sockets.size === 0) setTimeout(() => { if (r.sockets.size === 0 && rooms.get(r.code) === r) { clearTimers(r); rooms.delete(r.code); lobbyDirty(); } }, 600000);
     broadcast(r);
   });
 });
@@ -953,17 +1011,23 @@ io.on('connection', socket => {
 // 앱이 만든 외부 접속 링크(Cloudflare 터널) 상태를 받아 이 PC에서 연 화면(방장)에게만 알려 줌.
 // 그냥 npm start 로 띄우면 아무것도 하지 않음
 const parentPort = process.parentPort || null;
-const viaFork = !parentPort && typeof process.send === 'function' && process.env.HN_DESKTOP === '1'; // 시험(test/desktop.js)용
+const viaFork = !parentPort && typeof process.send === 'function' && process.env.HN_DESKTOP === '1'; // 시험(test/desktop.js)·집 PC 서버 실행기(home-server/run.cjs)용
 function toApp(m) { try { if (parentPort) parentPort.postMessage(m); else if (viaFork) process.send(m); } catch (e) {} }
 // tunnel: null(앱이 아님) | { state: 'starting'|'ready'|'retrying'|'failed'|'off', url, slow }
 let tunnel = parentPort || viaFork ? { state: 'starting', url: '', slow: false } : null;
 const TUNNEL_URL_RE = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com$/;
 let tunnelPid = 0; // 앱이 띄운 cloudflared (앱이 갑자기 죽으면 이 서버가 대신 끔)
+let board = ''; // 집 PC 서버의 주소 알림판(GitHub Gist) 링크: 이 PC에서 연 방장 화면에만 보여 줌
 function onApp(m) {
   if (m && m.type === 'tunnelPid' && Number.isInteger(m.pid) && m.pid > 0) { tunnelPid = m.pid; return; }
+  if (m && m.type === 'board' && typeof m.url === 'string') {
+    board = /^https:\/\/gist\.github\.com\/(?:[A-Za-z0-9-]+\/)?[0-9a-f]{20,40}$/.test(m.url) ? m.url : '';
+    for (const s of io.sockets.sockets.values()) if (fromThisPc(s)) s.emit('netinfo', { board });
+    return;
+  }
   if (!m || typeof m !== 'object' || m.type !== 'tunnel' || !tunnel) return;
   const state = ['starting', 'ready', 'retrying', 'failed', 'off'].includes(m.state) ? m.state : 'failed';
-  const url = typeof m.url === 'string' && TUNNEL_URL_RE.test(m.url) ? m.url : '';
+  const url = typeof m.url === 'string' && (TUNNEL_URL_RE.test(m.url) || (PUBLIC_URL && m.url === PUBLIC_URL)) ? m.url : '';
   tunnel = { state: state === 'ready' && !url ? 'failed' : state, url: state === 'ready' ? url : '', slow: !!m.slow };
   if (state !== 'ready' && (m.limited === true || m.error === 'ratelimit')) tunnel.limited = true; // Cloudflare 가 잠시 막음 (기다렸다 다시)
   for (const s of io.sockets.sockets.values()) if (fromThisPc(s)) s.emit('netinfo', { tunnel, lan: lanUrls(s) });

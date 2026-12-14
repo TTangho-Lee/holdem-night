@@ -19,7 +19,7 @@ const ok = (c, msg) => { n++; if (c) console.log('  ✓ ' + msg); else { fails++
   fs.writeFileSync(path.join(tmp, 'package.json'), '{"type":"module"}');
   fs.copyFileSync(path.join(LAUNCHER, 'link.js'), path.join(tmp, 'link.js'));
   fs.copyFileSync(path.join(ROOT, 'client/js/invite.js'), path.join(tmp, 'invite.js'));
-  const { pickLink, findUrl, isLanOrigin, ERR_TEXT } = await import(path.join(tmp, 'link.js'));
+  const { pickLink, findUrl, isLanOrigin, ERR_TEXT, boardId, boardApi, serverFromBoard } = await import(path.join(tmp, 'link.js'));
   const T = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcde';
   const TUN = 'https://happy-tiger.trycloudflare.com';
 
@@ -51,6 +51,31 @@ const ok = (c, msg) => { n++; if (c) console.log('  ✓ ' + msg); else { fails++
   ok(findUrl('보내요 https://a.trycloudflare.com/r/ABCD#v=1&token=x!') === 'https://a.trycloudflare.com/r/ABCD#v=1&token=x', '링크 끝 문장부호 떼기');
   ok(isLanOrigin('http://192.168.1.5') && !isLanOrigin('http://192.168.1.256:3000') && !isLanOrigin('https://192.168.1.5:3000') && !isLanOrigin('http://192.168.1.5:3000/x'), '내부 주소 판별');
   ok(Object.values(ERR_TEXT).every(s => typeof s === 'string' && s.length > 5), '오류 안내 글');
+
+  console.log('집 PC 상시 서버: 서버 주소만 · 주소 알림판');
+  r = pickLink(TUN);
+  ok(r.ok && r.kind === 'server' && r.href === TUN + '/' && r.label === 'happy-tiger.trycloudflare.com', '터널 서버 주소만 → 그 서버의 로비(방 목록)로');
+  r = pickLink(`집 서버 주소야 ${TUN}/`);
+  ok(r.ok && r.kind === 'server' && r.server === TUN, '글 속의 서버 주소 (끝에 / 있음)');
+  r = pickLink('http://192.168.0.12:3000');
+  ok(r.ok && r.kind === 'server' && r.lan && r.href === 'http://192.168.0.12:3000/', '같은 와이파이 서버 주소만');
+  ok(pickLink('https://evil.example.com/').error === 'server', '다른 사이트 주소만 → 거절');
+  ok(pickLink(`${TUN}/somewhere`).error === 'bad', '서버 주소 뒤에 다른 경로가 있으면 거절');
+  const G = 'https://gist.github.com/seungho/0123456789abcdef0123456789abcdef';
+  r = pickLink(`알림판 ${G}`);
+  ok(r.ok && r.kind === 'board' && r.board === '0123456789abcdef0123456789abcdef', '주소 알림판 링크 (gist.github.com/아이디/번호)');
+  ok(boardId('https://gist.github.com/0123456789abcdef0123') === '0123456789abcdef0123', '아이디 없는 알림판 링크');
+  ok(!boardId('https://gist.github.com.evil.example/u/0123456789abcdef0123') && !boardId('http://gist.github.com/u/0123456789abcdef0123') && !boardId('https://gist.github.com/u/not-a-gist-id'), '알림판 링크가 아닌 것');
+  ok(boardApi('0123456789abcdef0123') === 'https://api.github.com/gists/0123456789abcdef0123' && boardApi('../x') === null, '알림판 읽는 주소는 GitHub API 의 gist 번호로만');
+  const md = u => ({ files: { 'holdem-night.md': { content: `# 홀덤 나잇 서버 주소\n\n지금 주소: [${u}](${u})\n\n<!-- hn-server: ${u} -->\n` } } });
+  ok(serverFromBoard(md(TUN)) === TUN, '알림판에서 지금 터널 주소를 읽음');
+  ok(serverFromBoard(md('http://192.168.0.7:3000')) === 'http://192.168.0.7:3000', '알림판의 같은 와이파이 주소');
+  ok(serverFromBoard(md('https://evil.example.com')) === null && serverFromBoard(md('javascript:alert(1)')) === null, '알림판에 다른 사이트가 적혀 있으면 안 감');
+  ok(serverFromBoard({ files: { a: { content: '주소 없음' } } }) === null && serverFromBoard(null) === null && serverFromBoard({ files: 'x' }) === null, '주소 줄이 없거나 이상한 응답');
+  const runSrc = fs.readFileSync(path.join(ROOT, 'home-server/run.cjs'), 'utf8');
+  ok(runSrc.includes('<!-- hn-server: ${url} -->'), '집 PC 실행기가 앱이 읽는 형식 그대로 알림판에 씀');
+  const html = fs.readFileSync(path.join(LAUNCHER, 'index.html'), 'utf8');
+  ok(/connect-src https:\/\/api\.github\.com;?["; ]/.test(html), '시작 화면이 연결할 수 있는 곳은 GitHub API 뿐');
 
   console.log('PC 방장 화면의 QR → 앱의 QR 읽기');
   const qrcode = require(path.join(ROOT, 'client/vendor/qrcode.js'));

@@ -26,10 +26,13 @@ class TunnelManager extends EventEmitter {
    * @param {object} [o.timing]    시험용 시간 조절
    * @param {function} [o.probe]   시험용: (url) => Promise<boolean> 주소가 열리는지
    * @param {string[]} [o.preArgs] 시험용: bin 앞에 붙일 인자 (node 로 가짜 cloudflared 실행)
+   * @param {object} [o.fixed]     고정 주소 터널(Cloudflare 계정·도메인): { url: 'https://holdem.example.com', token: '터널 토큰' }
+   *                               없으면 계정 없이 쓰는 빠른 터널(주소가 켤 때마다 바뀜)
    */
-  constructor({ bin, port, dir, timing = {}, probe, preArgs = [] } = {}) {
+  constructor({ bin, port, dir, timing = {}, probe, preArgs = [], fixed = null } = {}) {
     super();
     this.bin = bin; this.port = port; this.dir = dir; this.preArgs = preArgs;
+    this.fixed = fixed && fixed.url && fixed.token ? { url: String(fixed.url), token: String(fixed.token) } : null;
     this.t = {
       urlTimeout: 45000,   // 주소가 안 나오면 다시 시작
       probeEvery: 2000,    // 열리는지 확인 간격
@@ -81,14 +84,19 @@ class TunnelManager extends EventEmitter {
   spawnOnce(state) {
     const gen = ++this.gen;
     this.set(state, { url: '', slow: false, error: '' });
-    const args = ['tunnel', '--config', this.configFile(), '--no-autoupdate', '--url', `http://127.0.0.1:${this.port}`];
+    // 고정 주소: Cloudflare 대시보드에서 만든 터널을 토큰으로 실행 (토큰은 명령줄이 아니라 환경 변수로 넘겨 다른 프로그램의 프로세스 목록에 안 보이게)
+    // 어느 주소가 이 PC의 몇 번 포트로 오는지는 대시보드의 Public Hostname 설정을 따름
+    const args = this.fixed
+      ? ['tunnel', '--config', this.configFile(), '--no-autoupdate', 'run']
+      : ['tunnel', '--config', this.configFile(), '--no-autoupdate', '--url', `http://127.0.0.1:${this.port}`];
+    const env = this.fixed ? { ...process.env, TUNNEL_TOKEN: this.fixed.token } : process.env;
     let proc;
     try {
-      proc = spawn(this.bin, [...this.preArgs, ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      proc = spawn(this.bin, [...this.preArgs, ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env });
     } catch (e) { return this.failed(gen, e.code === 'ENOENT' ? 'notfound' : 'spawn'); }
     this.proc = proc;
     if (proc.pid) this.emit('spawn', proc.pid);
-    let url = '', registered = false, checking = false;
+    let url = this.fixed ? this.fixed.url : '', registered = false, checking = false;
     const onData = buf => {
       for (const line of String(buf).split(/\r?\n/)) {
         if (!line.trim()) continue;
@@ -97,6 +105,7 @@ class TunnelManager extends EventEmitter {
         if (m && m[1] !== 'api') url = `https://${m[1]}.trycloudflare.com`;
         if (REGISTERED_RE.test(line)) registered = true;
         if (/429|Too Many Requests/i.test(line)) { this.error = 'ratelimit'; this.limited = true; }
+        if (this.fixed && /Provided Tunnel token is not valid|Unauthorized: Invalid tunnel secret|invalid token/i.test(line)) this.error = 'badtoken';
         if (url && registered && !checking) { checking = true; this.verify(gen, url); }
       }
     };
@@ -133,7 +142,7 @@ class TunnelManager extends EventEmitter {
     if (gen !== this.gen || this.stopped) return;
     this.gen++; // 이 실행에서 나오는 나머지 이벤트는 무시
     this.kill();
-    if (why === 'notfound') { this.set('failed', { url: '', slow: false, error: 'notfound' }); return; }
+    if (why === 'notfound' || why === 'badtoken') { this.set('failed', { url: '', slow: false, error: why }); return; }
     const wasReady = this.state === 'ready';
     this.fails++;
     const rate = why === 'ratelimit';

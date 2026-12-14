@@ -31,6 +31,14 @@ npm run dist:win   # 윈도 설치 파일 (dist/app/)
 npm run dist:mac   # 맥 설치 파일 (맥에서)
 ```
 
+### 집 PC 상시 서버 (방 여러 개, 로비 방 목록)
+집 PC 한 대에 서버를 늘 켜 두고 Cloudflare 빠른 터널(가입 없음)로 열어 두는 방법이에요. 로그인하면 저절로 켜지고, 한 서버에 방을 여러 개 만들 수 있어요.
+설치와 빠른 터널의 한계, 주소가 바뀌어도 앱이 따라가게 하는 **주소 알림판**은 [home-server/README.md](home-server/README.md)에 있어요.
+```bash
+node home-server/setup.cjs   # 설정 (윈도는 home-server/install-windows.cmd, 맥은 install-mac.command 를 더블클릭)
+node home-server/run.cjs     # 실행 (서버 + 터널, 꺼지면 다시 켬)
+```
+
 ### 화면(client/)과 서버의 분리
 게임 화면은 `client/` 폴더에 서버와 따로 있습니다.
 - **웹으로 할 때 (지금과 같음)**: 빌드 없이 `npm start` → 서버가 `client/`를 그대로 보내 주고, 화면은 같은 주소의 서버에 접속합니다. three.js와 socket.io 클라이언트는 서버가 `node_modules`에서 `/vendor/...`로 보내 줍니다.
@@ -49,6 +57,8 @@ npm run dist:mac   # 맥 설치 파일 (맥에서)
 | `HN_MAX_ROOMS` | 300 | 서버 전체 방 개수 |
 | `HN_MAX_CONNS` / `HN_MAX_CONNS_PER_IP` | 1000 / 40 | 서버 전체·IP 하나의 동시 접속 수 |
 | `HN_REQUIRE_INVITE` | 켜짐 | `0`이면 초대 토큰 없이 방 코드만으로 입장 요청 가능 (방장 허락은 그대로) |
+| `HN_ROOM_LIST` | 켜짐 | 로비의 열린 방 목록. 방장이 "목록에 보이기"로 연 방은 초대 링크 없이 목록에서 입장 요청 가능 (방장 허락은 그대로). `0`이면 끔 |
+| `HN_SERVER_PASSWORD` | 비움 | 서버 암호. 넣으면 방 만들기와 방 목록에 암호가 필요 (초대 링크로 오는 사람은 암호 없이) |
 | `HOST` | 모든 주소 | 예: `127.0.0.1`이면 이 PC와 터널로만 접속 가능 |
 
 그 밖에 고정된 제한: IP당 방 만들기 10분 10개, 입장 요청 1분 10번, 없는 방 코드 조회 1분 30번, 새 접속 1분 60번, 틀린 초대 토큰 1분 20번, 참가 전 확인 1분 60번, 방 하나의 입장 대기 20명, 소켓 하나의 이벤트 초당 30개(몰아서 60개).
@@ -56,7 +66,8 @@ npm run dist:mac   # 맥 설치 파일 (맥에서)
 같은 와이파이 친구는 `http://<내 PC IP>:3000`으로 접속하면 됩니다.
 외부 친구와 하려면 둘 중 하나를 쓰세요.
 - 임시: `cloudflared tunnel --url http://localhost:3000` (나오는 https 주소 공유)
-- 상시: Render / Railway / Fly.io에 Node 앱으로 배포 (start 명령 `npm start`, WebSocket 지원 필요)
+- 상시 (집 PC): [home-server/README.md](home-server/README.md)
+- 상시 (클라우드): Render / Railway / Fly.io에 Node 앱으로 배포 (start 명령 `npm start`, WebSocket 지원 필요)
 
 방을 만든 뒤 상단 `방 ABCD 🔗`를 누르면 초대 링크와 QR 창이 열립니다.
 

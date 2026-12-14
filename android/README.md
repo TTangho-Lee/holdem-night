@@ -7,6 +7,7 @@
 1. 앱을 켜면 처음 화면이 떠요. **QR 찍기**(방장 PC 화면의 QR), **초대 링크 붙여넣기**, 카톡에서 링크를 **공유 → 홀덤 나잇** 중 하나로 들어가요.
 2. 앱은 링크를 검사한 뒤(방장 PC 앱이 만든 인터넷 링크 `https://….trycloudflare.com` 이나 같은 와이파이 주소 `http://192.168.x.x:3000` 만), 그 **방장 서버가 보내 주는 게임 화면을 앱 안에서 그대로** 열어요.
 3. 그래서 방장이 게임을 업데이트해도 친구 앱은 다시 깔 필요가 없어요. 게임 화면과 서버 버전이 늘 같아요.
+4. 집 PC 상시 서버라면 초대 링크 대신 **서버 주소만** 넣어도 로비(열린 방 목록)로 들어가요. 집 PC 서버의 **주소 알림판 링크**(`https://gist.github.com/…`)를 한 번 넣어 두면, 서버 주소가 바뀌어도 **📌 집 서버로 들어가기** 가 알림판에서 지금 주소를 읽어 들어가요 ([home-server/README.md](../home-server/README.md)). 알림판에 적힌 주소도 위 2번과 똑같이 검사해요.
 
 | 기능 | 앱에서 |
 |---|---|
@@ -69,7 +70,7 @@ cd android
 |---|---|
 | `app/src/main/java/.../MainActivity.java` | 앱 화면(WebView): 전체 화면, 뒤로 가기, 공유받은 링크, 카메라 허용, 다른 주소 막기 |
 | `app/src/main/java/.../GameUrls.java` | 앱 안에서 열어도 되는 주소 규칙 (게임의 invite.js 와 같게) |
-| `app/src/main/assets/launcher/` | 처음 화면 (링크 붙여넣기, QR 찍기, 최근 방) |
+| `app/src/main/assets/launcher/` | 처음 화면 (링크 붙여넣기, QR 찍기, 최근 방, 주소 알림판) |
 | `app/src/main/assets/launcher/vendor/jsQR.js` | QR 읽기 (jsQR 1.4.0, Apache-2.0) |
 | `scripts/emulator-check.cjs` | 에뮬레이터에서 설치·입장·카메라 확인 (Actions 에서 실행) |
 | `../test/android.js` | `npm test` 에 들어가는 처음 화면 시험 (링크 규칙, PC QR → 앱 QR 읽기) |

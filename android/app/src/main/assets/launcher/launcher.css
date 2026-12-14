@@ -23,3 +23,6 @@ summary { cursor: pointer; color: #e8d9a8; }
 .frame { position: relative; width: min(70vw, 70vh); aspect-ratio: 1; border: 3px solid rgba(255, 255, 255, .85); border-radius: 18px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .45); }
 #scanMsg { position: relative; margin: 20px 16px 0; padding: 8px 14px; border-radius: 10px; background: rgba(0, 0, 0, .6); text-align: center; }
 #scanClose { position: absolute; bottom: 28px; left: 50%; transform: translateX(-50%); min-width: 140px; }
+#board { display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 12px; background: #143826; }
+#board span { color: #e8d9a8; font-size: 15px; }
+button.link { background: none; border: none; padding: 4px; font-size: 14px; color: #8fae99; text-decoration: underline; }

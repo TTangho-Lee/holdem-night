@@ -143,7 +143,53 @@ const setMode = m => {
   document.querySelectorAll('.cashOnly').forEach(e => (e.style.display = m === 'tourney' ? 'none' : ''));
 };
 $('#modeCash').onclick = () => setMode('cash'); $('#modeTour').onclick = () => setMode('tourney');
-$('#createBtn').onclick = () => { unlockAudio(); justCreated = true; socket.emit('create', { token, sb: +$('#sb').value, bb: +$('#bb').value, chips: +$('#chips').value, mode, lvlMin: +$('#lvlMin').value }); };
+$('#createBtn').onclick = () => { unlockAudio(); justCreated = true; socket.emit('create', { token, sb: +$('#sb').value, bb: +$('#bb').value, chips: +$('#chips').value, mode, lvlMin: +$('#lvlMin').value, listed: listAvail && $('#listed').checked }); };
+$('#listed').checked = ls.get('hn_listed') !== '0';
+$('#listed').onchange = () => ls.set('hn_listed', $('#listed').checked ? '1' : '0');
+
+// ---------- 로비: 열린 방 목록 · 서버 암호 ----------
+// 방장이 '목록에 보이기'로 연 방은 초대 링크 없이 여기서 입장 요청 (방장 허락은 그대로)
+let listAvail = false, srvLocked = false, srvUnlocked = false, pwSent = false;
+const pwKey = 'hn_srvpw:' + SERVER_ORIGIN;
+const inLobby = () => !roomCode && !otherServer && !$('#lobby').classList.contains('hidden');
+function lobbyHello(h) {
+  listAvail = h.list === true; srvLocked = h.lock === true; srvUnlocked = false;
+  $('#listedL').classList.toggle('hidden', !listAvail);
+  if (!srvLocked) { $('#pwBox').classList.add('hidden'); if (inLobby()) askList(); return; }
+  const saved = ls.get(pwKey);
+  if (saved) { if (!pwSent) socket.emit('unlock', { pw: saved }); } // 이 기기에 저장해 둔 암호 (접속하자마자 이미 보냈으면 그 답을 기다림)
+  else if (inLobby()) showPw();
+}
+function showPw(msg) {
+  $('#pwBox').classList.remove('hidden'); $('#roomListBox').classList.add('hidden');
+  if (msg) $('#lobbyErr').textContent = msg;
+}
+function askList() { if (listAvail && (!srvLocked || srvUnlocked)) socket.emit('lobbyList'); }
+$('#pwGo').onclick = () => { const v = $('#srvPw').value; if (!v) return; $('#pwGo').disabled = true; ls.set(pwKey, v); socket.emit('unlock', { pw: v }); };
+$('#srvPw').addEventListener('keydown', e => { if (e.key === 'Enter') $('#pwGo').click(); });
+socket.on('unlocked', ({ ok, wait } = {}) => {
+  $('#pwGo').disabled = false;
+  if (ok) { srvUnlocked = true; $('#pwBox').classList.add('hidden'); $('#srvPw').value = ''; if (inLobby()) { $('#lobbyErr').textContent = ''; askList(); } return; }
+  ls.del(pwKey);
+  if (inLobby() || !roomCode) showPw(wait ? '암호를 너무 많이 틀렸어요. 1분 뒤에 다시 해 주세요' : '서버 암호가 맞지 않아요');
+});
+socket.on('locked', () => { ls.del(pwKey); srvUnlocked = false; showPw(); });
+socket.on('roomList', d => {
+  if (!d || typeof d !== 'object' || !inLobby()) return;
+  if (d.off) { $('#roomListBox').classList.add('hidden'); return; }
+  if (d.locked) { showPw(); return; }
+  const list = Array.isArray(d.rooms) ? d.rooms : [];
+  const fmt = n => Number(n).toLocaleString();
+  $('#rlCount').textContent = list.length ? `${list.length}개` : '';
+  $('#roomList').innerHTML = list.length ? list.map(r => {
+    const c = String(r.code || '').replace(/[^A-Z0-9]/g, '').slice(0, 4);
+    const what = r.mode === 'tourney' ? `토너먼트 · 시작 칩 ${fmt(r.startChips)}` : `블라인드 ${fmt(r.sb)}/${fmt(r.bb)}`;
+    const st = r.paused ? '일시정지' : r.tourneyStarted ? '진행 중 (관전만)' : r.started ? '게임 중' : '시작 전';
+    return `<div class="rl"><div class="rlInfo"><b>${esc(c)}</b>${r.hostName ? ` · 방장 ${esc(r.hostName)}` : ''}<br><span class="dim">${esc(what)} · ${+r.seated || 0}/${+r.maxSeats || 9}명 · ${esc(st)}</span></div><button data-code="${esc(c)}">들어가기</button></div>`;
+  }).join('') : '<div class="rlEmpty">지금 목록에 보이는 방이 없어요. 방을 만들거나 받은 초대 링크로 들어가 주세요</div>';
+  $('#roomList').querySelectorAll('button').forEach(b => b.onclick = () => { ss.set('hn_list:' + b.dataset.code, '1'); goToRoom(b.dataset.code, quality); });
+  $('#roomListBox').classList.remove('hidden');
+});
 // 방 코드 또는 초대 링크를 붙여 넣어 들어가기
 $('#joinBtn').onclick = () => {
   const v = $('#code').value.trim();
@@ -156,22 +202,26 @@ $('#joinBtn').onclick = () => {
 };
 // 서버에 붙으면: 초대 토큰을 들고 처음 온 방이면 먼저 방 정보를 확인(peek)하고 참가 전 확인 화면, 아니면 바로 입장
 socket.on('connect', () => {
+  // 서버 암호를 저장해 둔 기기: 방 입장·목록보다 먼저 보냄 (서버는 받은 순서대로 처리)
+  pwSent = false; { const pw = ls.get(pwKey); if (pw) { socket.emit('unlock', { pw }); pwSent = true; } }
   if (!roomCode) return;
   const inv = invOf(roomCode);
-  if (inv && !ss.get('hn_ok:' + roomCode)) socket.emit('peek', { code: roomCode, token, inv });
+  // 초대 링크로 왔거나 로비 목록에서 골랐으면: 먼저 방 정보를 보여 주는 참가 전 확인 화면
+  if ((inv || ss.get('hn_list:' + roomCode)) && !ss.get('hn_ok:' + roomCode)) socket.emit('peek', { code: roomCode, token, inv });
   else socket.emit('watch', { code: roomCode, token, inv });
 });
 function backToLobby(msg) {
   $('#hud').classList.add('hidden'); $('#seatLayer').classList.add('hidden'); $('#knockModal').classList.add('hidden');
   $('#lobby').classList.remove('hidden'); $('#lobbyErr').textContent = msg || '';
-  if (roomCode) { ss.del('hn_inv:' + roomCode); ss.del('hn_ok:' + roomCode); ss.del('hn_knock'); }
+  if (roomCode) { ss.del('hn_inv:' + roomCode); ss.del('hn_ok:' + roomCode); ss.del('hn_list:' + roomCode); ss.del('hn_knock'); }
   knockedName = null; inPending = false;
   roomCode = null; showLobby(quality);
+  if (srvLocked && !srvUnlocked) showPw(); else askList();
 }
 socket.on('noroom', () => backToLobby(`방 ${roomCode}을(를) 찾을 수 없어요 (닫혔거나 서버가 재시작됨)`));
 // 초대 토큰이 없거나 틀리거나 방장이 끈 경우
 const INV_ERR = {
-  missing: '이 방은 초대 링크로만 들어올 수 있어요. 방장에게 초대 링크를 받아 주세요',
+  missing: '이 방은 초대 링크로만 들어올 수 있어요. 방장에게 초대 링크를 받아 주세요 (방장이 목록에서 숨겼을 수도 있어요)',
   bad: '초대 링크가 맞지 않아요. 방장에게 새 링크를 받아 주세요',
   revoked: '방장이 이 초대 링크를 껐어요. 방장에게 새 링크를 받아 주세요',
 };
@@ -269,7 +319,7 @@ socket.on('joinReqs', list => {
 socket.on('err', m => { if (!state) $('#lobbyErr').textContent = m; else toast(m); });
 socket.on('joined', ({ code, seat }) => {
   try { sessionStorage.removeItem('hn_knock'); } catch (e) {}
-  inPending = false; ss.del('hn_inv:' + code); ss.set('hn_ok:' + code, '1'); // 들어왔으면 초대 토큰은 더 필요 없음
+  inPending = false; ss.del('hn_inv:' + code); ss.del('hn_list:' + code); ss.set('hn_ok:' + code, '1'); socket.emit('lobbyLeave'); // 들어왔으면 초대 토큰은 더 필요 없음
   mySeat = seat; roomCode = code;
   showRoom(code, quality);
   $('#lobby').classList.add('hidden');
@@ -433,8 +483,12 @@ function toast(msg, big) {
 let lanUrls = [], lanPick = 0;
 // PC 앱으로 띄운 서버: 앱이 만든 외부 접속 링크(Cloudflare 터널) 상태. 이 PC에서 연 화면(방장)만 받음. 웹 서버면 null
 let tunnel = null;
-const TUNNEL_RE = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com$/;
+// 빠른 터널(*.trycloudflare.com) 또는 집 PC 서버의 고정 주소 (https 도메인, 포트·경로 없음). 이 PC의 서버가 알려 준 값만 씀
+const TUNNEL_RE = /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+let board = ''; // 집 PC 서버의 주소 알림판 (GitHub Gist)
+const BOARD_RE = /^https:\/\/gist\.github\.com\/(?:[A-Za-z0-9-]+\/)?[0-9a-f]{20,40}$/;
 function setNet(h) {
+  if (typeof h.board === 'string') board = BOARD_RE.test(h.board) ? h.board : '';
   if (Array.isArray(h.lan)) lanUrls = h.lan.filter(u => typeof u === 'string' && /^http:\/\/[\d.]+:\d+$/.test(u));
   if (h.tunnel && typeof h.tunnel === 'object') {
     const t = h.tunnel, ready = t.state === 'ready' && TUNNEL_RE.test(t.url || '');
@@ -458,8 +512,12 @@ function renderHostNet() {
     : tunnel.limited ? '<span class="dim">Cloudflare가 잠시 막아서 기다렸다 다시 여는 중… (같은 와이파이는 지금도 돼요)</span>'
     : `<span class="dim">${st === 'retrying' ? '끊겨서 다시 여는 중…' : '만드는 중… (보통 10초 안쪽)'}</span>`;
   const lan = lanUrls.length ? esc(serverLabel(lanUrls[0])) : '<span class="dim">이 PC의 내부 네트워크 주소를 찾지 못했어요</span>';
-  box.innerHTML = `<div>🌐 인터넷 링크: ${net}</div><div>📶 같은 와이파이: ${lan}</div><div class="dim">방을 만들면 초대 링크와 QR이 나와요</div>`;
+  // 서버 주소 자체(로비): 방을 만들지 않은 친구도 들어와 방 목록에서 고르거나 자기 방을 만들 수 있음
+  const srvRow = st === 'ready' ? `<div class="srvLink"><input readonly value="${esc(tunnel.url)}"><button data-copy="${esc(tunnel.url)}">주소 복사</button></div>` : '';
+  const boardRow = board ? `<div>📌 주소 알림판: <a href="${esc(board)}" target="_blank" rel="noopener">${esc(board.replace(/^https:\/\//, ''))}</a> <button data-copy="${esc(board)}">복사</button><div class="dim">안드로이드 앱에 이 링크를 한 번 넣어 두면 주소가 바뀌어도 알아서 따라가요</div></div>` : '';
+  box.innerHTML = `<div>🌐 인터넷 주소: ${net}</div>${srvRow}${boardRow}<div>📶 같은 와이파이: ${lan}</div><div class="dim">방을 만들면 초대 링크와 QR이 나와요</div>`;
   box.classList.remove('hidden');
+  box.querySelectorAll('button[data-copy]').forEach(b => b.onclick = () => navigator.clipboard?.writeText(b.dataset.copy).then(() => toast('복사됨'), () => toast('길게 눌러 복사해 주세요')));
   const b = $('#tunnelRetry');
   if (b) b.onclick = () => { socket.emit('tunnelRetry'); tunnel.state = 'starting'; renderHostNet(); };
 }
@@ -503,7 +561,7 @@ function renderInvite(force) {
   const iv = state.invite || { on: false, required: true };
   const link = currentInviteLink();
   const bases = inviteBases();
-  const key = JSON.stringify([iv, link, lanPick, bases.length]);
+  const key = JSON.stringify([iv, link, lanPick, bases.length, state.listed, state.listAvail]);
   if (!force && key === invKey) return; // 상태가 올 때마다 다시 그리지 않음
   invKey = key;
   $('#invBases').innerHTML = bases.length > 1 ? bases.map((b, i) => `<button data-i="${i}" class="${i === lanPick ? 'on' : ''}">${esc(b.label)}</button>`).join('') : '';
@@ -524,6 +582,8 @@ function renderInvite(force) {
   $('#invOff').classList.toggle('hidden', !iv.required || !iv.on);
   $('#invNew').classList.toggle('hidden', !iv.required);
   $('#invNew').textContent = iv.on && link ? '🔄 새 링크로 바꾸기' : '🔗 새 링크 만들기';
+  $('#invListed').classList.toggle('hidden', !state.listAvail);
+  $('#invListed').textContent = state.listed ? '📋 로비 목록에 보이는 중 · 숨기기' : '📋 로비 목록에 안 보임 · 보이기';
   drawQR(link);
 }
 function openInvite() {
@@ -541,6 +601,7 @@ $('#invNew').onclick = () => {
   if (state?.invite?.on && hostInvite() && !confirm('새 링크로 바꾸면 지금까지 보낸 링크로는 들어올 수 없어요. 바꿀까요?')) return;
   socket.emit('rotateInvite');
 };
+$('#invListed').onclick = () => socket.emit('setListed', { on: !state?.listed });
 $('#invOff').onclick = () => { if (confirm('초대 링크를 끌까요? 이미 들어온 사람은 그대로 있고, 새로 들어오려는 사람만 막혀요')) socket.emit('revokeInvite'); };
 // 게임 끝내기: 방이 사라지고 모두 로비로 (정산은 먼저)
 $('#closeBtn').onclick = () => { if (confirm('게임을 끝내면 모두 나가고 방과 초대 링크가 사라져요. 정산이 필요하면 먼저 해 두세요. 끝낼까요?')) socket.emit('closeSession'); };
@@ -564,6 +625,7 @@ socket.on('hello', h => {
   if (!h || h.pv !== PROTOCOL) return showVersion(h?.pv || '?');
   lanUrls = [];
   setNet(h);
+  lobbyHello(h);
 });
 socket.on('connect_error', e => { if (e?.data?.code === 'version') showVersion(e.data.server); });
 // 소리·진동·다른 창 알림 (메뉴): 이 기기에 저장

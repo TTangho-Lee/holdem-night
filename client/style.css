@@ -460,3 +460,20 @@ body.panelOpen #chatMini { display: none; }
 @media (max-width: 640px) { #chatMini { width: min(300px, calc(100vw - 74px)); } }
 /* 폰 가로(낮은 화면): 조금 더 작게 */
 @media (max-height: 500px) { #chatMini { width: 250px; } #chatMiniForm input, #chatMiniGo, #chatMiniFold { height: 30px; } #chatMiniLog .cm { font-size: 12px; } }
+
+/* 로비: 열린 방 목록 · 서버 암호 · 방 목록에 보이기 */
+.chk { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 4px 0 10px; font-size: 13px; color: rgba(255,255,255,0.75); }
+.chk input { width: 18px; height: 18px; accent-color: #c9a24a; }
+#pwBox { margin-top: 12px; }
+#roomListBox { margin-top: 14px; text-align: left; }
+.rlHead { display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; margin-bottom: 6px; }
+.rlHead .dim, .rl .dim { color: rgba(255,255,255,0.55); font-size: 12px; }
+#roomList { display: flex; flex-direction: column; gap: 6px; max-height: 40vh; overflow-y: auto; }
+.rl { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.06); }
+.rl .rlInfo { flex: 1; min-width: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.rl .rlInfo b { font-size: 14px; letter-spacing: 1px; }
+.rl button { flex: none; padding: 7px 12px; border-radius: 9px; background: rgba(201,162,74,0.25); font-weight: 700; }
+.rlEmpty { font-size: 13px; color: rgba(255,255,255,0.55); padding: 6px 2px; }
+#invListed { display: block; width: 100%; margin-top: 8px; padding: 10px; border-radius: 12px; background: rgba(255,255,255,0.08); }
+#hostNet .srvLink { display: flex; gap: 6px; margin-top: 4px; }
+#hostNet .srvLink input { flex: 1; min-width: 0; padding: 5px 8px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.4); color: #fff; font-size: 12px; }

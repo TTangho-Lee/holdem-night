@@ -1,15 +1,17 @@
 // 앱 시작 화면: 초대 링크 붙여넣기 / QR 찍기 / 공유받은 링크 → 방장 서버의 게임 화면으로 이동
 // 이동할 수 있는 주소는 앱(GameUrls.java)도 한 번 더 막음
-import { pickLink, ERR_TEXT } from './link.js';
+import { pickLink, ERR_TEXT, boardApi, serverFromBoard } from './link.js';
 
 const $ = s => document.querySelector(s);
 const LAST_KEY = 'hn_last';
 const LAST_MS = 12 * 3600 * 1000; // 무료 터널 주소는 게임마다 바뀌어서 오래된 건 안 보여 줌
+const BOARD_KEY = 'hn_board'; // 집 PC 서버의 주소 알림판 번호 (서버 주소가 바뀌어도 여기서 새 주소를 읽음)
 
 function showErr(msg) { $('#err').textContent = msg || ''; }
 
 function go(r) {
-  try { localStorage.setItem(LAST_KEY, JSON.stringify({ href: r.href, room: r.room, label: r.label, at: Date.now() })); } catch (e) {}
+  if (r.kind === 'board') { try { localStorage.setItem(BOARD_KEY, r.board); } catch (e) {} showBoard(); openBoard(); return; }
+  try { localStorage.setItem(LAST_KEY, JSON.stringify({ href: r.href, room: r.room || '', label: r.label, at: Date.now() })); } catch (e) {}
   showErr('');
   $('#goBtn').disabled = true; $('#goBtn').textContent = `${r.label} 연결 중…`;
   location.href = r.href;
@@ -29,10 +31,53 @@ function showRecent() {
   if (!last || !last.href || Date.now() - last.at > LAST_MS) { $('#recent').classList.add('hidden'); return; }
   const min = Math.max(1, Math.round((Date.now() - last.at) / 60000));
   const ago = min < 60 ? `${min}분 전` : `${Math.round(min / 60)}시간 전`;
-  $('#recentTxt').textContent = `최근 방 ${last.room} · ${last.label} (${ago})`;
+  $('#recentTxt').textContent = last.room ? `최근 방 ${last.room} · ${last.label} (${ago})` : `최근 서버 ${last.label} (${ago})`;
   $('#recentBtn').onclick = () => tryText(last.href);
   $('#recent').classList.remove('hidden');
 }
+
+// ---------- 주소 알림판 (집 PC 상시 서버) ----------
+// 빠른 터널은 서버를 다시 켤 때마다 주소가 바뀜 → 집 PC 가 GitHub 알림판에 새 주소를 올리고, 앱은 들어갈 때마다 여기서 읽음
+const boardOf = () => { try { return localStorage.getItem(BOARD_KEY) || ''; } catch (e) { return ''; } };
+function showBoard() {
+  const id = boardOf();
+  $('#board').classList.toggle('hidden', !id);
+}
+async function readBoard() {
+  const api = boardApi(boardOf());
+  if (!api) return { error: 'none' };
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 10000);
+  try {
+    const res = await fetch(api, { signal: ctl.signal, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', headers: { Accept: 'application/vnd.github+json' } });
+    if (res.status === 404) return { error: 'gone' };
+    if (res.status === 403 || res.status === 429) return { error: 'limit' };
+    if (!res.ok) return { error: 'net' };
+    const srv = serverFromBoard(await res.json());
+    return srv ? { server: srv } : { error: 'empty' };
+  } catch (e) {
+    return { error: 'net' };
+  } finally { clearTimeout(t); }
+}
+const BOARD_ERR = {
+  gone: '주소 알림판을 찾을 수 없어요. 집 PC 서버를 다시 설정했다면 새 알림판 링크를 넣어 주세요',
+  limit: 'GitHub에 너무 자주 물어봐서 잠시 막혔어요. 조금 뒤에 다시 눌러 주세요',
+  net: '주소 알림판을 읽지 못했어요. 인터넷 연결을 확인해 주세요',
+  empty: '알림판에 아직 서버 주소가 없어요. 집 PC 서버가 켜져 있는지 확인해 주세요',
+};
+async function openBoard(failedHost) {
+  showErr('');
+  $('#boardBtn').disabled = true; $('#boardBtn').textContent = '새 주소 확인 중…';
+  const r = await readBoard();
+  $('#boardBtn').disabled = false; $('#boardBtn').textContent = '집 서버로 들어가기';
+  if (r.error) { showErr(BOARD_ERR[r.error] || BOARD_ERR.net); return false; }
+  const label = r.server.replace(/^https?:\/\//, '');
+  if (failedHost && label === failedHost) { showErr(`집 서버(${label})에 연결하지 못했어요. 집 PC가 켜져 있는지, 서버가 돌고 있는지 확인해 주세요`); return false; }
+  go({ href: r.server + '/', room: '', label });
+  return true;
+}
+$('#boardBtn').onclick = () => openBoard();
+$('#boardDel').onclick = () => { if (confirm('이 기기에서 주소 알림판을 지울까요?')) { try { localStorage.removeItem(BOARD_KEY); } catch (e) {} showBoard(); } };
 
 // ---------- 앱이 넘겨준 값 (#open=공유받은 글, #err=load&host=…) ----------
 function readHash() {
@@ -44,6 +89,8 @@ function readHash() {
     const host = (p.get('host') || '').slice(0, 120);
     showErr(`방장 서버${host ? ` (${host})` : ''}에 연결하지 못했어요. 방장 PC 앱이 켜져 있는지, 오늘 받은 링크인지 확인해 주세요`);
     $('#goBtn').disabled = false; $('#goBtn').textContent = '들어가기';
+    // 알림판이 있으면: 집 서버 주소가 바뀌었을 수 있으니 한 번 확인해서 새 주소면 바로 들어감
+    if (boardOf()) openBoard(host);
   }
 }
 
@@ -103,8 +150,9 @@ $('#scanClose').onclick = stopScan;
 $('#goBtn').onclick = () => tryText($('#linkIn').value);
 $('#linkIn').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('#goBtn').click(); } });
 window.addEventListener('hashchange', readHash);
-window.addEventListener('pageshow', () => { $('#goBtn').disabled = false; $('#goBtn').textContent = '들어가기'; showRecent(); });
+window.addEventListener('pageshow', () => { $('#goBtn').disabled = false; $('#goBtn').textContent = '들어가기'; showRecent(); showBoard(); });
 const ver = (navigator.userAgent.match(/HoldemNightApp\/([\d.]+)/) || [])[1];
 $('#ver').textContent = ver ? `안드로이드 앱 ${ver}` : '';
 showRecent();
+showBoard();
 readHash();

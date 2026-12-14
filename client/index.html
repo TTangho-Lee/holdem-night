@@ -35,9 +35,18 @@
       <label class="cashOnly">BB<input id="bb" type="number" value="200" min="2"></label>
       <label>시작 칩<input id="chips" type="number" value="10000" min="1000"></label>
     </div>
+    <label class="chk hidden" id="listedL"><input type="checkbox" id="listed" checked> 로비의 열린 방 목록에 보이기</label>
     <button id="createBtn" class="primary">방 만들기</button>
     <div class="joinRow"><input id="code" maxlength="600" placeholder="방 코드 또는 초대 링크" autocapitalize="characters" autocomplete="off"><button id="joinBtn">들어가기</button></div>
     <div id="lobbyErr" class="err"></div>
+    <div id="pwBox" class="hidden">
+      <p class="sub">이 서버는 암호가 있어요. 방 목록을 보거나 방을 만들려면 서버 암호를 넣어 주세요</p>
+      <div class="joinRow"><input id="srvPw" type="password" maxlength="200" placeholder="서버 암호" autocomplete="current-password"><button id="pwGo">확인</button></div>
+    </div>
+    <div id="roomListBox" class="hidden">
+      <div class="rlHead"><b>열린 방</b><span id="rlCount" class="dim"></span></div>
+      <div id="roomList"></div>
+    </div>
     <div id="hostNet" class="hidden"></div>
   </div>
 </div>
@@ -71,6 +80,7 @@
     <div id="invLinkRow"><input id="invLink" readonly><button id="invCopy" class="primary">링크 복사</button></div>
     <button id="invShare">📤 공유하기</button>
     <div class="askRow"><button id="invNew">🔄 새 링크로 바꾸기</button><button id="invOff" class="danger">링크 끄기</button></div>
+    <button id="invListed" class="hidden"></button>
     <button id="invClose" class="ghost">닫기</button>
   </div>
 </div>
