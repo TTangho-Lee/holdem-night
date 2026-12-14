@@ -49,7 +49,12 @@ async function pageTarget() {
   if (!t) throw new Error('화면 없음');
   return t;
 }
-async function evaluate(expr, timeout = 20000) {
+// 에뮬레이터는 3D 를 CPU 로 그려서 가끔 느림 → 한 번 더 시도
+async function evaluate(expr, timeout = 45000) {
+  try { return await evaluateOnce(expr, timeout); }
+  catch (e) { if (!/시간 초과|연결 실패/.test(e.message)) throw e; await sleep(3000); return evaluateOnce(expr, timeout); }
+}
+async function evaluateOnce(expr, timeout) {
   const t = await pageTarget();
   const ws = new WebSocket(t.webSocketDebuggerUrl);
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('점검 통로 연결 실패')); });
@@ -292,6 +297,7 @@ async function until(fn, ms) { const end = Date.now() + ms; while (Date.now() < 
   host.close(); srv.kill();
   process.exit(fails ? 1 : 0);
 })().catch(e => {
+  try { shot('오류'); saveLogs(); } catch (x) {}
   console.error(e);
   saveLogs();
   try { fs.writeFileSync(path.join(OUT, 'result.md'), '# 안드로이드 에뮬레이터 확인\n\n' + report.join('\n') + '\n\n오류: ' + e.message + '\n'); } catch (x) {}
