@@ -83,7 +83,7 @@ jobs:
             extra="--latest"
           else
             # main 이 아닌 곳에서 실행하면 시험용 미리보기로만 올림
-            tag="test-$(echo "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9._-' '-')"
+            tag="test-$(printf '%s' "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9._-' '-')"
             title="시험용 설치 파일 ($GITHUB_REF_NAME)"
             extra="--prerelease --latest=false"
           fi
