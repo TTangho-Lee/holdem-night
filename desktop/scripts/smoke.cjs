@@ -101,8 +101,10 @@ async function appRun(exe) {
   await c.shot('2-invite.png');
   // 친구 폰처럼 인터넷 링크로 들어가 보기
   if (/^https:/.test(inv?.link || '')) {
-    const r = await httpsGet(inv.link.split('#')[0]);
-    ok(r.status === 200, `인터넷 링크로 들어가기 ${r.status || r.error}`);
+    // 공용 DNS 서버마다 새 주소가 퍼지는 때가 달라서, 앱이 확인한 뒤에도 잠깐 '없는 주소'가 나올 수 있음 → 이름을 못 찾을 때만 90초까지 다시
+    let r, tries = 0;
+    for (const t0 = Date.now(); ; ) { r = await httpsGet(inv.link.split('#')[0]); tries++; if (r.status || !/ENOTFOUND|EAI_AGAIN/.test(r.error || '') || Date.now() - t0 > 90000) break; await sleep(5000); }
+    ok(r.status === 200, `인터넷 링크로 들어가기 ${r.status || r.error}${tries > 1 ? ` (${tries}번째)` : ''}`);
   }
   c.ws.close();
   // 정상 종료: 창 닫기와 같은 경로 (Browser.close → 앱 종료 절차)
