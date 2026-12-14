@@ -7,6 +7,7 @@ import { PROTOCOL, APP_VERSION } from './version.js';
 import { parseInvite, makeInviteLink, serverLabel } from './invite.js';
 import { HeadTracker, cameraSupport, sensFromPct, DEFAULT_SENS_PCT } from './headtrack.js';
 import { bindCameraSelect, currentCamera } from './camera.js';
+import { isAndroidBrowser, openInApp, autoOpen, appMissing } from './openapp.js';
 import { packFace } from './face-core.js';
 import { cleanMade } from './makechar-core.js';
 import { PreAction, roundKey, stamp } from './preact.js';
@@ -108,14 +109,26 @@ const ss = { get: k => { try { return sessionStorage.getItem(k); } catch (e) { r
 const ls = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }, del: k => { try { localStorage.removeItem(k); } catch (e) {} } };
 let otherServer = null; // 다른 서버를 가리키는 초대 링크 { server, room, token }
 let linkError = null;
-if (location.hash.length > 1) {
+let appLink = null; // 안드로이드 브라우저에서 "앱으로 열기"에 넘길 초대 링크 전체 (토큰 포함, 주소창에서 지우기 전에 잡아 둠)
+let noApp = false;
+if (location.hash === '#noapp') { noApp = true; appMissing(); history.replaceState(null, '', location.pathname + location.search); } // 앱이 없어 브라우저가 돌려보냄
+else if (location.hash.length > 1) {
   const r = parseInvite(location.href, { self: SERVER_ORIGIN, room: roomCode });
+  if (r.ok) appLink = location.href;
   if (r.ok && !r.server) { roomCode = r.room; ss.set('hn_inv:' + r.room, r.token); }
   else if (r.ok) otherServer = r;
   else if (/(^|[#&])(v|token)=/.test(location.hash)) linkError = r.error;
   history.replaceState(null, '', location.pathname + location.search); // # 뒤 지움
 }
 const invOf = c => (c && ss.get('hn_inv:' + c)) || undefined;
+// 안드로이드 브라우저: 전에 "앱으로 열기"를 누른 적이 있으면 이번 초대 링크도 바로 앱으로 (앱이 없으면 #noapp 으로 돌아와 여기서 계속)
+const canOpenApp = () => !!appLink && isAndroidBrowser();
+if (canOpenApp() && autoOpen() && !noApp) openInApp(appLink, { auto: true });
+window.addEventListener('hashchange', () => {
+  if (location.hash !== '#noapp') return;
+  appMissing(); history.replaceState(null, '', location.pathname + location.search);
+  toast('홀덤 나잇 앱이 없어서 브라우저에서 계속해요');
+});
 if (!roomCode && !otherServer) $('#lobby').classList.remove('hidden');
 const LINK_ERR = { bad: '초대 링크가 올바르지 않아요. 주소가 잘리지 않았는지 확인해 주세요', version: '이 초대 링크는 지금 버전에서 열 수 없어요. 앱이나 페이지를 업데이트해 주세요', server: '허용되지 않은 서버 주소가 들어 있는 초대 링크라서 열지 않았어요' };
 if (linkError) $('#lobbyErr').textContent = LINK_ERR[linkError] || LINK_ERR.bad;
@@ -172,6 +185,7 @@ socket.on('peeked', d => {
   $('#knockSub').textContent = d.room.approval ? '입장 요청을 보내면 방장이 허락한 뒤 들어가요' : '바로 들어가요';
   $('#knockGo').textContent = d.room.approval ? '입장 요청 보내기' : '들어가기';
   $('#knockGo').disabled = false; $('#knockNameL').classList.remove('hidden');
+  $('#knockApp').classList.toggle('hidden', !canOpenApp());
 });
 function showJoinInfo(r, host) {
   const fmt = n => Number(n).toLocaleString();
@@ -195,7 +209,9 @@ function showOtherServer(r) {
   $('#knockNameL').classList.add('hidden');
   $('#knockGo').textContent = REMOTE ? '이 앱에서는 열 수 없어요' : '이 서버로 이동';
   $('#knockGo').disabled = REMOTE;
+  $('#knockApp').classList.toggle('hidden', !canOpenApp());
 }
+$('#knockApp').onclick = () => { if (appLink) openInApp(appLink); };
 if (otherServer) showOtherServer(otherServer);
 // 허가제 입장
 let knockedName = null; // 입장 요청을 이미 보냈으면 재연결(앱 전환 등) 때 자동으로 다시 보냄
@@ -220,7 +236,7 @@ $('#knockGo').onclick = () => {
   // 확인 화면에서 누른 경우: 이제 초대 토큰으로 입장 → 서버가 needKnock 을 보내면 위에서 이름과 함께 요청
   if (!inPending) { ss.set('hn_ok:' + roomCode, '1'); socket.emit('watch', { code: roomCode, token, inv: invOf(roomCode) }); }
   else socket.emit('knock', { code: roomCode, name: n });
-  $('#knockGo').disabled = true; $('#knockNameL').classList.add('hidden');
+  $('#knockGo').disabled = true; $('#knockNameL').classList.add('hidden'); $('#knockApp').classList.add('hidden'); // 이 브라우저로 요청했으니 앱으로 또 가지 않게
   $('#knockSub').textContent = '방장 승인을 기다리는 중…';
 };
 $('#knockName').addEventListener('keydown', e => { if (e.key === 'Enter') $('#knockGo').click(); });

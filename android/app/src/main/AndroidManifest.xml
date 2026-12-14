@@ -44,6 +44,14 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="*.trycloudflare.com" android:pathPrefix="/r/" />
             </intent-filter>
+            <!-- 브라우저(크롬·삼성 인터넷·카톡 안 브라우저)의 게임 화면에서 "앱으로 열기"를 누르면 오는 주소:
+                 holdemnight://open?u=<초대 링크>. 이 앱만 받는 이름이라 웹 링크처럼 브라우저가 가로채지 않음 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="holdemnight" android:host="open" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>

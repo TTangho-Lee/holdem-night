@@ -57,4 +57,18 @@ public class GameUrlsTest {
         assertNull(GameUrls.cleanShared(new String(new char[2001]).replace('\0', 'a')));
         assertEquals("같이 하자 https://x", GameUrls.cleanShared("  같이 하자 https://x \n"));
     }
+
+    @Test public void appLinkFromBrowser() {
+        String link = "https://happy-tiger.trycloudflare.com/r/ABCD#v=1&token=" + T;
+        String enc = "https%3A%2F%2Fhappy-tiger.trycloudflare.com%2Fr%2FABCD%23v%3D1%26token%3D" + T;
+        assertEquals(link, GameUrls.fromAppLink("holdemnight://open?u=" + enc));
+        assertEquals(link, GameUrls.fromAppLink("HoldemNight://open?x=1&u=" + enc));
+        assertEquals("http://192.168.0.12:3000/r/WXYZ", GameUrls.fromAppLink("holdemnight://open?u=http%3A%2F%2F192.168.0.12%3A3000%2Fr%2FWXYZ"));
+        assertNull("다른 이름", GameUrls.fromAppLink("https://open?u=" + enc));
+        assertNull("다른 호스트", GameUrls.fromAppLink("holdemnight://evil?u=" + enc));
+        assertNull("u 없음", GameUrls.fromAppLink("holdemnight://open"));
+        assertNull(GameUrls.fromAppLink(null));
+        // 꺼낸 링크도 평소처럼 검사됨
+        assertFalse(GameUrls.isGame(GameUrls.fromAppLink("holdemnight://open?u=https%3A%2F%2Fevil.example.com%2Fr%2FABCD")));
+    }
 }

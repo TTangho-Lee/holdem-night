@@ -102,7 +102,12 @@ public class MainActivity extends Activity {
     private static String sharedLink(Intent it) {
         if (it == null) return null;
         if (Intent.ACTION_SEND.equals(it.getAction())) return GameUrls.cleanShared(it.getStringExtra(Intent.EXTRA_TEXT));
-        if (Intent.ACTION_VIEW.equals(it.getAction())) return GameUrls.cleanShared(it.getDataString());
+        if (Intent.ACTION_VIEW.equals(it.getAction())) {
+            String d = it.getDataString();
+            // 브라우저의 "앱으로 열기"(holdemnight://open?u=…) 면 안의 초대 링크를, 아니면 받은 웹 링크 그대로
+            if (d != null && d.regionMatches(true, 0, GameUrls.APP_SCHEME + ":", 0, GameUrls.APP_SCHEME.length() + 1)) d = GameUrls.fromAppLink(d);
+            return GameUrls.cleanShared(d);
+        }
         return null;
     }
 

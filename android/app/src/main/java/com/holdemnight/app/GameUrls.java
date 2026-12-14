@@ -89,6 +89,28 @@ public final class GameUrls {
         return t;
     }
 
+    public static final String APP_SCHEME = "holdemnight";
+
+    /**
+     * 웹 화면의 "앱으로 열기"가 보낸 holdemnight://open?u=<초대 링크> 에서 초대 링크를 꺼냄.
+     * 꺼낸 링크는 다른 링크와 똑같이 시작 화면이 검사함 (허용된 서버가 아니면 안 들어감)
+     */
+    public static String fromAppLink(String s) {
+        if (s == null || s.length() > 4000) return null;
+        try {
+            URI u = new URI(s);
+            if (!APP_SCHEME.equalsIgnoreCase(u.getScheme()) || !"open".equalsIgnoreCase(u.getHost())) return null;
+            String q = u.getRawQuery();
+            if (q == null) return null;
+            for (String part : q.split("&")) {
+                if (part.startsWith("u=")) return java.net.URLDecoder.decode(part.substring(2), "UTF-8");
+            }
+        } catch (Exception e) {
+            return null;
+        }
+        return null;
+    }
+
     /** 화면에 보일 주인 이름 (호스트만) */
     public static String label(String s) {
         URI u = parse(s);
