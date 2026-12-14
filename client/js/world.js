@@ -919,9 +919,10 @@ export class World {
   }
   deckWorld() { return this.deck.position.clone().add(v3(0, 1, 0).applyQuaternion(this.deck.quaternion).multiplyScalar(0.011 * this.deck.scale.y + 0.003)); } // 덱 윗면 (손바닥 기울기를 따라)
   dLocal(w) { this.dealer.root.updateMatrixWorld(true); return this.dealer.root.worldToLocal(w.clone()); }
-  dealerPath(pts, { hand = 'r', dur = 0.8, delay = 0, lean = 0.3, curl, minY = TABLE_Y + 0.07, roll, look } = {}) {
+  dealerPath(pts, { hand = 'r', dur = 0.8, delay = 0, lean = 0.3, curl, minY = TABLE_Y + 0.07, roll, look, snap } = {}) {
     later(delay, () => {
       const ex = { dur, lean, curl };
+      if (snap) ex.snap = snap; // 카드를 놓는 순간 손목을 톡 튕김 (실제 딜러의 피치)
       if (roll) { ex.roll = roll; ex.rollIn = true; }
       if (look) ex.look = look;
       const base = this.dealer.basePos || this.dealer.root.position; // 몸을 옆으로 옮긴 중이어도 원래 자리 기준
@@ -982,28 +983,38 @@ export class World {
   }
   // 딜러가 오른손으로 덱 맨 위 카드를 집어 → 손에 쥔 채 앞으로 → 그 지점에서 카드를 놓아 to로 미끄러뜨림
   // 카드는 실제 손바닥 위치를 따라가므로 손과 카드가 항상 붙어 있음. 카드는 delay 시점에 손을 떠남.
-  pitchCard(c, to, delay, { yaw, flip = 0, dur = 0.42, arc = 0.012, done, flipHold = false } = {}) {
+  // 실제 딜러처럼: 손은 덱 앞으로 조금만 나가고(팔꿈치는 몸 쪽), 놓는 순간 손목을 튕겨 카드가 펠트 위를 낮게 미끄러짐
+  // pack: 같이 집어 한 뭉치로 놓을 카드들 (플랍 3장)
+  pitchCard(c, to, delay, { yaw, flip = 0, dur = 0.42, arc = 0.012, done, flipHold = false, spin = 0, roll, snap = -0.45, reach = 0.11, pack = [] } = {}) {
     const T = PITCH_T, start = Math.max(0, delay - T * 2 / 3);
     const dk = this.deckWorld();
     const dir = to.clone().sub(dk).setY(0).normalize();
     // 놓는 지점: 덱에서 목표 쪽으로 내밀되, 오른손이 덱 든 왼손보다 왼쪽(딜러 기준)으로 넘어가지 않게 → 양팔 교차 방지
-    const rel = dk.clone().addScaledVector(dir, 0.15).add(v3(0, 0.025, 0));
-    const base = this.dealer.basePos || this.dealer.root.position;
+    const rel = dk.clone().addScaledVector(dir, reach).add(v3(0, 0.02, 0));
     rel.x = Math.min(rel.x, dk.x - 0.035); if (rel.z < dk.z + 0.05) rel.z = dk.z + 0.05;
-    this.dealerPath([dk.clone().add(v3(-0.02, 0.025, 0)), rel], { dur: T, delay: start, lean: 0.1, curl: 0.45 });
-    c.busy = true;
+    this.dealerPath([dk.clone().add(v3(-0.02, 0.025, 0)), rel], { dur: T, delay: start, lean: 0.1, curl: 0.45, roll, snap });
     const hold = Math.max(0.05, delay - start - T * 0.22);
-    let y0;
-    const gen = c.gen; // 그사이 카드를 다시 쓰거나 치웠으면(gen 변경) 손에 다시 나타나지 않게
-    anim(hold, delay - hold, (u, first) => {
-      if (c.gen !== gen) return;
-      if (first) { c.group.visible = true; y0 = c.yaw; }
-      const w = u * u * (3 - 2 * u);
-      c.pos.copy(this.deckWorld()).lerp(this.dealerHold(), w);
-      if (flipHold) { const k = Math.max(0, (u - 0.25) / 0.75); c.flip = k * k * (3 - 2 * k); } // 손 안에서 손목을 돌려 앞면으로
-      c.apply();
+    [c, ...pack].forEach((cc, i) => {
+      cc.busy = true;
+      const gen = cc.gen; // 그사이 카드를 다시 쓰거나 치웠으면(gen 변경) 손에 다시 나타나지 않게
+      const dy = v3(0, i * 0.0016, 0), dst = to.clone().add(dy);
+      anim(hold, delay - hold, (u, first) => {
+        if (cc.gen !== gen) return;
+        if (first) cc.group.visible = true;
+        const w = u * u * (3 - 2 * u);
+        cc.pos.copy(this.deckWorld()).lerp(this.dealerHold(), w).add(dy);
+        if (flipHold) { const k = Math.max(0, (u - 0.25) / 0.75); cc.flip = k * k * (3 - 2 * k); } // 손 안에서 손목을 돌려 앞면으로
+        cc.apply();
+      });
+      moveCard(cc, dst, { yaw, flip, dur, delay, arc, spin, from: () => this.dealerHold().add(dy), done: i ? null : done });
     });
-    moveCard(c, to, { yaw, flip, dur, delay, arc, from: () => this.dealerHold(), done });
+  }
+  // 버닝 전에 손가락 마디로 펠트를 톡 침 (실제 딜러 규칙: 카드를 태우기 전 테이블을 두드림)
+  dealerTap(delay) {
+    const base = this.dealer.basePos || this.dealer.root.position;
+    const p = v3(base.x - 0.1, TABLE_Y + 0.03, base.z + 0.36);
+    this.dealerPath([p.clone().add(v3(0, 0.05, -0.02)), p], { dur: 0.42, delay, lean: 0.2, curl: 1, minY: TABLE_Y + 0.02 });
+    sfx.knock(delay + 0.27);
   }
   // 딜러가 카드를 쥐는 자리: 손바닥 밑이 아니라 손가락 끝에 걸쳐 앞으로 나온 곳 (카드가 손에 가려지지 않고, 손가락과 겹치지 않게)
   dealerHold() {
@@ -1334,7 +1345,7 @@ export class World {
       c.flip = 0; c.setBend(0);
       const delay = sh + 1.3 + n * DEAL_GAP; // 딜러 손이 한 번 던질 때 카드 한 장
       c.yaw = 0.15;
-      this.pitchCard(c, spot.pos, delay, { yaw: spot.yaw, dur: 0.42, arc: 0.015 });
+      this.pitchCard(c, spot.pos, delay, { yaw: spot.yaw, dur: 0.42, arc: 0.005, spin: 0.45 }); // 낮게 깔려 살짝 돌며 미끄러짐
       sfx.card(delay, 0.42);
       n++;
     }
@@ -1344,28 +1355,50 @@ export class World {
     const c = this.burns[k];
     c.gen = (c.gen || 0) + 1; // 이 카드를 새로 던짐 → 예전에 걸어 둔 동작은 멈춤
     c.setFace(null); c.flip = 0; c.yaw = 0.2;
-    this.pitchCard(c, BURN_POS.clone().add(v3(k * 0.006, k * 0.004, -k * 0.004)), delay, { yaw: 0.15 + k * 0.05, dur: 0.35, arc: 0.01 });
+    this.pitchCard(c, BURN_POS.clone().add(v3(k * 0.006, k * 0.004, -k * 0.004)), delay, { yaw: 0.15 + k * 0.05, dur: 0.35, arc: 0.004 });
     sfx.card(delay, 0.35);
   }
 
   boardSequence(from, st) {
     const to = st.board.length;
     if (from === 0 && to >= 3) {
-      // 번 1장 → 3장을 엎어서 깔고 → 딜러 손이 한 번 슥 지나가며 3장을 차례로 뒤집음
-      this.burn(0, 0.3);
-      [0, 1, 2].forEach(i => {
-        const c = this.board[i], t = 0.65 + i * 0.3;
-        c.gen = (c.gen || 0) + 1;
-        c.setFace(st.board[i]); c.flip = 0; c.yaw = 0.15;
-        this.pitchCard(c, this.boardSlot(i), t, { yaw: 0, dur: 0.3, arc: 0.012 });
-        sfx.card(t, 0.3);
-      });
-      this.sweepFlip([0, 1, 2], 1.55);
+      // 실제 딜러처럼: 테이블을 톡 치고 → 번 1장 → 3장을 한 뭉치로 엎어 놓고 → 뭉치째 뒤집어 → 손으로 옆으로 펼침
+      this.dealerTap(0);
+      this.burn(0, 0.68);
+      const cs = [0, 1, 2].map(i => this.board[i]);
+      cs.forEach((c, i) => { c.gen = (c.gen || 0) + 1; c.setFace(st.board[i]); c.flip = 0; c.yaw = 0.15; });
+      this.pitchCard(cs[0], this.boardSlot(0), 1.1, { yaw: 0, dur: 0.3, arc: 0.006, pack: cs.slice(1) });
+      sfx.card(1.1, 0.3);
+      this.flopFlip(cs, 1.45);
+      this.flopSpread(cs, 2.02);
       for (let i = 3; i < to; i++) this.turnCard(i, st, 3.2 + (i - 3) * 1.6);
     } else {
       for (let i = from; i < to; i++) this.turnCard(i, st, (i - from) * 1.6);
     }
     this.shownBoard = to;
+  }
+  // 엎어 놓은 플랍 뭉치의 딜러 쪽 가장자리를 손끝으로 들어 한 번에 뒤집음
+  flopFlip(cs, t0) {
+    const P = this.boardSlot(0), D = 0.62;
+    this.dealerPath([P.clone().add(v3(0, 0.015, -0.07)), P.clone().add(v3(0, 0.06, -0.01))], { dur: D, delay: t0, lean: 0.4, curl: 0.2, minY: TABLE_Y + 0.02 });
+    const tf = t0 + D / 3 + 0.06;
+    cs.forEach((c, i) => {
+      const gen = c.gen; let y0;
+      anim(0.3, tf, (u, f) => { if (c.gen !== gen) return; if (f) { c.busy = true; y0 = c.pos.y; } c.flip = ease(u); c.pos.y = y0 + Math.sin(u * Math.PI) * 0.03; c.apply(); }); // 세 장이 한 몸처럼 같이 넘어감
+    });
+    sfx.flip(tf + 0.12);
+  }
+  // 앞면이 된 뭉치를 손가락으로 눌러 오른쪽으로 슥 펼침: 맨 위 카드가 가장 멀리(3번 칸), 가운데 카드가 2번 칸, 맨 아래는 제자리
+  flopSpread(cs, t0) {
+    const s = cs.map((_, i) => this.boardSlot(i)), a = s[0], b = s[2], D = 0.95;
+    const up = v3(0, 0.02, -0.035);
+    this.dealerPath([a.clone().add(up), b.clone().add(up).add(v3(0.02, 0, 0))], { dur: D, delay: t0, lean: 0.4, curl: 0.1 });
+    const g = cs.map(c => c.gen);
+    anim(D / 3, t0 + D / 3 + 0.08, (u) => {
+      const tx = this.dealerTip('r').x, k = Math.max(u, Math.min(1, Math.max(0, (tx - a.x) / (b.x - a.x)))); // 손이 덜 닿아도 끝까지 펼쳐짐
+      cs.forEach((c, i) => { if (c.gen !== g[i]) return; c.busy = true; c.flip = 1; c.pos.set(a.x + (b.x - a.x) * k * i / 2, TABLE_Y + 0.001 + i * 0.0016 * (1 - k), a.z); c.apply(); });
+    }, () => cs.forEach((c, i) => { if (c.gen === g[i]) moveCard(c, s[i], { yaw: 0, flip: 1, dur: 0.1, arc: 0 }); }));
+    sfx.sweep(t0 + D / 3 + 0.1);
   }
   // 딜러 오른손이 카드 위를 왼→오른쪽으로 슥 지나가고, 손이 지나가는 순서대로 카드가 뒤집힘
   sweepFlip(idx, t0) {
@@ -1412,14 +1445,14 @@ export class World {
   }
 
   turnCard(i, st, t0) {
-    // 번 1장 → 엎어서 깔고 → 손이 지나가며 뒤집음
-    this.burn(i - 2, t0 + 0.2);
+    // 테이블을 톡 치고 → 번 1장 → 다음 카드를 손목을 돌려 앞면으로 바로 내려놓음 (실제 딜러의 턴·리버)
+    this.dealerTap(t0);
+    this.burn(i - 2, t0 + 0.68);
     const c = this.board[i];
     c.gen = (c.gen || 0) + 1;
     c.setFace(st.board[i]); c.flip = 0; c.yaw = 0.15;
-    this.pitchCard(c, this.boardSlot(i), t0 + 0.55, { yaw: 0, dur: 0.3, arc: 0.01 });
-    sfx.card(t0 + 0.55, 0.3);
-    this.sweepFlip([i], t0 + 0.75);
+    this.pitchCard(c, this.boardSlot(i), t0 + 1.12, { yaw: 0, flip: 1, flipHold: true, dur: 0.3, arc: 0.008, roll: 1.1 });
+    sfx.card(t0 + 1.12, 0.3); sfx.flip(t0 + 0.98);
   }
 
   // 쇼다운 자동 공개 + 본인이 고른 카드 공개
@@ -1787,7 +1820,7 @@ export class World {
       sfx.sweep(0.6);
       this.dealerPath([MUCK_POS.clone().add(v3(0.06, 0.03, 0.08)), MUCK_POS.clone().add(v3(0, 0.03, 0))], { dur: 0.8, delay: 1.3, lean: 0.3 });
     }
-    if (ev.type === 'check') { sfx.knock(0.25); sfx.knock(0.48); }
+    if (ev.type === 'check') { sfx.knock(0.36); sfx.knock(0.56); } // 손이 펠트를 치는 순간 (character.js 체크 동작과 맞춤)
   }
 
   gesture(seat, type, on) {

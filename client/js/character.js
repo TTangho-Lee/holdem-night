@@ -367,7 +367,7 @@ export class Character {
     // 새 동작을 하면 이전 동작(칩 셔플·손가락 톡톡·보드 보기)은 멈춤
     this.held.shuffle = false; this.held.tap = false; this.held.board = false;
     if (name === 'arms') name = 'win';
-    const dur = { pushin: 1.6, check: 1.6, call: 1.6, raise: 1.8, allin: 2.2, fold: 1.5, win: 2.4, nod: 1.0, shake: 1.1, think: 3.2, drink: 2.8, throw: 1.5, punish: 5.0, fist: 1.6, clap: 2.0, slap: 1.2, cool: 1.8, rake: 1.8 }[name];
+    const dur = { pushin: 1.6, check: 1.3, call: 1.6, raise: 1.8, allin: 2.2, fold: 1.5, win: 2.4, nod: 1.0, shake: 1.1, think: 3.2, drink: 2.8, throw: 1.5, punish: 5.0, fist: 1.6, clap: 2.0, slap: 1.2, cool: 1.8, rake: 1.8 }[name];
     if (!dur) return;
     // 베팅 동작이 이미 진행 중이면(상태 변경으로 먼저 시작됨) 새로 시작하지 않고 이어서 → 칩이 손에서 떨어지지 않음
     const BET = ['call', 'raise', 'allin'], o = this.oneShot;
@@ -608,11 +608,12 @@ export class Character {
     const stackTop = (this.stackPos || S.stack).clone().add(v3(0.0, 0.07, -0.05));
     switch (os.name) {
       case 'check': {
-        // 손을 뻗어 카드 옆 테이블을 두 번 노크 → 다시 레일 위로 (뻗고 돌아오는 동작을 따로 보간)
-        const a = easeIO(seg(u, 0, 0.25)), c = easeIO(seg(u, 0.72, 1));
-        const kb = this.knockB || [-0.13, 0.06, 0.53], knock = v3(kb[0], TABLE_Y + kb[1] + 0.06 * Math.abs(Math.sin(seg(u, 0.27, 0.7) * Math.PI * 2)), kb[2]); // 카드 옆 펠트 위 (음료칸이 아니라)
+        // 실제처럼: 카드 옆 펠트 위로 손을 가볍게 가져가 손가락 마디로 톡톡 두 번 (손목만 까딱) → 레일 위로
+        const a = easeIO(seg(u, 0, 0.22)), c = easeIO(seg(u, 0.55, 1));
+        const tap = t0 => Math.exp(-(((u - t0) / 0.035) ** 2)); // 펠트에 닿는 순간
+        const kb = this.knockB || [-0.13, 0.06, 0.53], knock = v3(kb[0], TABLE_Y + kb[1] + 0.04 * (1 - Math.max(tap(0.277), tap(0.431))), kb[2]); // 카드 옆 펠트 위 (음료칸이 아니라)
         P.rH = lerpV(lerpV(restR, knock, a), restR, c);
-        P.rCurl = 1; P.lean = 0.1 + 0.1 * a * (1 - c); P.rPitch = -0.2 * a * (1 - c);
+        P.rCurl = 1; P.lean = 0.1 + 0.08 * a * (1 - c); P.rPitch = (-0.2 - 0.25 * (1 - Math.max(tap(0.277), tap(0.431)))) * a * (1 - c); // 들 땐 손목을 세우고 칠 땐 내림
         break;
       }
       case 'call':
@@ -622,9 +623,9 @@ export class Character {
         // 칩이 왼쪽에 있으므로 왼손으로 집어서 밀기
         let h = lerpV(restL, stackTop, a);
         h.y += Math.sin(a * Math.PI) * 0.08 * (1 - b); // 레일에서 칩으로 갈 때 옆의 맥주잔을 넘어가게 들어 올림 (예전엔 손가락이 잔을 관통)
-        h = lerpV(h, S.reach.clone().add(v3(0.04, 0.052, -0.1)), b); // 베팅 자리까지 손으로 직접 밀어 놓음
+        h = lerpV(h, S.reach.clone().add(v3(0.04, 0.04, -0.1)), b); // 베팅 자리까지 칩을 펠트에 붙여 한 번에 밀어 놓음 (실제: 들어서 던지지 않고 미끄러뜨림)
         h = lerpV(h, restL, c); h.y += Math.sin(c * Math.PI) * 0.05; // 돌아올 때 카드 위로 손을 들어서
-        P.lH = h; P.lCurl = 0.6;
+        P.lH = h; P.lCurl = 0.6 - 0.35 * easeIO(seg(u, 0.68, 0.8)) * (1 - c); // 다 밀면 손가락을 펴서 칩을 놓음
         P.push = b * (1 - c);
         P.lean = 0.14 + (big ? 0.35 : 0.22) * b * (1 - c);
         if (big) P.headPitch -= 0.25 * Math.sin(c * Math.PI); // 레이즈 뒤 고개를 들었다가 끝날 때 제자리로 (예전엔 든 채 끝나 동작이 끝나는 순간 고개가 툭 떨어져 1인칭 화면이 꺾였음)
@@ -681,6 +682,7 @@ export class Character {
           P[k + 'Curl'] = ex.curl ?? 0.3;
           if (ex.roll) P[k + 'Roll'] = ex.roll * (k === 'r' ? -1 : 1) * (ex.rollIn ? Math.sin(Math.min(1, u * 1.25) * Math.PI) : 1); // rollIn: 뻗는 동안만 손목을 돌렸다가 돌아올 땐 원래대로
         }
+        if (ex.snap) P.rPitch += ex.snap * Math.sin(seg(u, 0.45, 0.75) * Math.PI); // 카드를 놓는 순간 손목 스냅
         P.lean += (ex.lean ?? 0.25) * Math.sin(u * Math.PI);
         if (ex.look) P.headPitch += ex.look * Math.sin(u * Math.PI);
         break;
