@@ -1,0 +1,25 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #0d2a1c; color: #f2efe6; font-family: system-ui, -apple-system, "Noto Sans KR", sans-serif; }
+body { -webkit-tap-highlight-color: transparent; }
+.hidden { display: none !important; }
+#home { max-width: 460px; margin: 0 auto; padding: 28px 20px 40px; display: flex; flex-direction: column; gap: 12px; text-align: center; }
+.logo { width: 84px; height: 84px; margin: 8px auto 0; border-radius: 20px; }
+h1 { margin: 4px 0 0; font-size: 28px; letter-spacing: 1px; }
+.sub { margin: 0 0 8px; color: #c9d8cd; line-height: 1.5; }
+button { font: inherit; font-size: 17px; padding: 14px; border-radius: 12px; border: 1px solid #3f6b52; background: #1b4330; color: #f2efe6; }
+button:active { filter: brightness(1.2); }
+button.primary { background: #d9a43a; border-color: #d9a43a; color: #1a1205; font-weight: 700; font-size: 19px; padding: 18px; }
+.or { color: #8fae99; font-size: 14px; }
+textarea { font: inherit; font-size: 15px; padding: 12px; border-radius: 12px; border: 1px solid #3f6b52; background: #0a2016; color: #f2efe6; resize: none; }
+#err { min-height: 1.4em; margin: 0; color: #ff9a8a; line-height: 1.4; }
+#recent { display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 12px; background: #143826; text-align: left; font-size: 14px; color: #c9d8cd; }
+#recent span { flex: 1; }
+#recent button { font-size: 15px; padding: 10px 12px; }
+details { text-align: left; color: #c9d8cd; font-size: 14px; line-height: 1.55; }
+summary { cursor: pointer; color: #e8d9a8; }
+.ver { color: #6f8f7a; font-size: 12px; }
+#scan { position: fixed; inset: 0; background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+#cam { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.frame { position: relative; width: min(70vw, 70vh); aspect-ratio: 1; border: 3px solid rgba(255, 255, 255, .85); border-radius: 18px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .45); }
+#scanMsg { position: relative; margin: 20px 16px 0; padding: 8px 14px; border-radius: 10px; background: rgba(0, 0, 0, .6); text-align: center; }
+#scanClose { position: absolute; bottom: 28px; left: 50%; transform: translateX(-50%); min-width: 140px; }

@@ -1,0 +1,17 @@
+// Hold'em Night 안드로이드 앱 (참가용). 자세한 설명은 android/README.md
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = 'HoldemNight'
+include ':app'

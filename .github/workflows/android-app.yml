@@ -1,0 +1,86 @@
+# 안드로이드 참가 앱(홀덤 나잇) APK 를 만들고, 안드로이드 에뮬레이터에 설치해 진짜 인터넷 링크로 들어가 보는 확인을 함.
+# 만든 APK 와 확인 화면은 이 실행의 Artifacts 에서 받을 수 있음.
+name: 안드로이드 앱 설치 파일
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [android-app]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: 시작 화면·링크 규칙 시험
+        run: node test/android.js
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: 주소 규칙 시험 + APK 만들기
+        working-directory: android
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+      - name: APK 이름 붙이기
+        run: |
+          mkdir -p dist/android
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/android/HoldemNight-1.0.0-android.apk
+          ls -l dist/android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HoldemNight-android
+          path: dist/android/HoldemNight-*.apk
+
+  emulator:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: HoldemNight-android
+          path: dist/android
+      - name: cloudflared 받기 (진짜 인터넷 링크용)
+        run: node desktop/scripts/fetch-cloudflared.cjs linux-x64
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: 에뮬레이터 가속(KVM) 켜기
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: 에뮬레이터에서 설치·입장·카메라 확인
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front emulated -camera-back emulated
+          script: node android/scripts/emulator-check.cjs dist/android/HoldemNight-1.0.0-android.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-emulator-check
+          path: dist/android-check/
+          if-no-files-found: warn

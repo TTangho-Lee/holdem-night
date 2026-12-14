@@ -1,0 +1,52 @@
+plugins {
+    id 'com.android.application'
+}
+
+// 앱 시작 화면(런처)이 게임과 같은 초대 링크 규칙을 쓰도록, 게임 화면의 파일을 빌드할 때 복사해 넣음 (따로 고치지 않게)
+def sharedAssets = layout.buildDirectory.dir('generated/launcherShared')
+def copyShared = tasks.register('copyLauncherShared', Copy) {
+    from(rootProject.file('../client/js/invite.js')) { into 'launcher' }
+    from(rootProject.file('../client/icons/icon-192.png')) { into 'launcher' }
+    into sharedAssets
+}
+
+android {
+    namespace 'com.holdemnight.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.holdemnight.app'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    sourceSets {
+        main {
+            assets.srcDirs += [sharedAssets.get().asFile]
+        }
+    }
+}
+
+tasks.named('preBuild') { dependsOn copyShared }
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+    testImplementation 'junit:junit:4.13.2'
+}

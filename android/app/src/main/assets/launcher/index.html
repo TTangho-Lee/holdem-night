@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'none'">
+<title>홀덤 나잇</title>
+<link rel="stylesheet" href="launcher.css">
+</head>
+<body>
+<main id="home">
+  <img src="icon-192.png" alt="" class="logo">
+  <h1>홀덤 나잇</h1>
+  <p class="sub">방장 PC에 뜬 QR을 찍거나, 받은 초대 링크를 붙여 넣어 주세요.</p>
+  <button id="scanBtn" class="primary">📷 QR 찍기</button>
+  <div class="or">또는</div>
+  <textarea id="linkIn" rows="3" placeholder="초대 링크 붙여넣기 (카톡 메시지 그대로 붙여도 돼요)" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+  <button id="goBtn">들어가기</button>
+  <p id="err" role="alert"></p>
+  <div id="recent" class="hidden">
+    <span id="recentTxt"></span>
+    <button id="recentBtn">다시 들어가기</button>
+  </div>
+  <details>
+    <summary>도움말</summary>
+    <ul>
+      <li>방장은 PC에서 홀덤 나잇 앱을 켜고 방을 만들어요. 그 화면의 QR이나 초대 링크로 들어오면 돼요.</li>
+      <li>카톡으로 받은 링크는 링크를 길게 눌러 <b>공유 → 홀덤 나잇</b>으로 보내도 돼요.</li>
+      <li>카메라로 고개·눈·표정 기능은 <b>인터넷 링크</b>(https)로 들어왔을 때만 돼요. 같은 와이파이 주소(http)로 들어오면 그 기능은 꺼져 있어요.</li>
+      <li>게임 중 뒤로 가기를 두 번 누르면 이 화면으로 돌아와요.</li>
+    </ul>
+  </details>
+  <p class="ver" id="ver"></p>
+</main>
+<section id="scan" class="hidden">
+  <video id="cam" playsinline muted></video>
+  <div class="frame"></div>
+  <p id="scanMsg">QR을 네모 안에 맞춰 주세요</p>
+  <button id="scanClose">닫기</button>
+</section>
+<script src="vendor/jsQR.js"></script>
+<script type="module" src="launcher.js"></script>
+</body>
+</html>
