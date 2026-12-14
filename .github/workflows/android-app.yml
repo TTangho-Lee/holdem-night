@@ -39,6 +39,14 @@ jobs:
           mkdir -p dist/android
           cp android/app/build/outputs/apk/debug/app-debug.apk dist/android/HoldemNight-1.0.0-android.apk
           ls -l dist/android
+          sha256sum dist/android/*.apk
+      # Artifacts 를 받을 수 없는 곳(일부 작업 환경)에서도 APK 를 받을 수 있게 로그에 글자(base64)로도 남김
+      - name: APK 글자로 남기기
+        run: |
+          echo "HN-APK-BEGIN"
+          base64 -w 0 dist/android/HoldemNight-1.0.0-android.apk | fold -w 4000
+          echo
+          echo "HN-APK-END"
       - uses: actions/upload-artifact@v4
         with:
           name: HoldemNight-android
@@ -78,6 +86,14 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front emulated -camera-back emulated
           script: node android/scripts/emulator-check.cjs dist/android/HoldemNight-1.0.0-android.apk
+      - name: 확인 결과 글자로 남기기
+        if: always()
+        run: |
+          cat dist/android-check/result.md || true
+          echo "HN-CHECK-BEGIN"
+          tar czf - -C dist android-check | base64 -w 0 | fold -w 4000
+          echo
+          echo "HN-CHECK-END"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

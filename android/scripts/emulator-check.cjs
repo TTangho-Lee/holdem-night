@@ -73,7 +73,9 @@ async function waitFor(expr, ms) {
   return last;
 }
 const pageUrl = () => evaluate('location.href').catch(() => '');
-const visible = sel => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); return !!e && !e.classList.contains('hidden') && e.offsetParent !== null; })()`;
+// position:fixed 창은 offsetParent 가 없어서 크기와 display 로 봄
+const visible = sel => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e || e.classList.contains('hidden') || getComputedStyle(e).display === 'none') return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })()`;
+const pageText = () => evaluate(`location.host + ' | ' + (document.querySelector('#lobbyErr')?.textContent || '') + ' | ' + document.body.innerText.replace(/\\s+/g, ' ').slice(0, 200)`).catch(e => 'X ' + e.message);
 
 // ---------- 안드로이드 창(권한 창 등) 누르기 ----------
 function uiNodes() {
@@ -151,11 +153,11 @@ async function until(fn, ms) { const end = Date.now() + ms; while (Date.now() < 
     adb('shell', 'am', 'start', '-W', '-n', `${PKG}/.MainActivity`, '-a', 'android.intent.action.SEND', '-t', 'text/plain', '--es', 'android.intent.extra.TEXT', q(`같이 홀덤 치자! ${link}`));
     const peek = await waitFor(`location.host === ${JSON.stringify(new URL(tunnelUrl).host)} && ${visible('#knockModal')} && document.querySelector('#knockInfo').textContent`, 90000);
     shot('공유로_연_참가전_확인');
-    ok(typeof peek === 'string' && peek.includes('방장'), '공유받은 초대 링크 → 방장 서버의 게임 화면, 참가 전 확인 화면', String(peek).slice(0, 80));
+    ok(typeof peek === 'string' && peek.includes('방장'), '공유받은 초대 링크 → 방장 서버의 게임 화면, 참가 전 확인 화면', typeof peek === 'string' ? peek.slice(0, 80) : await pageText());
     ok(await evaluate('/HoldemNightApp\\//.test(navigator.userAgent) && window.isSecureContext'), '게임 화면이 앱 안에서 https(보안 연결)로 열림');
     await evaluate(`document.querySelector('#knockName').value = '안드로이드'; document.querySelector('#knockGo').click(); true`);
     const inGame = await waitFor(visible('#hud'), 60000);
-    ok(!!inGame, '입장 요청 → 방장 허락 → 게임 화면');
+    ok(!!inGame, '입장 요청 → 방장 허락 → 게임 화면', inGame ? '' : await pageText());
     await sleep(4000);
     shot('게임_화면');
     const gl = await evaluate(`(() => { const c = document.querySelector('canvas'); return c ? c.width + 'x' + c.height : '' })()`);
@@ -185,10 +187,12 @@ async function until(fn, ms) { const end = Date.now() + ms; while (Date.now() < 
     await sleep(3000);
     ok((await pageUrl()).startsWith(tunnelUrl), '게임 화면에서 다른 사이트로는 앱 안에서 넘어가지 않음');
 
-    // 뒤로 가기 두 번 → 처음 화면
+    // 뒤로 가기 한 번은 안내만, 두 번(2.5초 안) → 처음 화면
     adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
-    await sleep(800);
+    await sleep(3500);
     ok((await pageUrl()).startsWith(tunnelUrl), '뒤로 가기 한 번은 안내만 (게임에 그대로)');
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+    await sleep(600);
     adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
     const home = await waitFor(`location.host === 'appassets.androidplatform.net' && ${visible('#home')}`, 20000);
     shot('뒤로가기_두번_처음화면');
@@ -199,7 +203,12 @@ async function until(fn, ms) { const end = Date.now() + ms; while (Date.now() < 
 
   // ---------- 3. 같은 와이파이 주소(http)를 붙여 넣어 입장 ----------
   // 에뮬레이터에서 이 컴퓨터는 10.0.2.2
-  await waitFor(`location.host === 'appassets.androidplatform.net'`, 30000);
+  if (!(await waitFor(`location.host === 'appassets.androidplatform.net' && !!document.querySelector('#linkIn')`, 15000))) {
+    note('처음 화면이 아니라서 앱을 다시 켬: ' + await pageText());
+    adb('shell', 'am', 'force-stop', PKG);
+    adb('shell', 'am', 'start', '-W', '-n', `${PKG}/.MainActivity`);
+    await waitFor(`location.host === 'appassets.androidplatform.net' && !!document.querySelector('#linkIn')`, 30000);
+  }
   shot('처음_화면');
   await evaluate(`document.querySelector('#linkIn').value = 'https://evil.example.com/r/${code}#v=1&token=${T}'; document.querySelector('#goBtn').click(); document.querySelector('#err').textContent`);
   await sleep(1000);
