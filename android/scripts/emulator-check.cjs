@@ -99,6 +99,14 @@ async function tap(match, ms = 25000) {
   return null;
 }
 
+function saveLogs() {
+  try { fs.writeFileSync(path.join(OUT, 'crash.txt'), adb('logcat', '-d', '-b', 'crash')); } catch (e) {}
+  try {
+    const all = execFileSync('adb', ['logcat', '-d', '-v', 'time'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 60000 });
+    fs.writeFileSync(path.join(OUT, 'logcat.txt'), all.split('\n').filter(l => /HoldemNight|holdemnight|chromium|cr_|AndroidRuntime|ActivityManager|ActivityTaskManager|lowmemory|WebView/i.test(l)).join('\n'));
+  } catch (e) {}
+}
+
 // ---------- 게임 서버 + 방장 ----------
 function startServer() {
   const srv = spawn(process.execPath, [path.join(ROOT, 'server.js')], { env: { ...process.env, PORT: String(PORT), HN_OPEN: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -140,6 +148,7 @@ async function until(fn, ms) { const end = Date.now() + ms; while (Date.now() < 
   setInterval(() => { for (const r of host.last.joinReqs || []) { host.emit('admit', { sid: r.sid, ok: true }); } host.last.joinReqs = []; }, 1000);
 
   // ---------- 설치 ----------
+  try { adb('logcat', '-c'); } catch (e) {}
   adb('install', '-r', APK);
   ok(adb('shell', 'pm', 'list', 'packages', PKG).includes(PKG), 'APK 설치됨');
   const dump = adb('shell', 'dumpsys', 'package', PKG);
@@ -222,7 +231,7 @@ async function until(fn, ms) { const end = Date.now() + ms; while (Date.now() < 
   ok(lanCam === 'false / false', 'http 주소에서는 카메라 기능이 꺼져 있음 (브라우저와 같음)', lanCam);
 
   // ---------- 정리 ----------
-  try { fs.writeFileSync(path.join(OUT, 'logcat.txt'), adb('logcat', '-d', '-s', 'HoldemNight:*', 'chromium:*', 'cr_*:*', 'AndroidRuntime:E')); } catch (e) {}
+  saveLogs();
   fs.writeFileSync(path.join(OUT, 'server.log'), srv.out);
   fs.writeFileSync(path.join(OUT, 'result.md'), '# 안드로이드 에뮬레이터 확인\n\n' + report.join('\n') + '\n');
   console.log(`\n${fails ? fails + '개 실패' : '모두 통과'}`);
@@ -230,6 +239,7 @@ async function until(fn, ms) { const end = Date.now() + ms; while (Date.now() < 
   process.exit(fails ? 1 : 0);
 })().catch(e => {
   console.error(e);
+  saveLogs();
   try { fs.writeFileSync(path.join(OUT, 'result.md'), '# 안드로이드 에뮬레이터 확인\n\n' + report.join('\n') + '\n\n오류: ' + e.message + '\n'); } catch (x) {}
   process.exit(1);
 });
