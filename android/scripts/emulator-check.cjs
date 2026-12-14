@@ -92,6 +92,8 @@ async function tap(match, ms = 25000) {
   while (Date.now() < end) {
     let nodes = [];
     try { nodes = uiNodes(); } catch (e) { /* 화면이 계속 움직이면 가끔 실패 → 다시 */ }
+    const cling = nodes.find(x => /^Got it$/.test(x.text) && !match(x));
+    if (cling && !nodes.find(match)) { adb('shell', 'input', 'tap', String(cling.x), String(cling.y)); await sleep(800); continue; }
     const n = nodes.find(match);
     if (n) { adb('shell', 'input', 'tap', String(n.x), String(n.y)); return n.text || n.id; }
     await sleep(1000);
@@ -149,6 +151,9 @@ async function until(fn, ms) { const end = Date.now() + ms; while (Date.now() < 
 
   // ---------- 설치 ----------
   try { adb('logcat', '-c'); } catch (e) {}
+  // 처음 전체 화면이 될 때 안드로이드가 띄우는 "Viewing full screen" 안내는 진짜 폰에서는
+  // 한 번 "Got it" 누르면 끝. 테스트에서는 이 안내가 확인 창을 가려서 미리 끔.
+  try { adb('shell', 'settings', 'put', 'secure', 'immersive_mode_confirmations', 'confirmed'); } catch (e) {}
   adb('install', '-r', APK);
   ok(adb('shell', 'pm', 'list', 'packages', PKG).includes(PKG), 'APK 설치됨');
   const dump = adb('shell', 'dumpsys', 'package', PKG);
