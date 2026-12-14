@@ -719,6 +719,9 @@ export class World {
       cord.position.set(x, 3.95, 0); s.add(cord); this.lamps.push(cord);
     }
     const fill = new THREE.PointLight('#ffb070', 0.6, 5, 2); fill.position.set(0, 1.7, 0); s.add(fill);
+    // 지금 차례인 사람 칸을 비추는 불빛 (처음부터 넣어 두고 밝기만 바꿈 — 빛 개수가 바뀌면 모든 재질을 다시 만들어 화면이 멈칫함)
+    this.turnLight = new THREE.SpotLight('#ffc768', 0, 2.2, 0.42, 0.55, 1.2); this.turnLightI = 7;
+    this.turnLight.castShadow = false; s.add(this.turnLight, this.turnLight.target);
     const n = 260, pos = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) { pos[i * 3] = (Math.random() - 0.5) * 3; pos[i * 3 + 1] = 0.9 + Math.random() * 1.6; pos[i * 3 + 2] = (Math.random() - 0.5) * 1.6; }
     const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -864,9 +867,11 @@ export class World {
   }
   deckWorld() { return this.deck.position.clone().add(v3(0, 1, 0).applyQuaternion(this.deck.quaternion).multiplyScalar(0.011 * this.deck.scale.y + 0.003)); } // 덱 윗면 (손바닥 기울기를 따라)
   dLocal(w) { this.dealer.root.updateMatrixWorld(true); return this.dealer.root.worldToLocal(w.clone()); }
-  dealerPath(pts, { hand = 'r', dur = 0.8, delay = 0, lean = 0.3, curl, minY = TABLE_Y + 0.07 } = {}) {
+  dealerPath(pts, { hand = 'r', dur = 0.8, delay = 0, lean = 0.3, curl, minY = TABLE_Y + 0.07, roll, look } = {}) {
     later(delay, () => {
       const ex = { dur, lean, curl };
+      if (roll) { ex.roll = roll; ex.rollIn = true; }
+      if (look) ex.look = look;
       const base = this.dealer.basePos || this.dealer.root.position; // 몸을 옆으로 옮긴 중이어도 원래 자리 기준
       ex[hand] = pts.map(p => { const l = p.clone().sub(base); l.y = Math.max(l.y, minY); return l; }); // 손가락이 펠트를 뚫지 않는 최소 높이
       if (hand === 'r') { // 팔이 닿지 않는 먼 곳이면 그쪽으로 한 걸음 옮김
@@ -877,6 +882,45 @@ export class World {
       if (hand === 'both') { ex.r = ex.both.map(q => q.clone().add(v3(-0.08, 0, 0))); ex.l = ex.both.map(q => q.clone().add(v3(0.08, 0, 0))); }
       this.dealer.play('path', ex);
     });
+  }
+  // 차례가 바뀜: 딜러가 그 사람을 쳐다보고 (한가하면) 손바닥을 펴 그쪽을 가리킴, 그 자리 테이블 칸에 불이 켜짐 (모두에게 보임)
+  onTurnSeat(seat) {
+    const d = this.dealer;
+    if (!d) return;
+    if (seat < 0) { d.attendOn = false; return; }
+    const sv = this.viewOf(seat), p = this.state?.seats?.[seat];
+    const base = d.basePos || d.root.position;
+    sv.group.updateMatrixWorld(true);
+    const head = sv.group.localToWorld(v3(0, 1.12, 0.05)); // 앉은 사람 얼굴 높이
+    const l = head.clone().sub(base);
+    let yaw = Math.atan2(l.x, l.z);
+    const head0 = Math.max(-1.05, Math.min(1.05, yaw)); // 고개는 이만큼까지, 나머지는 눈동자로
+    d.attendLook = { yaw: head0, eyeYaw: Math.max(-0.35, Math.min(0.35, yaw - head0)), pitch: Math.atan2(1.42 - 1.12, Math.hypot(l.x, l.z)) + 0.04 };
+    d.attendOn = true;
+    // 손짓: 딜러가 다른 일(딜링·칩 모으기·응징 등)을 하고 있지 않고, 자리비움 중인 사람이 아닐 때만
+    if (!p || p.sitOut || this.state?.paused || d.oneShot || d.grabbed || d.flinch || this.cine) return;
+    later(0.25, () => {
+      if (this.turnSeat !== seat || d.oneShot || d.grabbed) return;
+      const dir = l.clone().setY(0).normalize();
+      const x = Math.max(-0.38, Math.min(0.09, dir.x * 0.42)), z = Math.max(0.24, 0.12 + dir.z * 0.36); // 오른팔이 닿는 곳까지만 (한 걸음 옮기지 않게)
+      const out = v3(base.x + x, TABLE_Y + 0.15, base.z + z);
+      const hold = out.clone().add(v3(dir.x * 0.02, 0.02, 0.02)); // 내민 채로 살짝 '어서요' 하듯 들어 올림
+      this.dealerPath([out, hold], { dur: 1.3, lean: 0.12, curl: 0.12, roll: 2.3, minY: TABLE_Y + 0.12 });
+    });
+  }
+  // 지금 차례인 사람 칸: 그 자리 위에서 내려오는 따뜻한 불빛 (바닥 빛보다 넓고, 숨 쉬듯 밝아졌다 어두워짐)
+  updateTurnLight(dt, t) {
+    const L = this.turnLight; if (!L) return;
+    const on = this.turnSeat >= 0;
+    if (on) {
+      const sv = this.viewOf(this.turnSeat);
+      sv.group.updateMatrixWorld(true);
+      const spot = sv.group.localToWorld(v3(0, TABLE_Y, 0.5));
+      if (L.intensity < 0.05) { L.position.copy(spot).add(v3(0, 1.3, 0)); L.target.position.copy(spot); } // 꺼져 있었으면 그 자리에서 바로 켬
+      else { const k = 1 - Math.exp(-dt * 7); L.position.lerp(spot.clone().add(v3(0, 1.3, 0)), k); L.target.position.lerp(spot, k); } // 다음 사람 자리로 불빛이 미끄러져 감
+    }
+    const goal = on ? this.turnLightI * (0.82 + 0.18 * Math.sin(t * 3)) : 0;
+    L.intensity += (goal - L.intensity) * (1 - Math.exp(-dt * (on ? 6 : 4)));
   }
   dealerPalm(k = 'r') {
     const d = this.dealer;
@@ -1938,11 +1982,15 @@ export class World {
     this.dealer.update(dt, t);
     this.placeDeck();
     const prog = this.turnEnd ? Math.max(0, (this.turnEnd - Date.now()) / TURN_MS) : null;
+    let turnSeat = -1;
     for (const sv of this.seats) {
       if (sv.glowFrom && !sv.glow.visible && Date.now() >= sv.glowFrom) sv.glow.visible = true;
       sv.update(dt, t);
       if (sv.glow.visible && sv.labelPlayer) sv.updateLabel(sv.labelPlayer, true, Math.min(1, prog ?? 1));
+      if (sv.glow.visible && this.state && this.viewOf(this.state.toAct) === sv) turnSeat = this.state.toAct;
     }
+    if (turnSeat !== this.turnSeat) { this.turnSeat = turnSeat; this.onTurnSeat(turnSeat); }
+    this.updateTurnLight(dt, t);
     if (this.post) this.post = this.post.filter(f => f() !== false); // 캐릭터 자세가 정해진 뒤 따라가야 하는 것 (손에 든 무기 등)
     this.dust.rotation.y += dt * 0.02;
     if (this.cine && this.updateCine(dt)) {

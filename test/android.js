@@ -2,7 +2,7 @@
 // node test/android.js
 // - 붙여넣기·공유·QR 로 받은 글에서 초대 링크를 찾고 검사하는 규칙 (게임의 client/js/invite.js 를 그대로 씀)
 // - PC 방장 화면이 그리는 QR(client/vendor/qrcode.js)을 앱의 QR 읽기(jsQR)가 읽을 수 있는지
-// - 앱 쪽 주소 규칙(GameUrls.java)이 게임 화면 규칙과 같은지, 앱 권한이 카메라만인지
+// - 앱 쪽 주소 규칙(GameUrls.java)이 게임 화면 규칙과 같은지, 앱 권한이 인터넷·카메라·진동뿐인지
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -76,7 +76,7 @@ const ok = (c, msg) => { n++; if (c) console.log('  ✓ ' + msg); else { fails++
   ok(jsTunnel && jsTunnel === javaTunnel, `터널 주소 규칙이 게임 화면(invite.js)과 앱(GameUrls.java)에서 같음 (${jsTunnel})`);
   const manifest = fs.readFileSync(path.join(APP, 'AndroidManifest.xml'), 'utf8');
   const perms = [...manifest.matchAll(/uses-permission android:name="([^"]+)"/g)].map(m => m[1]).sort();
-  ok(JSON.stringify(perms) === JSON.stringify(['android.permission.CAMERA', 'android.permission.INTERNET']), '앱 권한은 인터넷과 카메라뿐 (마이크·위치 없음): ' + perms.join(', '));
+  ok(JSON.stringify(perms) === JSON.stringify(['android.permission.CAMERA', 'android.permission.INTERNET', 'android.permission.VIBRATE']), '앱 권한은 인터넷·카메라·진동뿐 (마이크·위치 없음): ' + perms.join(', '));
   const act = fs.readFileSync(path.join(APP, 'java/com/holdemnight/app/MainActivity.java'), 'utf8');
   ok(/RESOURCE_VIDEO_CAPTURE/.test(act) && !/RESOURCE_AUDIO_CAPTURE/.test(act), '화면이 요청해도 카메라만 허용 (마이크는 거절)');
   ok(/setWebContentsDebuggingEnabled\(BuildConfig\.DEBUG\)/.test(act), '화면 점검(디버깅)은 시험판에서만');

@@ -103,11 +103,11 @@ const isFriendHost = u => { try { const x = new URL(u); return x.protocol === 'h
 
 function hardenSession() {
   const ses = session.defaultSession;
-  // 권한: 카메라(고개로 시야 돌리기), 클립보드 쓰기(링크 복사), 전체 화면만. 마이크·위치·알림 등은 거절
+  // 권한: 카메라(고개로 시야 돌리기), 클립보드 쓰기(링크 복사), 전체 화면, 알림(다른 창을 볼 때 내 차례 알림 — 메뉴에서 끌 수 있음)만. 마이크·위치 등은 거절
   const allowed = (perm, url, details = {}) => {
     if (!(isGame(url) || isFriendHost(url))) return false;
     if (perm === 'media') return !(details.mediaTypes || []).includes('audio');
-    return ['clipboard-sanitized-write', 'fullscreen', 'pointerLock'].includes(perm);
+    return ['clipboard-sanitized-write', 'fullscreen', 'pointerLock', 'notifications'].includes(perm);
   };
   ses.setPermissionRequestHandler((wc, perm, cb, details) => cb(allowed(perm, details.requestingUrl || wc.getURL(), details)));
   ses.setPermissionCheckHandler((wc, perm, origin, details) => allowed(perm, origin || details?.requestingUrl || '', details?.mediaType ? { mediaTypes: [details.mediaType] } : {}));
@@ -121,6 +121,9 @@ function createWindow() {
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false },
   });
   win.once('ready-to-show', () => win.show());
+  // 다른 창을 보는 중 내 차례가 오면 게임 화면이 탭 제목을 '🔔 내 차례예요!'로 깜빡임 → 작업 표시줄의 앱도 깜빡이게 (창으로 돌아오면 멈춤)
+  win.on('page-title-updated', (e, t) => { if (/^(🔔|⏰)/.test(t) && !win.isFocused()) win.flashFrame(true); });
+  win.on('focus', () => win.flashFrame(false));
   const wc = win.webContents;
   // 새 창은 열지 않고 http(s) 링크는 평소 브라우저로
   wc.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });

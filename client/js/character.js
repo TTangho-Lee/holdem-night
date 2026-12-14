@@ -336,15 +336,18 @@ export class Character {
   // ---------- 포즈 ----------
   idlePose(t) {
     const br = Math.sin(t * 1.4 + this.seed) * 0.014; // 호흡
+    // 딜러: 지금 차례인 사람을 쳐다봄 (attendW 0→1 로 천천히 고개를 돌림). 그동안 테이블을 둘러보는 움직임은 아주 작게
+    const aw = this.attendW || 0, at = this.attendLook;
+    const dSway = this.dealer ? (0.35 * Math.sin(t * 0.21 + this.seed) + 0.12 * Math.sin(t * 0.53)) * (1 - 0.85 * aw) : 0;
     const sway = Math.sin(t * 0.37 + this.seed * 2) * 0.012 + Math.sin(t * 0.83 + this.seed) * 0.005; // 손이 가만히 굳어 있지 않게
     const fid = Math.sin(t * 0.6 + this.seed * 3); // 손가락 꼼지락
     return {
       lean: 0.12 + br + (this.dealer ? 0.04 * Math.sin(t * 0.31 + 1) : 0),
-      headPitch: (this.isSelf ? 0.42 : 0.18) + this.look.pitch,
+      headPitch: (this.isSelf ? 0.42 : 0.18) + this.look.pitch + (at ? (at.pitch - 0.18) * aw : 0),
       // 딜러는 가만히 굳어 있지 않게 천천히 테이블을 둘러보고 몸무게를 옮김
-      headYaw: this.look.yaw + (this.baseYaw || 0) + (this.dealer ? 0.35 * Math.sin(t * 0.21 + this.seed) + 0.12 * Math.sin(t * 0.53) : this.isSelf ? 0 : 0.14 * Math.sin(t * 0.17 + this.seed)),
+      headYaw: this.look.yaw + (this.baseYaw || 0) + (this.dealer ? dSway + (at ? at.yaw * aw : 0) : this.isSelf ? 0 : 0.14 * Math.sin(t * 0.17 + this.seed)),
       headRoll: Math.sin(t * 0.5 + this.seed) * 0.03,
-      eyeYaw: this.gaze.yaw, eyePitch: this.gaze.pitch,
+      eyeYaw: this.gaze.yaw + (at ? at.eyeYaw * aw : 0), eyePitch: this.gaze.pitch,
       rH: this.rest.r.clone().add(v3(sway, Math.max(0, Math.sin(t * 0.29 + this.seed)) * 0.012, Math.sin(t * 0.47 + this.seed) * 0.01)),
       lH: this.rest.l.clone().add(v3(-sway, Math.max(0, Math.sin(t * 0.31 + this.seed * 1.7)) * 0.012, Math.sin(t * 0.41 + this.seed * 2) * 0.01)),
       rPitch: 0, lPitch: this.dealer ? -0.15 : 0, rRoll: 0, lRoll: this.dealer ? (this.deckRoll ?? 2.6) * (1 - (this.noDeck || 0)) + 0.4 * (this.noDeck || 0) : 0, // 딜러 왼손: 손바닥을 위로 돌려 덱을 받치고 손가락이 덱 옆을 감쌈 // 딜러 왼손은 덱을 쥐도록 손바닥을 안쪽·위로
@@ -439,6 +442,7 @@ export class Character {
       if (v) { this.look.yaw = v.yaw; this.look.pitch = v.pitch; this.gaze.yaw = v.eyeYaw; this.gaze.pitch = v.eyePitch; }
     }
     this.updateFace(dt, t);
+    if (this.dealer) this.attendW = Math.max(0, Math.min(1, (this.attendW || 0) + (this.attendLook && this.attendOn ? dt * 2.2 : -dt * 1.5)));
     const P = this.idlePose(t);
     const H = this.held;
     if (H.tap && !H.peek) {
@@ -675,7 +679,7 @@ export class Character {
           P[k + 'H'] = lerpV(all[i], all[i + 1], easeIO(f - i));
           if (ex.shift) { const e = Math.sin(Math.min(1, u * 1.15) * Math.PI) ** 0.5; P.shiftX = ex.shift * e; P[k + 'H'].x -= P.shiftX; } // 몸을 옆으로 옮긴 만큼 (경로는 원래 자리 기준)
           P[k + 'Curl'] = ex.curl ?? 0.3;
-          if (ex.roll) P[k + 'Roll'] = ex.roll * (k === 'r' ? -1 : 1);
+          if (ex.roll) P[k + 'Roll'] = ex.roll * (k === 'r' ? -1 : 1) * (ex.rollIn ? Math.sin(Math.min(1, u * 1.25) * Math.PI) : 1); // rollIn: 뻗는 동안만 손목을 돌렸다가 돌아올 땐 원래대로
         }
         P.lean += (ex.lean ?? 0.25) * Math.sin(u * Math.PI);
         if (ex.look) P.headPitch += ex.look * Math.sin(u * Math.PI);

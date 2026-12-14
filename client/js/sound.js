@@ -98,6 +98,8 @@ export const sfx = {
   },
   knock(delay = 0) { try { tone(110, 0.12, 0.4, delay); noise(0.05, { freq: 600, q: 1, gain: 0.25, delay, decay: 0.015 }); } catch (e) {} },
   turn() { try { tone(880, 0.15, 0.08); tone(1320, 0.2, 0.06, 0.1); } catch (e) {} },
+  // 남은 시간 10초 경고: 차례 알림(띵)보다 낮고 짧게 두 번 '똑똑'
+  warn() { try { tone(660, 0.1, 0.1, 0, 'triangle'); tone(660, 0.1, 0.1, 0.16, 'triangle'); } catch (e) {} },
   win() { try { [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.3, 0.07, i * 0.09, 'triangle')); } catch (e) {} },
   tap(delay = 0) { try { tone(180, 0.05, 0.12, delay); } catch (e) {} },
   gulp(delay = 0) { try { tone(140, 0.12, 0.15, delay, 'triangle'); tone(120, 0.12, 0.12, delay + 0.25, 'triangle'); } catch (e) {} },

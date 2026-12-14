@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
@@ -12,6 +13,8 @@ import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
@@ -19,6 +22,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.ConsoleMessage;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
@@ -94,6 +98,39 @@ public class MainActivity extends Activity {
         s.setUserAgentString(s.getUserAgentString() + " HoldemNightApp/" + BuildConfig.VERSION_NAME);
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new Chrome());
+        web.addJavascriptInterface(new Haptics(this), "HoldemHaptics"); // 내 차례 진동 (게임 메뉴에서 끌 수 있음)
+    }
+
+    /**
+     * 게임 화면이 내 차례에 폰을 짧게 진동시킴: window.HoldemHaptics.vibrate("70,60,70") (진동·쉼·진동 ms).
+     * WebView 의 navigator.vibrate 는 기기·버전에 따라 조용히 안 될 때가 있어 앱이 직접 진동함.
+     * 할 수 있는 건 짧은 진동뿐 (한 번에 5칸, 칸마다 0.3초까지).
+     */
+    static final class Haptics {
+        private final Vibrator vib;
+        @SuppressWarnings("deprecation")
+        Haptics(Context c) { vib = (Vibrator) c.getApplicationContext().getSystemService(Context.VIBRATOR_SERVICE); }
+
+        @JavascriptInterface
+        @SuppressWarnings("deprecation")
+        public void vibrate(String pattern) {
+            if (vib == null || !vib.hasVibrator() || pattern == null || pattern.length() > 40) return;
+            String[] parts = pattern.split(",");
+            if (parts.length == 0 || parts.length > 5) return;
+            long[] p = new long[parts.length + 1]; // 맨 앞은 기다림 0
+            long total = 0;
+            try {
+                for (int i = 0; i < parts.length; i++) {
+                    long v = Math.max(0, Math.min(300, Long.parseLong(parts[i].trim())));
+                    p[i + 1] = v; total += v;
+                }
+            } catch (NumberFormatException e) { return; }
+            if (total <= 0) return;
+            try {
+                if (Build.VERSION.SDK_INT >= 26) vib.vibrate(VibrationEffect.createWaveform(p, -1));
+                else vib.vibrate(p, -1);
+            } catch (RuntimeException e) { Log.w(TAG, "진동 실패", e); }
+        }
     }
 
     // ---------- 시작 화면과 공유받은 링크 ----------

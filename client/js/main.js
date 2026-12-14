@@ -11,6 +11,7 @@ import { isAndroidBrowser, openInApp, autoOpen, appMissing } from './openapp.js'
 import { packFace } from './face-core.js';
 import { cleanMade } from './makechar-core.js';
 import { PreAction, roundKey, stamp } from './preact.js';
+import { TurnAlert, WARN_MS } from './turnalert.js';
 
 const $ = s => document.querySelector(s);
 const world = new World($('#c'));
@@ -26,6 +27,8 @@ window.__world = world;
 const socket = connect({ pv: PROTOCOL, app: APP_VERSION });
 if (new URLSearchParams(location.search).has('rec')) window.__socket = socket; // 검수 녹화용(이벤트를 월드 시간에 맞춰 전달)
 let stateAt = 0, state = null, mySeat = -1, pendingDeal = false, muted = false;
+const lsStore = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
+const turnAlert = new TurnAlert({ sfx, store: lsStore });
 
 // ---------- 루프 ----------
 // 느린 폰 감지: 게임 화면에서 20초 동안 평균 프레임이 낮으면 화질 '낮음'을 권함 (한 번만)
@@ -360,7 +363,9 @@ socket.on('state', st => {
   world.applyState(st);
   if (newHand && pendingDeal) { pendingDeal = false; world.dealAnim(st); }
   if (st.toAct === mySeat && (!prev || prev.toAct !== mySeat)) setTimeout(() => {
-    sfx.turn(); navigator.vibrate?.(80);
+    if (state?.toAct !== mySeat) return; // 딜링 연출 사이에 차례가 넘어갔으면 알리지 않음
+    const me = state.seats[mySeat];
+    if (!me?.sitOut) turnAlert.start({ leftMs: world.turnEnd ? world.turnEnd - Date.now() : 30000, body: myTurnBody(state) });
     // 핸드 기록 창은 화면 전체(동작 버튼 포함)를 덮음 → 내 차례가 오면 닫고 알림 (예전엔 기록을 읽다 차례를 놓쳐 시간 초과)
     if (!$('#histPanel').classList.contains('hidden') && state?.toAct === mySeat) { $('#histClose').click(); toast('내 차례예요', true); }
   }, st.readyIn || 0);
@@ -561,7 +566,22 @@ socket.on('hello', h => {
   setNet(h);
 });
 socket.on('connect_error', e => { if (e?.data?.code === 'version') showVersion(e.data.server); });
-$('#soundBtn').onclick = () => { muted = !muted; $('#soundBtn').textContent = muted ? '🔇 소리 꺼짐' : '🔊 소리 켜짐'; Object.keys(sfx).forEach(k => { if (!sfx['_' + k]) sfx['_' + k] = sfx[k]; sfx[k] = muted ? () => {} : sfx['_' + k]; }); };
+// 소리·진동·다른 창 알림 (메뉴): 이 기기에 저장
+function setMuted(on) { muted = on; $('#soundBtn').textContent = muted ? '🔇 소리 꺼짐' : '🔊 소리 켜짐'; Object.keys(sfx).forEach(k => { if (k[0] === '_') return; if (!sfx['_' + k]) sfx['_' + k] = sfx[k]; sfx[k] = muted ? () => {} : sfx['_' + k]; }); }
+$('#soundBtn').onclick = () => { setMuted(!muted); lsStore.set('hn_muted', muted ? '1' : '0'); };
+if (lsStore.get('hn_muted') === '1') setMuted(true);
+const vibTxt = () => ($('#vibBtn').textContent = turnAlert.vib ? '📳 차례 진동 켜짐' : '📴 차례 진동 꺼짐');
+$('#vibBtn').classList.toggle('hidden', !turnAlert.canVibrate);
+vibTxt();
+$('#vibBtn').onclick = () => { turnAlert.setVibrate(!turnAlert.vib); vibTxt(); };
+const notifyTxt = () => ($('#notifyBtn').textContent = turnAlert.notify ? '🔔 다른 창일 때 차례 알림 켜짐' : '🔕 다른 창일 때 차례 알림 꺼짐');
+$('#notifyBtn').classList.toggle('hidden', !turnAlert.canNotify);
+notifyTxt();
+$('#notifyBtn').onclick = async () => {
+  const want = !turnAlert.notify, on = await turnAlert.setNotify(want);
+  notifyTxt();
+  if (want && !on) toast('알림이 막혀 있어요. 브라우저 주소창 왼쪽 자물쇠에서 알림을 허용해 주세요', true);
+};
 $('#startBtn').onclick = () => socket.emit('start');
 $('#inviteBtn').onclick = openInvite;
 $('#rebuyBtn').onclick = () => socket.emit('rebuy');
@@ -662,11 +682,13 @@ function updateHud() {
   const betting = ['preflop', 'flop', 'turn', 'river'].includes(st.stage);
   const inHand = me && me.inHand && !me.folded && !me.allIn && betting;
   $('#actionPanel').classList.toggle('hidden', !inHand);
+  if (!inHand) syncTurnGlow();
   if (!inHand) { $('#foldAsk').classList.add('hidden'); setPre(null); $('#raisePanel').classList.add('hidden'); return; }
   const c = myCtx();
   const myTurn = st.toAct === mySeat && Date.now() >= readyAt - 100 && !st.paused && cardsOk();
   if (!myTurn) $('#foldAsk').classList.add('hidden');
   $('#actionPanel').classList.toggle('myturn', myTurn);
+  syncTurnGlow();
   // 내 차례가 아닐 땐 '체크 or 폴드' 예약만, 내 차례엔 액션 버튼만
   $('#preRow').classList.toggle('hidden', myTurn);
   document.querySelector('#actionPanel .btns').classList.toggle('hidden', !myTurn);
@@ -800,13 +822,31 @@ window.addEventListener('keydown', e => {
   else if (k === 'r' && enabled('#raiseBtn')) $('#raiseBtn').click();
   else if (k === 'enter' && !$('#raisePanel').classList.contains('hidden')) $('#raiseGo').click();
 });
-// 내 차례 남은 시간 바
+// 내 차례 남은 시간 바 + 차례 알림 (10초 남으면 빨갛게·경고음 한 번, 차례가 끝나면 탭 제목 깜빡임·알림 정리)
 setInterval(() => {
   const bar = $('#myTimer');
   const on = state && state.toAct === mySeat && world.turnEnd && Date.now() >= readyAt;
   bar.classList.toggle('hidden', !on);
-  if (on) { const left = Math.max(0, world.turnEnd - Date.now()); bar.firstElementChild.style.width = Math.min(100, left / 300) + '%'; bar.classList.toggle('low', left < 8000); }
+  let low = false;
+  if (on) { const left = Math.max(0, world.turnEnd - Date.now()); bar.firstElementChild.style.width = Math.min(100, left / 300) + '%'; low = left < WARN_MS; turnAlert.tick(left); }
+  else if (!(state && state.toAct === mySeat)) turnAlert.stop();
+  bar.classList.toggle('low', low);
+  $('#turnTxt').classList.toggle('low', low);
+  syncTurnGlow(low);
 }, 200);
+// 화면 테두리 빛: 동작 버튼을 누를 수 있는 동안 화면 가장자리가 은은하게 빛남 (10초 남으면 빨갛게)
+function syncTurnGlow(low) {
+  const on = !!state && state.toAct === mySeat && $('#actionPanel').classList.contains('myturn') && !$('#actionPanel').classList.contains('hidden');
+  const g = $('#turnGlow');
+  g.classList.toggle('on', on);
+  if (low != null) g.classList.toggle('low', on && low);
+}
+// 다른 창일 때 뜨는 알림 글: 낼 돈
+function myTurnBody(st) {
+  const me = st.seats[mySeat]; if (!me) return '';
+  const toCall = Math.min(Math.max(0, st.currentBet - me.bet), me.chips);
+  return (toCall > 0 ? `콜 ${toCall.toLocaleString()}` : '체크할 수 있어요') + ` · 팟 ${(st.pot || 0).toLocaleString()}`;
+}
 // 일시정지 안내: 쇼다운 공개 카드가 테이블에 있는 동안은 띄우지 않음 (예전엔 테이블 가운데에서 보드·공개 카드를 덮음)
 // 세로 화면: 공개 패널이 길어지면(여러 명 공개) 옆자리에서 보는 보드 카드를 덮음 → 보드 위로 끌어올림 (자리 막대 아래까지만)
 function placeShowPanel() {

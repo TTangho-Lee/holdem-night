@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 게임 안 "카메라로 고개·눈·표정"과 QR 찍기에만 씀. 마이크 권한은 없음 -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 내 차례 알림 진동 (게임 화면의 navigator.vibrate). 묻지 않는 권한이고, 게임 메뉴에서 끌 수 있음 -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
