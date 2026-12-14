@@ -101,6 +101,38 @@ async function tap(match, ms = 25000) {
   return null;
 }
 
+// uiautomator 가 게임 화면(WebView) 위에서 "null root node" 로 자주 실패해서,
+// 창 목록(dumpsys window)에서 우리 앱의 작은 창(확인 창)의 테두리를 찾아 단추 자리를 누름
+function focusName() {
+  try { return (adb('shell', 'dumpsys', 'window').match(/mCurrentFocus=Window\{[^}]*\}/) || [''])[0]; } catch (e) { return ''; }
+}
+function appDialogFrame() {
+  let out = '';
+  try { out = adb('shell', 'dumpsys', 'window', 'windows'); } catch (e) { return null; }
+  const blocks = out.split(/\n(?=  Window #)/).filter(b => /com\.holdemnight\.app/.test(b.split('\n')[0]));
+  for (const b of blocks) {
+    const m = b.match(/(?:^|[\s(])(?:mFrame|frame)=\[(\d+),(\d+)\]\[(\d+),(\d+)\]/m);
+    if (!m) continue;
+    const [l, t, r, bt] = m.slice(1).map(Number);
+    if (l > 0 && r - l < 1080 && bt - t < 1600) return { l, t, r, b: bt };
+  }
+  return null;
+}
+async function tapAppDialogAllow(ms = 25000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const f = appDialogFrame();
+    if (f) {
+      // 단추 줄은 창 아래쪽, "허용"(긍정 단추)은 오른쪽 끝 (화면 사진 기준)
+      adb('shell', 'input', 'tap', String(f.r - 114), String(f.b - 80));
+      await sleep(1500);
+      if (!appDialogFrame()) return '허용 (창 테두리 ' + [f.l, f.t, f.r, f.b].join(',') + ')';
+    }
+    await sleep(1000);
+  }
+  return null;
+}
+
 function saveLogs() {
   try { fs.writeFileSync(path.join(OUT, 'crash.txt'), adb('logcat', '-d', '-b', 'crash')); } catch (e) {}
   try {
@@ -183,11 +215,28 @@ async function until(fn, ms) { const end = Date.now() + ms; while (Date.now() < 
     const modal = await evaluate(visible('#camModal'));
     if (modal) { await evaluate(`document.querySelector('#camYes').click(); true`); }
     note('게임의 카메라 안내 창: ' + (modal ? '나옴 → 카메라 켜기 누름' : '안 나옴 (바로 켜짐)'));
-    const t1 = await tap(n => n.text === '허용' || n.id === 'android:id/button1');
+    await sleep(1500);
+    note('지금 앞에 있는 창: ' + focusName());
+    const t1 = await tapAppDialogAllow();
+    if (!t1) {
+      try {
+        const out = adb('shell', 'dumpsys', 'window', 'windows');
+        fs.writeFileSync(path.join(OUT, 'windows.txt'), out);
+      } catch (e) {}
+    }
     shot('앱_카메라_확인창_뒤');
     ok(!!t1, '앱이 서버 주소를 보여 주며 카메라 허용을 물음 → 허용', t1 || '창을 못 찾음');
     const t2 = await tap(n => /permission_allow_foreground_only_button|permission_allow_button/.test(n.id) || /While using the app|앱 사용 중에만 허용|Allow/.test(n.text));
-    ok(!!t2, '안드로이드 카메라 권한 창 → 허용', t2 || '창을 못 찾음');
+    ok(!!t2, '안드로이드 카메라 권한 창 → 허용', t2 || '창을 못 찾음 / ' + focusName());
+    if (!t2) {
+      // 시스템 권한 창을 못 누른 경우: 권한을 직접 주고 카메라를 다시 켜서, 앱 안에서 카메라 자체가 되는지는 따로 봄
+      try { adb('shell', 'input', 'keyevent', 'KEYCODE_BACK'); } catch (e) {}
+      await sleep(1500);
+      try { adb('shell', 'pm', 'grant', PKG, 'android.permission.CAMERA'); note('권한 창 대신 권한을 직접 주고 카메라 다시 켬'); } catch (e) {}
+      await evaluate(`document.querySelector('#camBtn').click(); true`).catch(() => {});
+      await sleep(1500);
+      if (await evaluate(visible('#camModal')).catch(() => false)) await evaluate(`document.querySelector('#camYes').click(); true`).catch(() => {});
+    }
     const camState = await waitFor(`(() => { const t = document.querySelector('#camTxt')?.textContent || ''; return /찾는 중|정면|카메라:/.test(t) ? t : '' })()`, 90000);
     if (!camState) note('카메라 상태 글: ' + await evaluate(`(document.querySelector('#camTxt')?.textContent || '') + ' / 알림: ' + [...document.querySelectorAll('#toast div')].map(d => d.textContent).join(' | ')`).catch(() => '?'));
     const video = await evaluate(`(() => { const v = [...document.querySelectorAll('video')].find(v => v.videoWidth); return v ? v.videoWidth + 'x' + v.videoHeight : '' })()`).catch(() => '');
