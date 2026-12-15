@@ -266,7 +266,7 @@ async function until(fn, ms) { const end = Date.now() + ms; while (Date.now() < 
     shot('뒤로가기_두번_처음화면');
     ok(!!home, '뒤로 가기 두 번 → 처음 화면');
   } else {
-    adb('shell', 'am', 'start', '-W', '-n', `${PKG}/.MainActivity`);
+    adb('shell', 'am', 'start', '-W', '-n', `${PKG}/.MainActivity`, '--ez', 'hn_no_auto', 'true'); // 진짜 집 서버(고정 링크)로 가지 않게
   }
 
   // ---------- 3. 같은 와이파이 주소(http)를 붙여 넣어 입장 ----------
@@ -274,7 +274,7 @@ async function until(fn, ms) { const end = Date.now() + ms; while (Date.now() < 
   if (!(await waitFor(`location.host === 'appassets.androidplatform.net' && !!document.querySelector('#linkIn')`, 15000))) {
     note('처음 화면이 아니라서 앱을 다시 켬: ' + await pageText());
     adb('shell', 'am', 'force-stop', PKG);
-    adb('shell', 'am', 'start', '-W', '-n', `${PKG}/.MainActivity`);
+    adb('shell', 'am', 'start', '-W', '-n', `${PKG}/.MainActivity`, '--ez', 'hn_no_auto', 'true'); // 진짜 집 서버(고정 링크)로 가지 않게
     await waitFor(`location.host === 'appassets.androidplatform.net' && !!document.querySelector('#linkIn')`, 30000);
   }
   shot('처음_화면');

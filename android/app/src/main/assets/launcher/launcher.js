@@ -30,6 +30,7 @@ function go(r) {
 }
 
 function tryText(text, from) {
+  stopAuto(); // 직접 넣은 링크가 먼저
   const r = pickLink(text);
   if (r.ok) { go(r); return true; }
   if (from !== 'scan') showErr(ERR_TEXT[r.error] || ERR_TEXT.bad);
@@ -99,20 +100,22 @@ const BOARD_ERR = {
   unset: '고정 링크가 아직 집 서버와 연결되지 않았어요. 방장에게 알려 주세요',
 };
 // 집 서버에 들어가는 중·다시 시도하는 중 안내 (그만하기를 누르면 이 화면에 머묾)
-let autoTimer = 0;
+let autoTimer = 0, autoGen = 0; // autoGen: 그만하기·다른 링크로 들어가기를 누르면 올라감 → 읽는 중이던 자동 연결은 버림
 function showAuto(text) {
   $('#autoTxt').textContent = text || '';
   $('#autoBox').classList.toggle('hidden', !text);
 }
-function stopAuto() { clearTimeout(autoTimer); autoTimer = 0; ssSet(AUTO_KEY, null); showAuto(''); }
+function stopAuto() { autoGen++; clearTimeout(autoTimer); autoTimer = 0; ssSet(AUTO_KEY, null); showAuto(''); }
 const offText = label => `집 서버가 꺼져 있어요${label ? ` (${label})` : ''}. 집 PC가 켜져 있고 서버가 돌고 있는지 확인해 주세요`;
 // room: 고정 링크의 방 링크였으면 { room, token } → 지금 주소의 그 방으로
 // auto: 앱을 켜자마자 들어가는 중 (집 서버를 아무것도 정하지 않았으면 조용히 이 화면) · retry: 같은 주소로 다시 시도
 async function openBoard(failedHost, room, { auto = false, retry = false } = {}) {
   showErr('');
   if (auto) showAuto('집 서버에 연결하는 중…');
+  const gen = autoGen;
   $('#boardBtn').disabled = true; $('#boardBtn').textContent = '새 주소 확인 중…';
   const r = await readBoard();
+  if (gen !== autoGen) { $('#boardBtn').disabled = false; $('#boardBtn').textContent = '집 서버로 들어가기'; showBoard(); return false; } // 기다리는 동안 그만하기·다른 링크를 누름
   $('#boardBtn').disabled = false; $('#boardBtn').textContent = '집 서버로 들어가기';
   showBoard();
   if (r.error) {
@@ -138,7 +141,7 @@ function readHash() {
   if (location.hash.length < 2) return;
   const p = new URLSearchParams(location.hash.slice(1));
   history.replaceState(null, '', location.pathname);
-  if (p.has('open')) { stopAuto(); $('#linkIn').value = p.get('open'); tryText(p.get('open')); return; }
+  if (p.has('open')) { $('#linkIn').value = p.get('open'); tryText(p.get('open')); return; }
   // 링크 없이 앱을 켬 → 집 서버로 바로 (저장한 알림판, 없으면 앱에 들어 있는 집 서버)
   if (p.get('auto') === '1') { ssSet(AUTO_KEY, null); openBoard(null, null, { auto: true }); return; }
   if (p.get('err') === 'load') {
@@ -176,6 +179,7 @@ function stopScan() {
 }
 
 async function startScan() {
+  stopAuto();
   showErr('');
   if (!navigator.mediaDevices?.getUserMedia || typeof window.jsQR !== 'function') { showErr('이 기기에서는 QR을 찍을 수 없어요. 링크를 붙여 넣어 주세요'); return; }
   try {

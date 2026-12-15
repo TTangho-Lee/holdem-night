@@ -88,7 +88,7 @@ const err = status => Object.assign(new Error(String(status)), { status });
 
   console.log('안드로이드 앱: 켜자마자 집 서버로');
   const act = read('android/app/src/main/java/com/holdemnight/app/MainActivity.java');
-  ok(/if \(link != null\) openLauncher\(link, null\);\s*else web\.loadUrl\(GameUrls\.LAUNCHER_URL \+ "#auto=1"\);/.test(act), '링크 없이 켜면 시작 화면을 #auto=1 로 (공유받은 링크가 있으면 그 링크부터)');
+  ok(/if \(link != null\) openLauncher\(link, null\);[\s\S]{0,260}else web\.loadUrl\(GameUrls\.LAUNCHER_URL \+ "#auto=1"\);/.test(act), '링크 없이 켜면 시작 화면을 #auto=1 로 (공유받은 링크가 있으면 그 링크부터)');
   ok(/openLauncher\(null, GameUrls\.label\(s\), res\.getStatusCode\(\)\)/.test(act), '터널이 오류 화면을 보내면 그 번호를 시작 화면에 알림 (서버가 꺼짐)');
   const L = read('android/app/src/main/assets/launcher/launcher.js');
   ok(/import \{ HOME_BOARD \} from '\.\/home-config\.js'/.test(L) && /let id = saved \|\| PAGES_HOME/.test(L), '저장한 알림판이 없으면 앱에 들어 있는 집 서버(고정 링크 → 넣어 둔 번호)');
@@ -97,6 +97,8 @@ const err = status => Object.assign(new Error(String(status)), { status });
   ok(/host === lsGet\(BOARD_HOST_KEY\)/.test(L), '알림판으로 들어간 집 서버가 안 열릴 때만 알림판을 다시 봄 (친구 방 링크가 안 열린다고 집 서버로 끌고 가지 않음)');
   const html = read('android/app/src/main/assets/launcher/index.html');
   ok(html.includes('id="autoBox"') && html.includes('id="autoStop"') && html.includes('id="boardName"'), '시작 화면에 연결 중 안내와 그만하기 버튼');
+  ok(/function stopAuto\(\) \{ autoGen\+\+/.test(L) && /if \(gen !== autoGen\)/.test(L) && /function tryText\(text, from\) \{\n  stopAuto\(\)/.test(L) && /async function startScan\(\) \{\n  stopAuto\(\)/.test(L), '연결 중에 그만하기·다른 링크·QR 찍기를 누르면 읽는 중이던 자동 연결은 버림');
+  ok(/getBooleanExtra\(NO_AUTO, false\)/.test(act) && /'--ez', 'hn_no_auto', 'true'/.test(read('android/scripts/emulator-check.cjs')), '에뮬레이터 확인은 진짜 집 서버로 가지 않고 시작 화면에서');
   ok(/script-src 'self'/.test(html), 'home-config.js 는 앱 안 파일이라 지금 보안 설정 그대로 읽힘');
 
   fs.rmSync(tmp, { recursive: true, force: true });
