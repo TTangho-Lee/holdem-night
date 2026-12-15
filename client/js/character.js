@@ -203,10 +203,7 @@ export class Character {
     }
     this.headParts.add(mouth);
     if (dealer) {
-      const hm = mat('#1c120c', 0.95);
-      const hair = new THREE.Mesh(new THREE.SphereGeometry(0.155, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), hm);
-      hair.position.y = 0.155; hair.scale.set(0.98, 1.05, 1.04); hair.rotation.x = -0.2;
-      this.headParts.add(hair);
+      this.addMadeHair({ h: '#3b2416', l: 2 }); // 딜러(화질 낮음): 실사 딜러처럼 어깨까지 오는 짙은 갈색 긴 머리
       const bow = new THREE.Group();
       for (const sx of [-1, 1]) {
         const w = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.05, 4), mat('#111'));
@@ -397,7 +394,18 @@ export class Character {
       this.faceW = Math.min(1, (this.faceW || 0) + dt / 0.25);
       this.faceLast = tgt;
     } else this.faceW = Math.max(0, (this.faceW || 0) - dt / 0.4);
-    if (!this.faceW) { this.face = null; return; }
+    if (!this.faceW) {
+      // 딜러: 웹캠이 없으니 늘 살짝 웃는 얼굴에 몇 초마다 눈을 깜빡임 (실사·도형 둘 다)
+      if (this.dealer) {
+        this.dBlink = (this.dBlink ?? 3) - dt;
+        if (this.dBlink < -0.16) this.dBlink = 2.2 + Math.random() * 3.5;
+        const b = this.dBlink < 0 ? Math.sin(Math.PI * Math.min(1, -this.dBlink / 0.16)) : 0;
+        const o = this.face || {};
+        o.jaw = 0; o.frown = 0; o.pucker = 0; o.brow = 0.08; o.smile = 0.42 + 0.08 * Math.sin(t * 0.4); o.blinkL = b; o.blinkR = b;
+        this.face = o; return;
+      }
+      this.face = null; return;
+    }
     const src = this.faceLast, w = this.faceW, o = this.face || {};
     for (const key of FACE_KEYS) o[key] = (src[key] || 0) * w;
     this.face = o;
