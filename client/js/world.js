@@ -412,6 +412,7 @@ class SeatView {
   stackWorld() { return this.local(this.stackLocal); }
   betWorld() { return this.local(SEAT.bet); }
   buttonWorld() { return this.local(SEAT.button).add(v3(0, 0.006, 0)); }
+  buttonYaw() { return this.yaw - Math.PI / 2; } // DEALER 글자가 그 자리 사람 쪽에서 바로 읽히게
   cardSpot(i) {
     // 두 장을 살짝 어긋나게 겹쳐 둠 (위 카드가 왼쪽·바깥쪽으로)
     const ph = SEAT.cardYaw, ox = i ? -0.034 : 0, oz = i ? -0.003 : 0; // 위 카드는 오른쪽으로 1/3쯤 어긋나게
@@ -1270,7 +1271,7 @@ export class World {
     // 딜러 버튼 (새 핸드가 아닐 때는 바로)
     if (st.dealer >= 0 && st.seats[st.dealer] && !newHand) {
       const pos = this.viewOf(st.dealer).buttonWorld();
-      this.dealerBtn.visible = true; this.dealerBtn.position.copy(pos);
+      this.dealerBtn.visible = true; this.dealerBtn.position.copy(pos); this.dealerBtn.rotation.y = this.viewOf(st.dealer).buttonYaw();
     }
     this.attachCamera();
   }
@@ -1315,11 +1316,14 @@ export class World {
     const sh = wclock < (this.collectUntil || 0) ? this.collectUntil - wclock + 0.1 : this.collectCards();
     // 2) 딜러 버튼 이동
     const to = this.viewOf(st.dealer).buttonWorld();
-    if (!this.dealerBtn.visible) { this.dealerBtn.visible = true; this.dealerBtn.position.copy(to); }
+    const toYaw = this.viewOf(st.dealer).buttonYaw();
+    if (!this.dealerBtn.visible) { this.dealerBtn.visible = true; this.dealerBtn.position.copy(to); this.dealerBtn.rotation.y = toYaw; }
     else if (this.dealerBtn.position.distanceTo(to) > 0.01) {
       const from = this.dealerBtn.position.clone();
       this.dealerPath([from.clone().add(v3(0, 0.02, 0)), to.clone().add(v3(0, 0.02, 0))], { dur: 1.0, delay: sh + 0.45, lean: 0.4 });
       movePile(this.dealerBtn, to, 0.6, sh + 0.75, 0.01);
+      const y0 = this.dealerBtn.rotation.y, dy = Math.atan2(Math.sin(toYaw - y0), Math.cos(toYaw - y0));
+      anim(0.6, sh + 0.75, u => { this.dealerBtn.rotation.y = y0 + dy * ease(u); });
     }
     // 3) 딜링: 스몰블라인드부터 시계방향으로 한 장씩, 두 바퀴
     const order = [];
