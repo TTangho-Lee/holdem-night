@@ -117,7 +117,35 @@ function ringParam(x, y) {
   const f = Math.atan2(y, x + A);
   return 4 * A + Math.PI * RO + RO * (f > 0 ? f - Math.PI / 2 : f + Math.PI * 1.5);
 }
+// 넓이가 0인 삼각형(점 세 개가 한 줄) 빼기: 딜러 쪽에서 음료 칸이 폭 0으로 끝나는 곳에 생김.
+// 이런 삼각형은 법선이 (0,0,0)이라, 화면에서 비스듬히 한 줄로 그려지는 순간 셰이더가 0 벡터를 정규화해 NaN 픽셀이 됨
+// → 화질 높음의 빛번짐(bloom)이 NaN을 크게 번지게 해서 9·1번 자리에서 딜러 쪽을 볼 때 화면이 깜빡였음
+function dropFlatTris(g) {
+  const pos = g.attributes.position, nor = g.attributes.normal, n = pos.count;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const keep = new Uint8Array(n / 3);
+  let kept = 0;
+  for (let t = 0; t < n / 3; t++) {
+    a.fromBufferAttribute(pos, t * 3); b.fromBufferAttribute(pos, t * 3 + 1).sub(a); c.fromBufferAttribute(pos, t * 3 + 2).sub(a);
+    let ok = b.cross(c).lengthSq() > 1e-16;
+    if (ok && nor) for (let k = 0; k < 3; k++) if (Math.abs(nor.getX(t * 3 + k)) + Math.abs(nor.getY(t * 3 + k)) + Math.abs(nor.getZ(t * 3 + k)) < 1e-6) ok = false;
+    if (ok) { keep[t] = 1; kept++; }
+  }
+  if (kept * 3 === n) return g;
+  for (const name of Object.keys(g.attributes)) {
+    const at = g.attributes[name], sz = at.itemSize, src = at.array, dst = new src.constructor(kept * 3 * sz);
+    let o = 0;
+    for (let t = 0; t < n / 3; t++) if (keep[t]) { dst.set(src.subarray(t * 3 * sz, (t + 1) * 3 * sz), o); o += 3 * sz; }
+    g.setAttribute(name, new THREE.BufferAttribute(dst, sz, at.normalized));
+  }
+  // 재질 묶음(그룹) 범위도 남은 삼각형 기준으로
+  const before = new Uint32Array(n / 3 + 1); for (let t = 0; t < n / 3; t++) before[t + 1] = before[t] + keep[t];
+  const groups = g.groups.map(gr => ({ start: before[gr.start / 3] * 3, count: (before[(gr.start + gr.count) / 3] - before[gr.start / 3]) * 3, materialIndex: gr.materialIndex }));
+  g.clearGroups(); for (const gr of groups) if (gr.count) g.addGroup(gr.start, gr.count, gr.materialIndex);
+  return g;
+}
 function ringFinish(g, rep) {
+  dropFlatTris(g);
   const pos = g.attributes.position, nor = g.attributes.normal, uv = g.attributes.uv;
   const N = Math.max(1, Math.round(RING_P * rep)); // 정수 번 반복 → 한 바퀴 돌아온 곳에서도 결이 이어짐
   const tmp = new THREE.Vector2(), cand = new THREE.Vector2();
