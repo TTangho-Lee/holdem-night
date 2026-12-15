@@ -1,0 +1,42 @@
+# 고정 링크 페이지를 GitHub Pages 에 올림: https://ttangho-lee.github.io/holdem-night/#<알림판 번호>
+# 이 페이지는 집 서버의 주소 알림판(Gist)에서 지금 서버 주소를 읽어 그리로 넘겨 줌 (pages/ 폴더)
+# 처음 한 번: 저장소 Settings → Pages → Build and deployment → Source 를 "GitHub Actions" 로 바꿔 주세요
+name: 고정 링크 페이지 (GitHub Pages)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['pages/**', 'client/js/invite.js', 'client/og.png', 'client/icons/icon-192.png', 'scripts/build-pages.cjs', 'test/pages.js', '.github/workflows/pages.yml']
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 페이지 묶기
+        run: node scripts/build-pages.cjs
+      - name: 주소 규칙 시험
+        run: node test/pages.js
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/pages
+      - id: deployment
+        uses: actions/deploy-pages@v4

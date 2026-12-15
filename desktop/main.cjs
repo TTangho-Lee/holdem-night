@@ -318,7 +318,7 @@ function updateTray() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '창 열기', click: showWin },
     { label: url ? '인터넷 주소 복사' : '인터넷 주소 준비 중…', enabled: !!url, click: () => clipboard.writeText(url) },
-    ...(board?.url ? [{ label: '주소 알림판 링크 복사', click: () => clipboard.writeText(board.url) }] : []),
+    ...(board?.fixed ? [{ label: '고정 링크 복사 (친구에게 줄 링크)', click: () => clipboard.writeText(board.fixed) }] : []),
     { type: 'separator' },
     { label: '이 PC를 상시 서버로', type: 'checkbox', checked: settings.alwaysOn, click: i => setAlwaysOn(i.checked) },
     { label: '끝내기', click: quitApp },

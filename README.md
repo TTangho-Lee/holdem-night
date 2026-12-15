@@ -34,6 +34,7 @@ npm run dist:mac   # 맥 설치 파일 (맥에서)
 ### 집 PC 상시 서버 (방 여러 개, 로비 방 목록)
 집 PC 한 대에 서버를 늘 켜 두고 Cloudflare 빠른 터널(가입 없음)로 열어 두는 방법이에요. 로그인하면 저절로 켜지고, 한 서버에 방을 여러 개 만들 수 있어요.
 설치와 빠른 터널의 한계, 주소가 바뀌어도 앱이 따라가게 하는 **주소 알림판**은 [home-server/README.md](home-server/README.md)에 있어요.
+알림판을 켜면 친구에게 늘 같은 **고정 링크**(`https://ttangho-lee.github.io/holdem-night/#알림판번호`)를 줄 수 있어요. 브라우저로 열면 지금 서버 주소로 넘어가요 (GitHub Pages, `pages/` 폴더).
 ```bash
 node home-server/setup.cjs   # 설정 (윈도는 home-server/install-windows.cmd, 맥은 install-mac.command 를 더블클릭)
 node home-server/run.cjs     # 실행 (서버 + 터널, 꺼지면 다시 켬)

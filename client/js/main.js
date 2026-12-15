@@ -4,7 +4,7 @@ import { PLAYER_AVATARS, avatarsEnabled, QUALITY } from './avatar.js';
 import { handLabel, cardChip } from './handeval.js';
 import { connect, inviteUrl, roomFromLocation, goToRoom, showRoom, showLobby, lobbyUrl, isLoopbackPage, SERVER_ORIGIN, REMOTE } from './net.js';
 import { PROTOCOL, APP_VERSION } from './version.js';
-import { parseInvite, makeInviteLink, serverLabel, resolveHome } from './invite.js';
+import { parseInvite, makeInviteLink, serverLabel, resolveHome, fixedLink } from './invite.js';
 import { HeadTracker, cameraSupport, sensFromPct, DEFAULT_SENS_PCT } from './headtrack.js';
 import { bindCameraSelect, currentCamera } from './camera.js';
 import { isAndroidBrowser, openInApp, autoOpen, appMissing } from './openapp.js';
@@ -536,7 +536,7 @@ function bindDeskRows(box) {
 // 집 PC에서 늘 켜 둔 서버의 주소나 주소 알림판(GitHub Gist) 링크. 앱이 저장해 두고 다음부터 버튼 하나로 들어감.
 // 알림판이면 지금 주소를 읽어서 들어감 (터널 주소·같은 와이파이 주소만). 직접 넣은 주소는 https 도메인이나 같은 와이파이 주소
 const HOME_ERR = {
-  bad: '서버 주소(https://…)나 주소 알림판 링크(https://gist.github.com/…)를 넣어 주세요',
+  bad: '서버 주소(https://…)나 고정 링크(https://ttangho-lee.github.io/…), 주소 알림판 링크(https://gist.github.com/…)를 넣어 주세요',
   board: '주소 알림판을 읽지 못했어요. 인터넷 연결과 링크를 확인해 주세요',
   noServer: '알림판에 아직 서버 주소가 없어요. 집 PC 서버가 켜져 있는지 확인해 주세요',
   fail: '집 서버에 들어가지 못했어요. 집 PC가 켜져 있고 서버가 돌고 있는지 확인해 주세요',
@@ -583,7 +583,9 @@ function renderHostNet() {
   const lan = lanUrls.length ? esc(serverLabel(lanUrls[0])) : '<span class="dim">이 PC의 내부 네트워크 주소를 찾지 못했어요</span>';
   // 서버 주소 자체(로비): 방을 만들지 않은 친구도 들어와 방 목록에서 고르거나 자기 방을 만들 수 있음
   const srvRow = st === 'ready' ? `<div class="srvLink"><input readonly value="${esc(tunnel.url)}"><button data-copy="${esc(tunnel.url)}">주소 복사</button></div>` : '';
-  const boardRow = board ? `<div>📌 주소 알림판: <a href="${esc(board)}" target="_blank" rel="noopener">${esc(board.replace(/^https:\/\//, ''))}</a> <button data-copy="${esc(board)}">복사</button><div class="dim">안드로이드 앱에 이 링크를 한 번 넣어 두면 주소가 바뀌어도 알아서 따라가요</div></div>` : '';
+  // 고정 링크(GitHub Pages): 알림판에서 지금 주소를 읽어 넘겨 주는 페이지. 친구에게는 이 링크 하나만 주면 됨
+  const fixed = board ? fixedLink(board) : '';
+  const boardRow = fixed ? `<div>🔗 고정 링크: <a href="${esc(fixed)}" target="_blank" rel="noopener">${esc(fixed.replace(/^https:\/\//, ''))}</a> <button data-copy="${esc(fixed)}">복사</button><div class="dim">친구에게 이 링크 하나만 주면 돼요. 서버 주소가 바뀌어도 브라우저로 열면 지금 주소로 넘어가고, 안드로이드 앱·PC 앱에 넣어 두면 알아서 따라가요</div></div>` : '';
   box.innerHTML = `<div>🌐 인터넷 주소: ${net}</div>${srvRow}${boardRow}<div>📶 같은 와이파이: ${lan}</div><div class="dim">방을 만들면 초대 링크와 QR이 나와요</div>${deskRows()}`;
   box.classList.remove('hidden');
   box.querySelectorAll('button[data-copy]').forEach(b => b.onclick = () => navigator.clipboard?.writeText(b.dataset.copy).then(() => toast('복사됨'), () => toast('길게 눌러 복사해 주세요')));

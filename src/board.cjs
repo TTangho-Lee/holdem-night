@@ -7,11 +7,15 @@ const https = require('https');
 const BOARD_FILE = 'holdem-night.md';
 const ID_RE = /^[0-9a-f]{20,40}$/;
 const HTML_RE = /^https:\/\/gist\.github\.com\/[\w-]+\/[0-9a-f]+$/;
+// 고정 링크 (GitHub Pages, pages/ 폴더): 알림판에서 지금 서버 주소를 읽어 그리로 넘겨 주는 페이지. client/js/invite.js 의 PAGES_HOME 과 같아야 함
+const PAGES_HOME = 'https://ttangho-lee.github.io/holdem-night/';
+const fixedUrl = id => (typeof id === 'string' && ID_RE.test(id) ? `${PAGES_HOME}#${id}` : '');
 
-function boardText(url, now = new Date()) {
+function boardText(url, now = new Date(), fixed = '') {
   return [
     '# 홀덤 나잇 서버 주소', '',
     `지금 주소: [${url}](${url})`, '',
+    ...(fixed ? [`늘 같은 고정 링크: [${fixed}](${fixed}) (열면 지금 주소로 넘어가요)`, ''] : []),
     `바뀐 시각: ${now.toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })} (한국 시간)`, '',
     '홀덤 나잇 안드로이드 앱이나 PC 앱(집 서버로 들어가기)에 이 알림판 링크를 한 번 넣어 두면, 주소가 바뀌어도 앱이 알아서 새 주소로 들어가요.', '',
     `<!-- hn-server: ${url} -->`, '',
@@ -43,10 +47,12 @@ class Board {
     this.token = typeof o.token === 'string' ? o.token.trim() : '';
     this.id = typeof o.id === 'string' && ID_RE.test(o.id) ? o.id : '';
     this.url = '';      // 알림판 링크 (gist.github.com)
+    // 고정 링크는 fixed (알림판 번호로 만듦)
     this.posted = '';   // 마지막으로 적은 서버 주소
     this.fails = 0; this.timer = null; this.busy = null;
   }
   get on() { return !!this.token; }
+  get fixed() { return this.url ? fixedUrl(this.id) : ''; }
   // 토큰이 바뀌면(새로 연결·끊기) 다시 적음
   setToken(token, id = this.id) {
     this.stop();
@@ -68,7 +74,7 @@ class Board {
     this.stop();
     const { log } = this.o;
     const gh = (this.o.request || ghRequest)(this.token, this.o.ua);
-    const files = { [BOARD_FILE]: { content: boardText(url) } };
+    const files = { [BOARD_FILE]: { content: boardText(url, new Date(), fixedUrl(this.id)) } };
     let r = this.id ? await gh('PATCH', `/gists/${this.id}`, { files }) : null;
     if (!r || r.status === 404) {
       if (r) log('알림판을 찾지 못해서 새로 만들어요');
@@ -92,4 +98,4 @@ class Board {
   }
 }
 
-module.exports = { Board, boardText, BOARD_FILE };
+module.exports = { Board, boardText, BOARD_FILE, PAGES_HOME, fixedUrl };

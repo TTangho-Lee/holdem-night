@@ -86,9 +86,21 @@ export function isLanOrigin(origin) {
 
 // 집 PC 서버의 주소 알림판: https://gist.github.com/<아이디>/<번호> (번호는 16진수)
 const BOARD_RE = /^https:\/\/gist\.github\.com\/(?:[A-Za-z0-9-]{1,39}\/)?([0-9a-f]{20,40})\/?$/;
+// 고정 링크 (GitHub Pages): https://ttangho-lee.github.io/holdem-night/#<알림판 번호>
+// 이 페이지는 알림판에서 지금 서버 주소를 읽어 그리로 넘겨 줌 (pages/ 폴더). 앱은 # 뒤의 알림판 번호만 꺼내 씀
+export const PAGES_HOME = 'https://ttangho-lee.github.io/holdem-night/';
+const PAGES_RE = /^https:\/\/[a-z0-9-]{1,39}\.github\.io\/[A-Za-z0-9._-]{1,100}\/?(?:index\.html)?#(?:b=)?([0-9a-f]{20,40})$/i;
 export function boardId(url) {
-  const m = BOARD_RE.exec(String(url || '').split('#')[0]);
+  const s = String(url || '');
+  const p = PAGES_RE.exec(s);
+  if (p) return p[1].toLowerCase();
+  const m = BOARD_RE.exec(s.split('#')[0]);
   return m ? m[1] : null;
+}
+// 알림판 번호(또는 알림판 링크) → 고정 링크
+export function fixedLink(idOrUrl) {
+  const id = /^[0-9a-f]{20,40}$/.test(String(idOrUrl || '')) ? idOrUrl : boardId(idOrUrl);
+  return id ? `${PAGES_HOME}#${id}` : null;
 }
 export const boardApi = id => /^[0-9a-f]{20,40}$/.test(id) ? `https://api.github.com/gists/${id}` : null;
 
@@ -112,7 +124,7 @@ export async function resolveHome(text, fetchJson) {
   const v = String(text || '').trim();
   const m = v.match(/https?:\/\/[^\s"'<>]+/i);
   if (!m) return { error: 'bad' };
-  const id = boardId(m[0]);
+  const id = boardId(m[0].replace(/[)\]}.,!?。]+$/, ''));
   if (id) {
     let gist;
     try { gist = await fetchJson(boardApi(id)); } catch (e) { return { error: 'board' }; }

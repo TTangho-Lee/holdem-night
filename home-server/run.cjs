@@ -77,6 +77,7 @@ if (process.argv.includes('--status')) {
   console.log(`게임 서버: ${st.server}  (이 PC: http://localhost:${st.port})`);
   console.log(`인터넷 주소: ${st.tunnel.url || '(없음)'}  상태: ${st.tunnel.state}${st.tunnel.error ? ' · ' + st.tunnel.error : ''}`);
   if (st.board) console.log(`주소 알림판: ${st.board}`);
+  if (st.fixedLink) console.log(`고정 링크: ${st.fixedLink}`);
   for (const u of st.lan || []) console.log(`같은 와이파이: ${u}`);
   process.exit(0);
 }
@@ -201,7 +202,7 @@ function startTunnel() {
 // ---------- 지금 상태를 파일로 (다른 창에서 --status 로 보거나, 지금-주소.txt 를 열어 봄) ----------
 function writeStatus() {
   const lan = lanUrls(cfg.port);
-  const st = { at: new Date().toISOString(), pid: process.pid, port: cfg.port, mode: cfg.mode, server: srvState, tunnel: tunnelInfo, lan, board: boardUrl };
+  const st = { at: new Date().toISOString(), pid: process.pid, port: cfg.port, mode: cfg.mode, server: srvState, tunnel: tunnelInfo, lan, board: boardUrl, fixedLink: board.fixed };
   try { fs.writeFileSync(STATE, JSON.stringify(st, null, 2)); } catch (e) {}
   const lines = [
     '홀덤 나잇 집 PC 서버 (이 파일은 저절로 바뀌어요)',
@@ -209,7 +210,8 @@ function writeStatus() {
     '',
     `인터넷 주소: ${tunnelInfo.state === 'ready' ? tunnelInfo.url : cfg.mode === 'none' ? '(끔: 같은 와이파이만)' : `(준비 중: ${tunnelInfo.state}${tunnelInfo.error ? ', ' + (ERR[tunnelInfo.error] || tunnelInfo.error) : ''})`}`,
     ...(cfg.mode === 'quick' ? ['  ※ 빠른 터널 주소는 PC를 다시 켜거나 연결이 끊기면 바뀌어요. 고정 주소가 필요하면 안내서의 "고정 주소" 를 보세요'] : []),
-    ...(boardUrl ? [`주소 알림판: ${boardUrl}  (친구 앱에 한 번만 넣어 두면 주소가 바뀌어도 알아서 따라가요)`] : []),
+    ...(board.fixed ? [`고정 링크: ${board.fixed}  (친구에게 이 링크 하나만 주면 돼요. 주소가 바뀌어도 브라우저·앱 모두 지금 주소로 들어가요)`] : []),
+    ...(boardUrl ? [`주소 알림판: ${boardUrl}`] : []),
     ...lan.map(u => `같은 와이파이: ${u}`),
     `이 PC에서: http://localhost:${cfg.port}`,
   ];

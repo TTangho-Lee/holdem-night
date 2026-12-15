@@ -1,0 +1,27 @@
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  font-family: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", system-ui, sans-serif;
+  background: radial-gradient(ellipse at 50% 30%, #1d5a3a 0%, #0f3322 55%, #0a1f15 100%);
+  color: #f3efe2; display: flex; align-items: center; justify-content: center; padding: 24px;
+}
+main { width: 100%; max-width: 420px; text-align: center; }
+.logo { border-radius: 18px; box-shadow: 0 6px 24px rgba(0,0,0,.45); }
+h1 { font-size: 26px; margin: 14px 0 18px; letter-spacing: -0.5px; color: #f6d77a; }
+.msg { font-size: 18px; line-height: 1.5; margin: 0 0 8px; word-break: keep-all; }
+.sub { font-size: 14px; line-height: 1.6; margin: 0; color: #c9c3ad; word-break: keep-all; min-height: 1.6em; }
+.sub b { color: #f3efe2; }
+.spin { width: 30px; height: 30px; margin: 22px auto 0; border: 3px solid rgba(246,215,122,.25); border-top-color: #f6d77a; border-radius: 50%; animation: s 0.9s linear infinite; }
+@keyframes s { to { transform: rotate(360deg); } }
+.acts { margin-top: 22px; }
+button {
+  font: inherit; font-size: 16px; padding: 11px 22px; border-radius: 12px; border: 0; cursor: pointer;
+  background: #f6d77a; color: #1d2a1f; font-weight: 700;
+}
+button:disabled { opacity: .55; cursor: default; }
+.help { margin-top: 30px; text-align: left; background: rgba(0,0,0,.25); border-radius: 12px; padding: 12px 16px; font-size: 14px; line-height: 1.6; color: #d8d2bd; }
+.help summary { cursor: pointer; color: #f6d77a; }
+.help button { font-size: 14px; padding: 8px 14px; background: #2f6b4a; color: #f3efe2; }
+.hidden { display: none; }
+.bad { color: #ffb4a0; }
