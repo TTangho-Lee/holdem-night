@@ -82,6 +82,10 @@ function page(req, res) {
 }
 app.get('/', page);
 app.get('/r/:code', page);
+// 딜러 얼굴 묶음: 공개 저장소에 올리지 않는 얼굴(연예인 얼굴 등)은 서버 PC의 이 폴더에만 둠 → <폴더>/d<번호>/head_celeb.jpg
+// 앱(집 서버)은 사용자 폴더의 dealer-faces, 소스로 돌릴 땐 저장소 안 dealer-faces(.gitignore). 없으면 게임은 대체 얼굴을 씀
+const FACE_DIR = process.env.HN_DEALER_FACES || path.join(__dirname, 'dealer-faces');
+app.use('/avatars/dealers', express.static(FACE_DIR, { index: false, dotfiles: 'ignore' }));
 app.use(express.static(CLIENT_DIR, { index: false }));
 app.use('/vendor/three', express.static(path.join(__dirname, 'node_modules/three')));
 app.use('/vendor/socket.io', express.static(path.join(__dirname, 'node_modules/socket.io/client-dist')));
@@ -143,6 +147,9 @@ const dealMs = (n, plan) => T(plan ? 1800 + plan.ms + n * 2 * 340 + 600 : 1300 +
 const GESTURES = new Set(['peek', 'board', 'shuffle', 'tap', 'think', 'nod', 'shake', 'drink', 'stretch', 'throw', 'beer']);
 const CEREMONIES = new Set(['arms', 'fist', 'clap', 'slap', 'cool', 'rake']);
 const rooms = new Map();
+// 딜러 10명: 방이 생길 때 무작위, 10판마다 교대(앞 딜러와 다른 사람), 방장이 ☰ 메뉴에서 고르면 판 사이에 바뀜
+const CROUPIERS = 10, CROUPIER_HANDS = 10, SWAP_MS = T(7000); // 교대 연출: 앞 딜러가 일어나 나가고 새 딜러가 들어와 앉음
+function newCroupier(not) { let id; do { id = 1 + Math.floor(Math.random() * CROUPIERS); } while (id === not && CROUPIERS > 1); return id; }
 
 function code4() {
   const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -167,6 +174,7 @@ function publicState(room, forSeat) {
     pot: g.pot + g.players.reduce((a, p) => a + p.bet, 0),
     potCollected: g.pot,
     dealer: g.dealer, sbSeat: g.sbSeat, bbSeat: g.bbSeat,
+    croupier: room.croupier ? { id: room.croupier.id, hands: room.croupier.hands, swap: Math.max(0, (room.croupier.swapUntil || 0) - Date.now()) } : null, // 지금 딜러(1~10)·이 딜러가 맡은 판 수
     shuffle: g.shufflePlan ? g.shufflePlan.steps : null, // 이번 판 딜러가 섞는 순서 (화면 연출용, 카드 순서와는 무관)
     toAct: g.toAct,
     turnLeft: room.paused ? 0 : room.turnDeadline ? Math.max(0, room.turnDeadline - Date.now()) : 0,
@@ -528,7 +536,17 @@ function startHand(room) {
     const t = room.tourney; if (!t.started) { t.started = true; t.since = Date.now(); }
     const lv = tLevel(room); g.sb = (lv + 1) * 100; g.bb = (lv + 1) * 200;
   }
+  // 딜러 교대: 10판을 채웠거나 방장이 다른 딜러를 골라 두었으면, 이번 판 전에 바꾸고 교대 연출만큼 기다렸다 시작
+  const cr = room.croupier;
+  if (cr && (cr.next || cr.hands >= CROUPIER_HANDS) && g.players.filter(p => p.chips > 0).length >= 2) {
+    room.croupier = { id: cr.next || newCroupier(cr.id), hands: 0, swapUntil: Date.now() + SWAP_MS };
+    broadcast(room);
+    clearTimeout(room.nextTimer); room.timerKind = 'next';
+    room.nextTimer = setTimeout(() => startHand(room), SWAP_MS);
+    return;
+  }
   const st = g.startHand();
+  if (st && room.croupier) room.croupier.hands++;
   if (!st) {
     g.stage = 'waiting';
     const alive = g.players.filter(p => p.chips > 0);
@@ -745,6 +763,7 @@ io.on('connection', socket => {
       sockets: new Map(), tokens: new Map(), hostToken: tok, approved: new Set(), pending: new Map(), deniedUntil: new Map(),
       tourney: tour ? { min: clampInt(lvlMin, 1, 120, 10), elapsed: 0, since: null, started: false } : null,
       listed: ROOM_LIST && listed === true,
+      croupier: { id: newCroupier(0), hands: 0 },
     };
     r.game.dealAway = tour; // 토너먼트: 자리 비운 사람도 블라인드를 내며 자동 체크/폴드 (안 그러면 칩이 묶여 우승자가 안 나오고 멈춤)
     rooms.set(r.code, r);
@@ -878,6 +897,18 @@ io.on('connection', socket => {
     seat = -1;
     room.sockets.set(socket.id, { seat, token });
     socket.emit('joined', { code: room.code, seat });
+    broadcast(room);
+  });
+
+  // 방장: 딜러 고르기 (1~10). 판이 진행 중이면 이번 판이 끝난 뒤 바뀜, 아니면 바로 교대. 새 딜러는 0판부터 다시 셈
+  socket.on('setCroupier', ({ id } = {}) => {
+    if (!room || token !== room.hostToken || !room.croupier) return;
+    id = Math.floor(Number(id));
+    if (!(id >= 1 && id <= CROUPIERS)) return;
+    const g = room.game, live = ['preflop', 'flop', 'turn', 'river'].includes(g.stage), cr = room.croupier;
+    if (id === cr.id) { cr.next = null; cr.hands = 0; return broadcast(room); }
+    if (live || g.stage === 'showdown') cr.next = id; // 판 사이(startHand)에서 바뀜
+    else room.croupier = { id, hands: 0, swapUntil: Date.now() + SWAP_MS };
     broadcast(room);
   });
 
