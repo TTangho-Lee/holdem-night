@@ -6,7 +6,7 @@ import { softReach, elbowPole, limitWrist, elbowMinDist, softMin } from './chara
 
 export const PLAYER_AVATARS = ['Male_Adult_02', 'Female_Adult_01', 'Male_Adult_04', 'Female_Adult_04', 'Male_Adult_06',
   'Female_Adult_12', 'Male_Adult_09', 'Female_Adult_15', 'Male_Adult_12', 'Male_Adult_16'];
-export const DEALER_AVATAR = 'Male_Adult_08';
+export const DEALER_AVATAR = 'Female_Adult_08'; // 딜러: 귀여운 인상의 성인 여성 (옷은 딜러답게 검은 상의로 텍스처를 바꿔 둠)
 
 const isMobile = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
 const qp = (location.search.match(/[?&]q=(low|mid|high)/) || [])[1];
@@ -130,9 +130,9 @@ function rollToHinge(upper, hingeW) {
 }
 
 export class AvatarBody {
-  constructor(src, { firstPerson = false, back = 0.07 } = {}) {
+  constructor(src, { firstPerson = false, back = 0.07, scale = 1 } = {}) {
     const model = this.model = SkeletonUtils.clone(src);
-    model.scale.setScalar(SCALE);
+    model.scale.setScalar(SCALE * scale); // scale: 딜러처럼 테이블 끝까지 손을 뻗어야 하는 몸은 조금 키움
     model.updateMatrixWorld(true);
     const B = this.B = {};
     model.traverse(o => { if (o.isBone) B[o.name.replace('Bip01_', '')] = o; });
@@ -297,7 +297,7 @@ export class AvatarBody {
     for (const r of R.bones) { r.b.position.copy(r.pos); r.b.quaternion.copy(r.q); }
     if (!F) return;
     // 머리 쉬는 자세 좌표에서의 이동(m) → 뼈 부모 좌표
-    const mv = (n, x, y, z) => { const r = R[n]; if (!r) return; r.b.position.add(_a.set(x, y, z).applyQuaternion(r.pInv).divideScalar(SCALE)); };
+    const mv = (n, x, y, z) => { const r = R[n]; if (!r) return; r.b.position.add(_a.set(x, y, z).applyQuaternion(r.pInv).divideScalar(this.model.scale.x)); };
     // 머리 쉬는 자세 좌표의 축으로 회전 (뼈 자기 자리에서)
     const rot = (n, ax, ang) => { const r = R[n]; if (!r || !ang) return; _q2.setFromAxisAngle(ax, ang); r.b.quaternion.copy(r.pInv).multiply(_q2).multiply(r.pRel).multiply(r.q); };
     const jaw = F.jaw || 0, sm = F.smile || 0, fr = F.frown || 0, pk = F.pucker || 0, br = F.brow || 0;
