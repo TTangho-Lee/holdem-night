@@ -436,7 +436,7 @@ socket.on('act', ev => {
   if (ev.seat === mySeat) { stopToggles(); setPre(null); if (ev.auto) toast(ev.type === 'fold' ? '시간이 지나 자동으로 폴드했어요' : '시간이 지나 자동으로 체크했어요', true); }
   world.playAction(ev);
 });
-socket.on('gesture', ({ seat, type, on }) => world.gesture(seat, type, on));
+socket.on('gesture', ({ seat, type, on, target }) => world.gesture(seat, type, on, target));
 socket.on('look', ({ seat, yaw, pitch, ey, ep }) => world.setLook(seat, yaw, pitch, ey || 0, ep || 0));
 socket.on('face', ({ seat, f }) => world.setFace(seat, f || null));
 socket.on('ceremony', ({ seat, type }) => { if (seat !== mySeat) world.ceremony(seat, type); });
@@ -809,6 +809,12 @@ $('#notifyBtn').onclick = async () => {
   notifyTxt();
   if (want && !on) toast('알림이 막혀 있어요. 브라우저 주소창 왼쪽 자물쇠에서 알림을 허용해 주세요', true);
 };
+// 내 차례 불빛 (화면 테두리 빛 + 내 자리 위 조명): 끌 수 있음, 이 기기에 저장 (처음엔 켜짐)
+let turnFlash = lsStore.get('hn_glow') !== '0';
+const glowTxt = () => ($('#glowBtn').textContent = turnFlash ? '💡 내 차례 불빛 켜짐' : '🌑 내 차례 불빛 꺼짐');
+const applyGlow = () => { world.noSelfTurnLight = !turnFlash; glowTxt(); syncTurnGlow(); };
+$('#glowBtn').onclick = () => { turnFlash = !turnFlash; lsStore.set('hn_glow', turnFlash ? '1' : '0'); applyGlow(); };
+applyGlow();
 $('#startBtn').onclick = () => socket.emit('start');
 $('#inviteBtn').onclick = openInvite;
 $('#rebuyBtn').onclick = () => socket.emit('rebuy');
@@ -1065,7 +1071,7 @@ setInterval(() => {
 }, 200);
 // 화면 테두리 빛: 동작 버튼을 누를 수 있는 동안 화면 가장자리가 은은하게 빛남 (10초 남으면 빨갛게)
 function syncTurnGlow(low) {
-  const on = !!state && state.toAct === mySeat && $('#actionPanel').classList.contains('myturn') && !$('#actionPanel').classList.contains('hidden');
+  const on = turnFlash && !!state && state.toAct === mySeat && $('#actionPanel').classList.contains('myturn') && !$('#actionPanel').classList.contains('hidden');
   const g = $('#turnGlow');
   g.classList.toggle('on', on);
   if (low != null) g.classList.toggle('low', on && low);
@@ -1165,9 +1171,52 @@ pk.addEventListener('contextmenu', e => e.preventDefault());
 window.addEventListener('keydown', e => { if (e.code === 'Space' && !e.repeat && document.activeElement.tagName !== 'INPUT') { e.preventDefault(); setPeek(true); } });
 window.addEventListener('keyup', e => { if (e.code === 'Space') setPeek(false); });
 
+// 맥주 던지기: 버튼을 누르면 던질 사람을 고름 (내 화면 왼쪽부터 오른쪽 순서, 맨 아래 딜러). 잔을 다시 채우는 3초 동안은 못 던짐
+let beerReady = 0;
+function closeBeerPick() { $('#beerPick').classList.add('hidden'); }
+function openBeerPick() {
+  const list = $('#beerList'); list.innerHTML = '';
+  const others = (state?.seats || []).map((p, i) => ({ p, i })).filter(o => o.p && o.i !== mySeat)
+    .map(o => ({ ...o, x: world.seatScreenX(o.i) })).sort((a, b) => a.x - b.x);
+  const add = (label, sub, target) => {
+    const b = document.createElement('button');
+    b.textContent = label; if (sub) { const s = document.createElement('small'); s.textContent = sub; b.append(s); }
+    b.onclick = () => { closeBeerPick(); throwBeer(target); };
+    list.append(b);
+  };
+  others.forEach(o => add(o.p.name, o.x < -0.35 ? '왼쪽' : o.x > 0.35 ? '오른쪽' : '앞', o.i));
+  add('딜러', '', -1);
+  $('#beerPick').classList.remove('hidden');
+}
+function throwBeer(target) {
+  if (Date.now() < beerReady || !world.selfChar()) return;
+  beerReady = Date.now() + 3200;
+  const btn = document.querySelector('#gestures [data-g="beer"]'); btn.classList.add('cool'); setTimeout(() => btn.classList.remove('cool'), 3200);
+  stopToggles();
+  world.gesture(mySeat, 'beer', true, target);
+  socket.emit('gesture', { type: 'beer', on: true, target });
+}
+$('#beerCancel').onclick = closeBeerPick;
+window.addEventListener('keydown', e => { if (e.key === 'Escape') closeBeerPick(); });
+document.addEventListener('pointerdown', e => { if (!$('#beerPick').classList.contains('hidden') && !e.target.closest('#beerPick, #gestures')) closeBeerPick(); });
+// 내가 맞으면: 화면에 맥주 방울이 튀었다가 흘러내림
+world.onBeerHit = () => {
+  let d = $('#beerHit');
+  if (!d) { d = document.createElement('div'); d.id = 'beerHit'; document.body.append(d); }
+  const blobs = [];
+  for (let i = 0; i < 16; i++) {
+    const x = 15 + Math.random() * 70, y = 10 + Math.random() * 70, r = 3 + Math.random() * 9;
+    blobs.push(`radial-gradient(circle at ${x}% ${y}%, rgba(255,240,200,0.6) 0, rgba(231,161,40,0.5) ${r * 0.3}vmin, rgba(214,140,30,0.42) ${r * 0.55}vmin, rgba(190,120,20,0) ${r * 0.68}vmin)`);
+  }
+  d.style.background = blobs.join(',') + ', radial-gradient(ellipse at 50% 45%, rgba(231,161,40,0.18), rgba(231,161,40,0) 70%)';
+  d.classList.remove('on'); void d.offsetWidth; d.classList.add('on');
+};
+
 document.querySelectorAll('#gestures button').forEach(b => b.onclick = () => {
   const g = b.dataset.g, ch = world.selfChar();
   if (!ch) return;
+  if (b.dataset.pick) { if ($('#beerPick').classList.contains('hidden')) openBeerPick(); else closeBeerPick(); return; }
+  closeBeerPick();
   if (b.dataset.toggle) {
     const on = !b.classList.contains('on');
     // 칩/톡톡은 한 손이라 하나만
@@ -1382,27 +1431,47 @@ function renderLvl() {
 setInterval(renderLvl, 1000);
 socket.on('tourneyEnd', ({ name }) => toast(`🏆 ${name} 토너먼트 우승!`, true));
 
-// 세로 화면 위쪽 좌석 미니 바: 이름·칩·이번 베팅·마지막 액션 (내 다음 사람부터 순서대로, 폴드·자리비움은 흐리게)
+// 좌석 칩 목록: 이름·칩·이번 베팅·마지막 액션 (자리 순서대로, 나도 포함, 폴드·자리비움은 흐리게)
+// 세로 폰은 위쪽 가로 줄, 가로 화면·PC는 왼쪽 위 팟 표시 아래 세로 목록
 function renderSeatBar(st) {
   const el = $('#seatBar');
   const on = st.stage !== 'waiting' || st.seats.filter(Boolean).length > 1;
   document.body.classList.toggle('hasSeatBar', on);
   el.classList.toggle('hidden', !on);
   if (!on) return;
-  const n = st.seats.length, base = mySeat >= 0 ? mySeat : -1, out = [];
+  const n = st.seats.length, out = [];
   for (let k = 1; k <= n; k++) {
-    const i = (base + k + n) % n, p = st.seats[i];
-    if (!p || i === mySeat) continue;
+    const i = k - 1, p = st.seats[i];
+    if (!p) continue;
     const away = !p.connected || p.sitOut, dim = away || p.folded || (st.tourney && p.chips === 0) || (!p.inHand && st.stage !== 'waiting');
     const out_ = st.tourney && p.chips === 0 && !(p.inHand && !p.folded && st.stage !== 'showdown'); // 토너먼트 탈락 (예전엔 '0'·'자리비움'으로만 보여 헷갈림)
     const act = out_ ? '탈락' : away ? '자리비움' : p.lastAction || (p.allIn ? '올인' : '');
-    out.push(`<div class="sb${dim ? ' dim' : ''}${st.toAct === i ? ' turn' : ''}"><b>${esc(p.name)}</b><span>${(p.chips).toLocaleString()}${p.bet ? ` · <i>${p.bet.toLocaleString()}</i>` : ''}</span><em>${esc(act)}</em></div>`);
+    out.push(`<div class="sb${i === mySeat ? ' me' : ''}${dim ? ' dim' : ''}${st.toAct === i ? ' turn' : ''}"><b>${esc(p.name)}${i === mySeat ? ' (나)' : ''}</b><span>${(p.chips).toLocaleString()}${p.bet ? ` · <i>${p.bet.toLocaleString()}</i>` : ''}</span><em>${esc(act)}</em></div>`);
   }
   el.innerHTML = out.join('');
   // 8~9명이면 칸이 화면 밖으로 넘침(가로 스크롤, 스크롤바 숨김) → 지금 차례인 칸이 보이게 맞춤
   const tc = el.querySelector('.sb.turn');
   if (tc && (tc.offsetLeft < el.scrollLeft || tc.offsetLeft + tc.offsetWidth > el.scrollLeft + el.clientWidth)) el.scrollLeft = Math.max(0, tc.offsetLeft - (el.clientWidth - tc.offsetWidth) / 2);
+  requestAnimationFrame(() => placeSeatBar(tc));
 }
+// 가로 화면·PC: 목록을 팟 표시 바로 아래에 두고, 왼쪽 아래 버튼들(구석 채팅창 입력줄 자리 포함)까지만 늘어나게. 넘치면 지금 차례가 보이게 스크롤
+function placeSeatBar(tc) {
+  const el = $('#seatBar');
+  if (innerWidth <= 640 || el.offsetParent === null) { el.style.removeProperty('--sbTop'); el.style.removeProperty('--sbMax'); return; }
+  const ti = $('#tableInfo').getBoundingClientRect(), tb = $('#topbar').getBoundingClientRect();
+  const top = Math.round(Math.max(tb.bottom, ti.height > 2 ? ti.bottom : 0) + 6);
+  let low = innerHeight - 10;
+  for (const q of ['#peekBtn', '#boardBtn', '#myInfo', '#rebuyBtn', '#afterHand']) {
+    const b = $(q)?.getBoundingClientRect();
+    if (b && b.height > 0 && b.left < 10 + el.offsetWidth && b.top > innerHeight * 0.35) low = Math.min(low, b.top);
+  }
+  if (miniOn) low -= ($('#chatMiniForm')?.offsetHeight || 40) + 40; // 구석 채팅창 입력줄과 한두 줄은 남김
+  el.style.setProperty('--sbTop', top + 'px');
+  el.style.setProperty('--sbMax', Math.max(48, low - 6 - top) + 'px');
+  if (tc && (tc.offsetTop < el.scrollTop || tc.offsetTop + tc.offsetHeight > el.scrollTop + el.clientHeight)) el.scrollTop = Math.max(0, tc.offsetTop - (el.clientHeight - tc.offsetHeight) / 2);
+  placeMini();
+}
+addEventListener('resize', () => placeSeatBar());
 
 // ---------- 채팅 ----------
 // 화면 구석 작은 채팅창: 최근 3줄 + 입력창. 접으면 예전처럼 💬 버튼 + 잠깐 뜨는 말풍선

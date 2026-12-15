@@ -16,7 +16,9 @@ export const SEAT = {
   bet: v3(-0.04, TABLE_Y, 0.9), // 베팅 라인 너머 (손으로 밀다가 놓으면 칩이 미끄러져 이 자리에 멈춤)
   reach: v3(-0.04, TABLE_Y, 0.8), // 손이 실제로 닿는 베팅 지점
   mug: v3(0.4, LEDGE_Y + 0.003, 0.41), // 칩 집으러 가는 왼손 경로에서 떨어지게 바깥쪽
-  button: v3(0.24, TABLE_Y, 0.88),
+  // 딜러 버튼: 내 카드 오른쪽 앞, 베팅 줄 안쪽 (예전 (0.24, 0.88)은 베팅 줄 너머 왼쪽이라 좌석이 가운데로 모이는 깊이에서 옆사람 앞처럼 보였음)
+  // 칩 미는 길(왼쪽 스택 → 베팅)·폴드 때 카드 미는 길·체크 톡톡·칩 만지작 자리와 겹치지 않는 곳
+  button: v3(-0.14, TABLE_Y, 0.68),
   restR: v3(-0.18, RAIL_Y + 0.045, 0.36), // 손가락이 레일 안쪽 모서리 너머로 걸침 (레일을 뚫지 않게)
   restL: v3(0.18, RAIL_Y + 0.045, 0.36),
 };
@@ -36,7 +38,7 @@ const TAIL_SKIP = new Set(['cardHide', 'cardPush', 'cardLift']); // 카드 숨�
 const poseSnap = P => { const o = {}; for (const k in P) if (typeof P[k] === 'number' && !TAIL_SKIP.has(k)) o[k] = P[k]; return o; };
 
 const LOOK_KEYS = ['yaw', 'pitch', 'eyeYaw', 'eyePitch'];
-const SOFT_REACH = new Set(['win', 'rake', 'fist', 'clap', 'throw']);
+const SOFT_REACH = new Set(['win', 'rake', 'fist', 'clap', 'throw', 'beer']);
 // 팔 길이(max)를 넘는 목표: 끝 knee 구간에서 부드럽게 멈춤 (딱 잘라 멈추면 손이 뻗다가 뚝 서고, 돌아올 때 갑자기 출발함)
 export function softReach(dist, max, knee = 0.07) {
   const k0 = max - knee;
@@ -349,7 +351,7 @@ export class Character {
       lH: this.rest.l.clone().add(v3(-sway, Math.max(0, Math.sin(t * 0.31 + this.seed * 1.7)) * 0.012, Math.sin(t * 0.41 + this.seed * 2) * 0.01)),
       rPitch: 0, lPitch: this.dealer ? -0.15 : 0, rRoll: 0, lRoll: this.dealer ? (this.deckRoll ?? 2.6) * (1 - (this.noDeck || 0)) + 0.4 * (this.noDeck || 0) : 0, // 딜러 왼손: 손바닥을 위로 돌려 덱을 받치고 손가락이 덱 옆을 감쌈 // 딜러 왼손은 덱을 쥐도록 손바닥을 안쪽·위로
       rCurl: 0.35 + 0.12 * fid, lCurl: this.dealer ? (this.deckCurl ?? (this.body ? 0.75 : 0.15)) + (0.35 - (this.deckCurl ?? (this.body ? 0.75 : 0.15))) * (this.noDeck || 0) : 0.35 - 0.12 * fid, thumb: this.dealer ? 0.3 + 0.3 * Math.max(0, Math.sin(t * 1.1)) : 0, // 딜러는 엄지로 덱 모서리를 만지작
-      cardLift: 0, mugHeld: 0, stand: 0, fwd: 0, shiftZ: 0, shuffle: 0, rShuf: 0, lShuf: 0, rGrip: 0, lGrip: 0, rFist: 0, lFist: 0, rAlign: 0, lAlign: 0, rAxisW: 0, rGuard: 0, lGuard: 0, tap: 0, push: 0, cardPush: 0, cardHide: 0, shiftX: 0, lThumb: 0, rFwd: 0, lFwd: 0,
+      cardLift: 0, mugHeld: 0, mugPour: 0, mugAimYaw: 0, stand: 0, fwd: 0, shiftZ: 0, shuffle: 0, rShuf: 0, lShuf: 0, rGrip: 0, lGrip: 0, rFist: 0, lFist: 0, rAlign: 0, lAlign: 0, rAxisW: 0, rGuard: 0, lGuard: 0, tap: 0, push: 0, cardPush: 0, cardHide: 0, shiftX: 0, lThumb: 0, rFwd: 0, lFwd: 0,
     };
   }
 
@@ -364,7 +366,7 @@ export class Character {
     // 새 동작을 하면 이전 동작(칩 셔플·손가락 톡톡·보드 보기)은 멈춤
     this.held.shuffle = false; this.held.tap = false; this.held.board = false;
     if (name === 'arms') name = 'win';
-    const dur = { pushin: 1.6, check: 1.3, call: 1.6, raise: 1.8, allin: 2.2, fold: 1.5, win: 2.4, nod: 1.0, shake: 1.1, think: 3.2, drink: 2.8, throw: 1.5, punish: 5.0, fist: 1.6, clap: 2.0, slap: 1.2, cool: 1.8, rake: 1.8 }[name];
+    const dur = { pushin: 1.6, check: 1.3, call: 1.6, raise: 1.8, allin: 2.2, fold: 1.5, win: 2.4, nod: 1.0, shake: 1.1, think: 3.2, drink: 2.8, beer: 2.6, wipe: 1.5, throw: 1.5, punish: 5.0, fist: 1.6, clap: 2.0, slap: 1.2, cool: 1.8, rake: 1.8 }[name];
     if (!dur) return;
     // 베팅 동작이 이미 진행 중이면(상태 변경으로 먼저 시작됨) 새로 시작하지 않고 이어서 → 칩이 손에서 떨어지지 않음
     const BET = ['call', 'raise', 'allin'], o = this.oneShot;
@@ -596,7 +598,7 @@ export class Character {
     }
     this.prevSig = sig;
     // 1인칭 시점: 몸 동작 때문에 카메라가 하늘로 튀지 않게 (마실 때는 고개를 젖힘)
-    if (this.isSelf) P.headPitch = Math.max(P.headPitch, osName === 'drink' ? 0.0 : 0.3 + this.look.pitch);
+    if (this.isSelf) P.headPitch = Math.max(P.headPitch, osName === 'drink' ? 0.0 : osName === 'wipe' ? 0.3 : 0.3 + this.look.pitch);
     // 부드럽게 따라가기
     const C = this.cur;
     const a = 1 - Math.exp(-dt * (os && (os.name === 'punish' || os.name === 'throw') ? 30 : 9)); // 내려치기·던지기는 빠르게 따라감
@@ -866,6 +868,44 @@ export class Character {
         P.headRoll += 0.12 * a * (1 - c); P.headPitch -= 0.1 * a * (1 - c);
         P.headYaw += 0.15 * Math.sin(t * 0.8) * a * (1 - c);
         P.lean = 0.25;
+        break;
+      }
+      case 'beer': {
+        // 맥주 끼얹기: 마시기와 같은 길로 잔을 잡아 들고 → 몸 쪽으로 살짝 당겼다가 → 상대(os.extra.aim, 캐릭터 기준 좌표) 쪽으로 휙 뿌림
+        // (0.47에 맥주가 잔을 떠남, world.splashBeer 와 맞춤) → 잔을 다시 컵홀더에 내려놓음
+        const m0 = (this.mugPos || S.mug).clone();
+        const grab = m0.clone().add(v3(this.mugGX ?? 0.065, this.mugGY ?? 0.065, 0)), above = grab.clone().add(v3(this.mugAX ?? 0.06, this.mugAY ?? 0.03, 0)), lift = grab.clone().add(v3(0, 0.15, -0.03));
+        if (this.mugCorr && this.useMugCorr) { const cc = this.mugCorr; grab.add(cc); above.add(cc); lift.add(cc); }
+        const over = m0.clone().add(v3(0.12, 0.22, -0.03));
+        const aim = os.extra?.aim || v3(0, 1.1, 1.6);
+        const d = v3(aim.x - lift.x, 0, aim.z - lift.z); if (d.lengthSq() < 1e-4) d.set(0, 0, 1); d.normalize();
+        const wind = lift.clone().add(v3(-0.03, 0.04, 0)).addScaledVector(d, -0.09); // 뿌리기 전 몸 쪽으로 당김
+        const fling = lift.clone().add(v3(-0.04, 0.1, 0)).addScaledVector(d, 0.27); // 상대 쪽으로 팔을 뻗음
+        const K = [[0, restL], [0.06, over], [0.11, above], [0.17, grab], [0.26, lift], [0.38, wind], [0.47, fling], [0.6, fling], [0.72, lift], [0.8, grab], [0.84, grab], [0.89, above], [0.94, over], [1, restL]];
+        let k = 0; while (k < K.length - 2 && u > K[k + 1][0]) k++;
+        const f = seg(u, K[k][0], K[k + 1][0]);
+        const h = lerpV(K[k][1], K[k + 1][1], K[k][0] === 0.38 ? 1 - Math.pow(1 - f, 3) : easeIO(f)); // 뿌릴 땐 빠르게 뻗고 끝에서 멈춤
+        const hold = easeIO(seg(u, 0.1, 0.17)) * (1 - easeIO(seg(u, 0.81, 0.85)));
+        P.lH = h; P.lRoll = (this.mugRoll ?? 1.8) * hold; P.lCurl = 0.3 + (this.mugCurl ?? 0.45) * easeIO(seg(u, 0.04, 0.11)) * (1 - easeIO(seg(u, 0.9, 0.96)));
+        P.lThumb = (this.mugThumb ?? 0) * hold; P.lGrip = hold;
+        P.mugHeld = easeIO(seg(u, 0.15, 0.19)) * (1 - easeIO(seg(u, 0.8, 0.83)));
+        P.mugPour = easeIO(seg(u, 0.41, 0.48)) * (1 - easeIO(seg(u, 0.6, 0.7))); // 잔 입구를 상대 쪽으로 확 기울임
+        P.mugAimYaw = Math.atan2(d.x, d.z);
+        const wk = easeIO(seg(u, 0.26, 0.38)) * (1 - easeIO(seg(u, 0.38, 0.47))), fk = easeIO(seg(u, 0.38, 0.47)) * (1 - easeIO(seg(u, 0.6, 0.75)));
+        P.lean = 0.1 - 0.05 * wk + 0.16 * fk;
+        // 고개는 맞힐 사람 쪽으로 (내 시점은 화면이 크게 돌지 않게 조금만)
+        const hk = easeIO(seg(u, 0.18, 0.34)) * (1 - easeIO(seg(u, 0.68, 0.86)));
+        P.headYaw += (Math.atan2(aim.x, Math.max(0.2, aim.z)) - P.headYaw) * hk * (this.isSelf ? 0.3 : 0.8);
+        break;
+      }
+      case 'wipe': {
+        // 맥주를 맞은 뒤 오른손 손등으로 얼굴을 훔침
+        const a = easeIO(seg(u, 0, 0.25)), c = easeIO(seg(u, 0.75, 1)), sw = easeIO(seg(u, 0.25, 0.75));
+        const face = this.headPoint(v3(0.05 - 0.1 * sw, -0.04, 0.13));
+        P.rH = lerpV(lerpV(restR, face, a), restR, c);
+        P.rRoll = -1.2 * a * (1 - c); P.rPitch = 0.3 * a * (1 - c); P.rCurl = 0.55;
+        P.headPitch += 0.15 * a * (1 - c); P.headYaw += (0.12 - 0.24 * sw) * a * (1 - c);
+        P.lean = 0.16;
         break;
       }
       case 'drink': {
