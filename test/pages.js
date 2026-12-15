@@ -267,6 +267,12 @@ const sleep0 = ms => new Promise(r => setTimeout(r, ms));
   S = await page({ ua: AND, search: '?r=AB', board: () => gist(TUN), waitFor: () => true, ms: 50 });
   ok(!S.pick && S.msg === '방 링크가 잘린 것 같아요', '잘린 방 링크는 고르기 전에 안내');
 
+  console.log('링크 미리보기 (설명 문구 없이 제목과 그림만)');
+  const pageHtml = fs.readFileSync(path.join(__dirname, '..', 'pages', 'index.html'), 'utf8');
+  const serverJs = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  ok(!/og:description/.test(pageHtml) && /og:title/.test(pageHtml) && /og:image/.test(pageHtml), '고정 링크 페이지: 미리보기 설명 문구 없음, 제목·그림은 그대로');
+  ok(!/og:description/.test(serverJs) && /og:title/.test(serverJs), '방 링크(집 서버): 미리보기 설명 문구 없음');
+
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(fails ? `\n${fails}개 실패` : '\n모두 통과');
   process.exit(fails ? 1 : 0);

@@ -74,8 +74,8 @@ function page(req, res) {
   const host = String(req.get('host') || '').replace(/[^A-Za-z0-9.:\-\[\]]/g, '');
   const base = escapeHtml(`${req.protocol === 'https' ? 'https' : 'http'}://${host}`);
   const title = code ? `홀덤 나잇 · 방 ${code}` : '홀덤 나잇 · Hold\u2019em Night';
-  const desc = code ? '링크를 누르고 원하는 자리에 앉으세요' : '친구들끼리 하는 3D 홀덤 테이블';
-  const og = `<meta property="og:title" content="${title}"><meta property="og:description" content="${desc}">` +
+  // 미리보기 설명 문구는 넣지 않음: 제목과 그림만 보이게 (사용자 요청)
+  const og = `<meta property="og:title" content="${title}">` +
     `<meta property="og:image" content="${base}/og.png"><meta property="og:url" content="${base}${code ? '/r/' + code : '/'}"><meta property="og:type" content="website">`;
   // 화면 속 파일 경로는 상대 경로(앱에서도 열리게)라서, /r/ABCD 에서도 사이트 맨 위 기준으로 읽도록 <base> 지정
   res.type('html').send(INDEX.replace('<!--OG-->', '<base href="/">' + og));
