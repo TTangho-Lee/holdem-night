@@ -223,7 +223,7 @@ function broadcast(room) {
   for (const [sid, c] of room.sockets) {
     const st = publicState(room, seatOfToken(room, c.token));
     st.isHost = c.token === room.hostToken;
-    if (st.isHost) { st.invite = inviteState(room); st.listed = !!room.listed; st.listAvail = ROOM_LIST; }
+    if (st.isHost) { st.invite = inviteState(room); st.listed = !!room.listed; st.listAvail = ROOM_LIST; st.watchers = watchersOf(room); }
     io.to(sid).emit('state', st);
   }
   if (room.listed || room.wasListed) { room.wasListed = !!room.listed; lobbyDirty(); }
@@ -282,6 +282,63 @@ function roomInfo(room) {
     paused: !!room.paused, approval: !OPEN_ROOMS,
   };
 }
+// ---------- 방장이 내보내기 ----------
+const KICK_MS = 10 * 60000; // 내보낸 사람은 10분 동안 다시 입장 요청을 못 함 (그 뒤에도 방장이 허락해야 들어옴)
+// 관전자를 가리키는 짧은 번호 (토큰 원문은 방장에게도 안 보냄)
+function widOf(room, tk) {
+  room.wids ||= new Map();
+  if (!room.wids.has(tk)) room.wids.set(tk, require('crypto').randomBytes(6).toString('hex'));
+  return room.wids.get(tk);
+}
+// 방장 화면에 보여 줄 관전자 목록 (자리에 앉지 않고 방을 보고 있는 사람, 방장 제외)
+function watchersOf(room) {
+  const seen = new Set(), out = [];
+  for (const c of room.sockets.values()) {
+    if (c.token === room.hostToken || room.tokens.has(c.token) || seen.has(c.token)) continue;
+    seen.add(c.token);
+    out.push({ id: widOf(room, c.token), name: room.names?.get(c.token) || '관전자' });
+  }
+  return out.slice(0, 20);
+}
+// 진행 중인 판에 참여 중이면 폴드 처리 (내 차례면 보통 폴드, 아니면 차례는 그대로 두고 폴드만)
+function foldForKick(room, s) {
+  const g = room.game, p = g.seats[s];
+  if (!p || !p.inHand || p.folded || !['preflop', 'flop', 'turn', 'river'].includes(g.stage)) return;
+  if (g.toAct === s && !room.hold) { doAction(room, s, 'fold'); return; }
+  const pre = { stage: g.stage, pot: potNow(g), toCall: Math.max(0, g.currentBet - p.bet), stack: p.chips };
+  const st = g.foldOut(s);
+  histAct(room, s, pre, { type: 'fold', amount: 0 });
+  io.to(room.code).emit('act', { seat: s, type: 'fold', amount: 0 });
+  if (st) handleStatus(room, st);
+}
+function kickToken(room, tk) {
+  const g = room.game, s = room.tokens.has(tk) ? room.tokens.get(tk) : -1, p = s >= 0 ? g.seats[s] : null;
+  const name = p ? p.name : room.names?.get(tk) || '관전자';
+  if (p) {
+    foldForKick(room, s);
+    ledgerOf(room, tk, p.name).cashout += p.chips; // 남은 칩은 '나감'으로 정산 기록에 남음 (일어나기와 같음)
+    bustDecided(room, s);
+    g.removePlayer(s);
+    room.tokens.delete(tk);
+  }
+  room.approved.delete(tk); room.invited?.delete(tk); room.wids?.delete(tk);
+  room.deniedUntil.set(tk, Date.now() + KICK_MS);
+  (room.kicked ||= new Set()).add(tk);
+  for (const [sid, c] of [...room.sockets]) {
+    if (c.token !== tk) continue;
+    room.sockets.delete(sid);
+    const so = io.sockets.sockets.get(sid);
+    if (!so) continue;
+    so.data.kicked = true; // 연결이 끊기기 전까지 들어오는 요청(채팅 등)은 버림
+    so.emit('kicked', { code: room.code, wait: Math.ceil(KICK_MS / 1000) });
+    so.leave(room.code);
+    setTimeout(() => so.disconnect(true), 300); // 안내가 먼저 도착하도록 조금 뒤에 끊음 (화면은 로비로)
+  }
+  for (const [sid, q] of [...room.pending]) if (q.token === tk) { room.pending.delete(sid); io.to(sid).emit('denied', { wait: Math.ceil(KICK_MS / 1000), kicked: true }); }
+  io.to(room.code).emit('notice', `방장이 ${name}님을 내보냈어요`);
+  broadcast(room); sendReqs(room);
+}
+
 // 방장이 게임 끝내기: 모두에게 알리고 방을 지움 (초대 토큰도 같이 사라짐)
 function closeRoom(room) {
   if (room.closed) return;
@@ -605,6 +662,7 @@ io.on('connection', socket => {
   const on0 = socket.on.bind(socket);
   socket.on = (ev, fn) => on0(ev, (arg, ...rest) => {
     if (ev !== 'disconnect') {
+      if (socket.data.kicked) return;
       if (!bucket.take() || (BUCKETS[ev] && !BUCKETS[ev].take())) { if (++dropped === 1) console.warn('rate limited', ev, ip); return; }
       if (room) seat = seatOfToken(room, token); // 자리는 매번 토큰 기준으로 확인
     } else if (room) seat = seatOfToken(room, token);
@@ -632,6 +690,8 @@ io.on('connection', socket => {
   function watch(r, tok, inv) {
     token = useToken(tok);
     for (const o of rooms.values()) if (o !== r && o.pending.delete(socket.id)) sendReqs(o); // 다른 방에 걸어 둔 입장 대기는 정리
+    // 방장이 내보낸 사람: 10분 동안은 입장 요청도 못 함 (허락 없이 들어오는 시험용 방에서도)
+    if (r.kicked?.has(token) && !isMember(r, token) && (r.deniedUntil.get(token) || 0) > Date.now()) return socket.emit('denied', { wait: Math.ceil((r.deniedUntil.get(token) - Date.now()) / 1000), kicked: true });
     // 허가제: 방장·이미 허락받은 사람·앉아 있던 사람만 바로 입장, 나머지는 방장에게 입장 요청
     if (!OPEN_ROOMS && r.hostToken && !isMember(r, token)) {
       // 새로 오는 사람: 방장이 보낸 초대 링크의 토큰이 맞아야 입장 요청 가능
@@ -760,8 +820,19 @@ io.on('connection', socket => {
   socket.on('admit', ({ sid, ok } = {}) => {
     if (!room || token !== room.hostToken) return;
     const q = room.pending.get(String(sid || '')); if (!q) return;
+    room.kicked?.delete(q.token); // 내보낸 뒤 다시 온 사람: 이제는 보통 허락·거절과 같음
     if (ok) q.admit(); else { room.pending.delete(String(sid)); room.deniedUntil.set(q.token, Date.now() + 60000); io.to(String(sid)).emit('denied', { wait: 60 }); }
     sendReqs(room);
+  });
+
+  // 방장: 앉은 사람(seat)이나 관전자(wid)를 내보내기
+  socket.on('kick', ({ seat: ks, wid } = {}) => {
+    if (!room || token !== room.hostToken) return;
+    let tk = null;
+    if (Number.isInteger(ks) && ks >= 0 && ks <= 8 && room.game.seats[ks]) tk = tokenOfSeat(room, ks);
+    else if (typeof wid === 'string' && /^[0-9a-f]{12}$/.test(wid)) for (const [t, w] of room.wids || []) if (w === wid) tk = t;
+    if (!tk || tk === room.hostToken) return;
+    kickToken(room, tk);
   });
 
   socket.on('watch', ({ code, token: tok, inv } = {}) => {
