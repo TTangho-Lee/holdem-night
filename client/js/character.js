@@ -203,7 +203,7 @@ export class Character {
     }
     this.headParts.add(mouth);
     if (dealer) {
-      this.addMadeHair({ h: '#3b2416', l: 2 }); // 딜러(화질 낮음): 실사 딜러처럼 어깨까지 오는 짙은 갈색 긴 머리
+      this.addMadeHair({ h: '#16110f', l: 2 }); // 딜러(화질 낮음): 실사 딜러처럼 어깨까지 오는 검은 긴 머리
       const bow = new THREE.Group();
       for (const sx of [-1, 1]) {
         const w = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.05, 4), mat('#111'));
@@ -340,7 +340,7 @@ export class Character {
     const fid = Math.sin(t * 0.6 + this.seed * 3); // 손가락 꼼지락
     return {
       lean: 0.12 + br + (this.dealer ? 0.04 * Math.sin(t * 0.31 + 1) : 0),
-      headPitch: (this.isSelf ? 0.42 : 0.18) + this.look.pitch + (at ? (at.pitch - 0.18) * aw : 0),
+      headPitch: (this.isSelf ? 0.42 : this.dealer ? 0.04 : 0.18) + this.look.pitch + (at ? (at.pitch - (this.dealer ? 0.04 : 0.18)) * aw : 0), // 딜러는 쉴 때 고개를 덜 숙여 얼굴이 보이게
       // 딜러는 가만히 굳어 있지 않게 천천히 테이블을 둘러보고 몸무게를 옮김
       headYaw: this.look.yaw + (this.baseYaw || 0) + (this.dealer ? dSway + (at ? at.yaw * aw : 0) : this.isSelf ? 0 : 0.14 * Math.sin(t * 0.17 + this.seed)),
       headRoll: Math.sin(t * 0.5 + this.seed) * 0.03,
