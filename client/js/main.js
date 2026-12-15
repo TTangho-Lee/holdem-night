@@ -618,7 +618,7 @@ function inviteBases() {
   return list;
 }
 function currentInviteLink() {
-  const bases = inviteBases(), { base: b, fixed } = bases[Math.min(lanPick, bases.length - 1)];
+  const iv = state?.invite, bases = inviteBases(), { base: b, fixed } = bases[Math.min(lanPick, bases.length - 1)];
   if (iv && !iv.required) return fixed ? fixedRoomLink(b, state.code) : b + '/r/' + state.code; // 서버가 초대 토큰을 요구하지 않음 (HN_REQUIRE_INVITE=0·테스트 방)
   const t = hostInvite();
   return t ? (fixed ? fixedRoomLink(b, state.code, t) : makeInviteLink(b, state.code, t)) : null;
