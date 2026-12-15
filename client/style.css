@@ -492,6 +492,9 @@ body.panelOpen #chatMini { display: none; }
 #homeBox .hbHead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 14px; margin-bottom: 6px; }
 #homeBox .dim { color: rgba(255,255,255,0.55); font-size: 12px; }
 #homeBox .err { margin-top: 4px; }
+#homeAuto { margin: 0 0 8px; padding: 8px 10px; border-radius: 8px; background: rgba(0,0,0,0.25); font-size: 13px; }
+#homeAuto button { margin-top: 6px; }
+#homeAuto .bad { color: #ff9a8a; font-weight: 600; }
 #deskBack { margin: 0 auto 12px; display: block; font-size: 13px; padding: 6px 12px; border-radius: 8px; background: rgba(255,255,255,0.12); }
 #deskBack.hidden { display: none; }
 #hostNet .deskRow { margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.10); }

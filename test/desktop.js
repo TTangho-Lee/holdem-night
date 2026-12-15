@@ -212,6 +212,22 @@ async function serverTests() {
     for (const bad of ['javascript:alert(1)', 'https://evil.example.com/x', 'file:///etc/passwd', 'http://8.8.8.8:3000']) host.emit('desk', { op: 'open', url: bad, room: 'AB12', token: TK });
     await sleep(150);
     ok(ops().filter(m => m.op === 'open').length === nOpen, '이상한 서버 주소면 앱에 넘기지 않음');
+    // 앱을 켜자마자 집 서버로: 로비가 알림판에서 읽은 주소 → 앱이 켜져 있는지 보고 엶 / 그만두기
+    remote.emit('desk', { op: 'auto', url: 'https://friend.trycloudflare.com' });
+    await sleep(120);
+    ok(!ops().some(m => m.op === 'auto'), '터널로 온 화면은 집 서버로 바로 들어가기를 못 시킴');
+    host.emit('desk', { op: 'auto', url: 'https://home-pc.trycloudflare.com', extra: 1 });
+    ok(await until(() => ops().some(m => m.op === 'auto' && m.url === 'https://home-pc.trycloudflare.com' && !('extra' in m))), '켜자마자 집 서버로 → 앱에 주소 전달 (정해진 칸만)');
+    const nAuto = ops().filter(m => m.op === 'auto').length;
+    for (const bad of ['javascript:alert(1)', 'https://evil.example.com/x', 'http://8.8.8.8:3000', '']) host.emit('desk', { op: 'auto', url: bad });
+    await sleep(150);
+    ok(ops().filter(m => m.op === 'auto').length === nAuto, '이상한 주소면 앱에 넘기지 않음');
+    host.emit('desk', { op: 'autoCancel' });
+    ok(await until(() => ops().some(m => m.op === 'autoCancel')), "'이 PC에서 방 열기' → 앱에 그만두기 전달");
+    srv.send({ type: 'desk', home: '', board: false, alwaysOn: false, autostart: false, auto: 'off' });
+    ok(await until(() => host.last.netinfo?.desk?.auto === 'off'), "앱이 '집 서버가 꺼져 있어요'를 알리면 이 PC 화면에 전달");
+    srv.send({ type: 'desk', home: '', board: false, alwaysOn: false, autostart: false, auto: '<b>x' });
+    ok(await until(() => host.last.netinfo?.desk?.auto === ''), '정해진 상태가 아니면 비움');
     ok(!JSON.stringify(host.last).includes('A1b_A1b_'), '토큰을 화면에 다시 보내지 않음');
 
     // 고정 링크: 앱이 '페이지가 이 알림판을 읽는다'고 확인했을 때만 모든 화면에 알림 (초대 링크 앞부분)

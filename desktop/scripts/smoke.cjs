@@ -71,7 +71,7 @@ async function cdp(port) {
 async function appRun(exe) {
   console.log('\n설치된 앱: ' + exe);
   const DBG = 9333;
-  const app = spawn(exe, [`--remote-debugging-port=${DBG}`, '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', ...(process.env.SMOKE_ARGS || '').split(' ').filter(Boolean)], { stdio: 'inherit' });
+  const app = spawn(exe, [`--remote-debugging-port=${DBG}`, '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', ...(process.env.SMOKE_ARGS || '').split(' ').filter(Boolean)], { stdio: 'inherit', env: { ...process.env, HN_NO_AUTO_HOME: '1' } }); // 진짜 집 서버로 넘어가지 않게
   let c = null;
   for (let i = 0; i < 60 && !c; i++) { await sleep(1000); try { c = await cdp(DBG); } catch {} }
   ok(!!c, '앱 창이 뜸');

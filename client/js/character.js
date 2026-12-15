@@ -203,10 +203,7 @@ export class Character {
     }
     this.headParts.add(mouth);
     if (dealer) {
-      const hm = mat('#1c120c', 0.95);
-      const hair = new THREE.Mesh(new THREE.SphereGeometry(0.155, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), hm);
-      hair.position.y = 0.155; hair.scale.set(0.98, 1.05, 1.04); hair.rotation.x = -0.2;
-      this.headParts.add(hair);
+      this.addMadeHair({ h: '#16110f', l: 2 }); // 딜러(화질 낮음): 실사 딜러처럼 어깨까지 오는 검은 긴 머리
       const bow = new THREE.Group();
       for (const sx of [-1, 1]) {
         const w = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.05, 4), mat('#111'));
@@ -343,7 +340,7 @@ export class Character {
     const fid = Math.sin(t * 0.6 + this.seed * 3); // 손가락 꼼지락
     return {
       lean: 0.12 + br + (this.dealer ? 0.04 * Math.sin(t * 0.31 + 1) : 0),
-      headPitch: (this.isSelf ? 0.42 : 0.18) + this.look.pitch + (at ? (at.pitch - 0.18) * aw : 0),
+      headPitch: (this.isSelf ? 0.42 : this.dealer ? 0.04 : 0.18) + this.look.pitch + (at ? (at.pitch - (this.dealer ? 0.04 : 0.18)) * aw : 0), // 딜러는 쉴 때 고개를 덜 숙여 얼굴이 보이게
       // 딜러는 가만히 굳어 있지 않게 천천히 테이블을 둘러보고 몸무게를 옮김
       headYaw: this.look.yaw + (this.baseYaw || 0) + (this.dealer ? dSway + (at ? at.yaw * aw : 0) : this.isSelf ? 0 : 0.14 * Math.sin(t * 0.17 + this.seed)),
       headRoll: Math.sin(t * 0.5 + this.seed) * 0.03,
@@ -397,7 +394,18 @@ export class Character {
       this.faceW = Math.min(1, (this.faceW || 0) + dt / 0.25);
       this.faceLast = tgt;
     } else this.faceW = Math.max(0, (this.faceW || 0) - dt / 0.4);
-    if (!this.faceW) { this.face = null; return; }
+    if (!this.faceW) {
+      // 딜러: 웹캠이 없으니 늘 살짝 웃는 얼굴에 몇 초마다 눈을 깜빡임 (실사·도형 둘 다)
+      if (this.dealer) {
+        this.dBlink = (this.dBlink ?? 3) - dt;
+        if (this.dBlink < -0.16) this.dBlink = 2.2 + Math.random() * 3.5;
+        const b = this.dBlink < 0 ? Math.sin(Math.PI * Math.min(1, -this.dBlink / 0.16)) : 0;
+        const o = this.face || {};
+        o.jaw = 0; o.frown = 0; o.pucker = 0; o.brow = 0.08; o.smile = 0.42 + 0.08 * Math.sin(t * 0.4); o.blinkL = b; o.blinkR = b;
+        this.face = o; return;
+      }
+      this.face = null; return;
+    }
     const src = this.faceLast, w = this.faceW, o = this.face || {};
     for (const key of FACE_KEYS) o[key] = (src[key] || 0) * w;
     this.face = o;
