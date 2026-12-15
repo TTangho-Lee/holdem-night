@@ -73,6 +73,10 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
             echo "::warning::저장소 Secrets 에 ANDROID_KEYSTORE_BASE64·ANDROID_KEYSTORE_PASSWORD 가 없어서 시험판 키로 서명해요 (만들 때마다 서명이 바뀜)"
           fi
+      - name: 켜자마자 들어갈 집 서버 넣기
+        env:
+          HN_BOARD_ID: ${{ vars.HN_BOARD_ID }}   # 고정 링크 페이지와 같은 알림판 번호 (없으면 앱이 고정 링크 페이지에서 읽음)
+        run: node scripts/set-home.cjs
       - name: 시작 화면·링크 규칙 시험
         run: node test/android.js
       - uses: actions/setup-java@v4

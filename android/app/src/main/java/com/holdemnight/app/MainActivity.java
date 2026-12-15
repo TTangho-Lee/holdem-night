@@ -59,6 +59,7 @@ public class MainActivity extends Activity {
     private AlertDialog cameraDialog;
     private final Set<String> cameraOkHosts = new HashSet<>(); // 이번에 앱을 켠 동안 카메라를 허락한 서버
     private long lastBack;
+    static final String NO_AUTO = "hn_no_auto"; // 이 값을 켜고 앱을 열면 집 서버로 바로 들어가지 않고 시작 화면에 머묾 (에뮬레이터 확인용)
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -77,7 +78,11 @@ public class MainActivity extends Activity {
         createWebView();
 
         if (saved != null && web.restoreState(saved) != null) return;
-        openLauncher(sharedLink(getIntent()), null);
+        String link = sharedLink(getIntent());
+        // 링크 없이 앱을 켜면 시작 화면이 집 서버(고정 링크와 같은 알림판)로 바로 들어감 (#auto=1)
+        if (link != null) openLauncher(link, null);
+        else if (getIntent() != null && getIntent().getBooleanExtra(NO_AUTO, false)) openLauncher(null, null); // 에뮬레이터 확인용: 진짜 집 서버로 가지 않음
+        else web.loadUrl(GameUrls.LAUNCHER_URL + "#auto=1");
     }
 
     private void createWebView() {
@@ -149,10 +154,13 @@ public class MainActivity extends Activity {
     }
 
     /** 시작 화면을 엶. link 가 있으면 시작 화면이 검사한 뒤 그 방으로 들어감 */
-    private void openLauncher(String link, String errorHost) {
+    private void openLauncher(String link, String errorHost) { openLauncher(link, errorHost, 0); }
+
+    /** httpCode: 서버 대신 터널(Cloudflare)이 오류 화면을 보냈을 때 그 번호 (서버가 꺼졌다는 뜻). 0 이면 연결 자체가 안 됨 */
+    private void openLauncher(String link, String errorHost, int httpCode) {
         String url = GameUrls.LAUNCHER_URL;
         if (link != null) url += "#open=" + Uri.encode(link);
-        else if (errorHost != null) url += "#err=load&host=" + Uri.encode(errorHost);
+        else if (errorHost != null) url += "#err=load&host=" + Uri.encode(errorHost) + (httpCode > 0 ? "&code=" + httpCode : "");
         web.loadUrl(url);
     }
 
@@ -261,7 +269,7 @@ public class MainActivity extends Activity {
             // 방장 PC가 꺼지면 터널이 5xx 오류 화면을 보냄 → 시작 화면에서 알려 줌
             if (!req.isForMainFrame() || res.getStatusCode() < 500) return;
             String s = req.getUrl().toString();
-            if (GameUrls.isGame(s)) openLauncher(null, GameUrls.label(s));
+            if (GameUrls.isGame(s)) openLauncher(null, GameUrls.label(s), res.getStatusCode());
         }
 
         @Override

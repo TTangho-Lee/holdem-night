@@ -189,11 +189,17 @@ export function appUrl(kind, link) {
   return `intent://open?u=${encodeURIComponent(link)}#Intent;scheme=${APP_SCHEME};package=${APP_PACKAGE};S.browser_fallback_url=${encodeURIComponent(back.href)};end`;
 }
 
+// 설치 파일: 안드로이드는 누르면 바로 최신 APK 가 받아지는 고정 주소, PC 는 윈도·맥 파일이 있는 최신 설치 파일 페이지
+export const APK_URL = 'https://github.com/TTangho-Lee/holdem-night/releases/latest/download/HoldemNight.apk';
+export const RELEASES_URL = 'https://github.com/TTangho-Lee/holdem-night/releases/latest';
+export const installUrl = kind => kind === 'android' ? APK_URL : RELEASES_URL;
+
 let webMode = false;
 function useWeb() { webMode = true; start(); }
 function choose(kind, noApp) {
   const room = roomFromUrl();
   const what = room ? `방 ${room.room} 초대` : '집 서버';
+  $('#getApp').href = installUrl(kind);
   $('#useApp').textContent = noApp ? '앱으로 다시 열기' : kind === 'pc' ? 'PC 앱으로 열기' : '앱으로 열기';
   if (noApp) ui.set('홀덤 나잇 앱이 없는 것 같아요', '앱을 설치하거나, 설치 없이 웹으로 바로 들어갈 수 있어요', { spin: false, pick: true });
   else ui.set('어떻게 들어갈까요?', `${what} · 앱이나 웹 중에 골라 주세요`, { spin: false, pick: true });

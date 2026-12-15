@@ -74,8 +74,8 @@ function page(req, res) {
   const host = String(req.get('host') || '').replace(/[^A-Za-z0-9.:\-\[\]]/g, '');
   const base = escapeHtml(`${req.protocol === 'https' ? 'https' : 'http'}://${host}`);
   const title = code ? `홀덤 나잇 · 방 ${code}` : '홀덤 나잇 · Hold\u2019em Night';
-  const desc = code ? '링크를 누르고 원하는 자리에 앉으세요' : '친구들끼리 하는 3D 홀덤 테이블';
-  const og = `<meta property="og:title" content="${title}"><meta property="og:description" content="${desc}">` +
+  // 미리보기 설명 문구는 넣지 않음: 제목과 그림만 보이게 (사용자 요청)
+  const og = `<meta property="og:title" content="${title}">` +
     `<meta property="og:image" content="${base}/og.png"><meta property="og:url" content="${base}${code ? '/r/' + code : '/'}"><meta property="og:type" content="website">`;
   // 화면 속 파일 경로는 상대 경로(앱에서도 열리게)라서, /r/ABCD 에서도 사이트 맨 위 기준으로 읽도록 <base> 지정
   res.type('html').send(INDEX.replace('<!--OG-->', '<base href="/">' + og));
@@ -1025,6 +1025,7 @@ let fixedHome = '';
 // PC 앱 설정 (Electron 앱만 보냄, 집 PC 서버 실행기는 안 보냄): 이 PC에서 연 화면에만 보여 주고, 바꾸는 요청은 앱으로 넘김
 //   home: 저장해 둔 '집 서버' 주소나 알림판 링크 · homeErr: 들어가지 못한 이유 · board: 이 앱이 주소 알림판에 적는 중(링크는 위 board)
 //   boardErr: 알림판에 못 적은 이유 · alwaysOn: '이 PC를 상시 서버로' 켜짐 · autostart: 로그인하면 자동 시작
+//   auto: 앱을 켜자마자 집 서버로 들어가는 중('checking')·집 서버가 꺼져 있음('off')
 let desk = null;
 const short = (v, n) => typeof v === 'string' ? v.slice(0, n) : '';
 const HOME_URL_RE = /^(?:https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}|http:\/\/(?:10|172|192)\.\d{1,3}\.\d{1,3}\.\d{1,3}(?::\d{1,5})?)$/;
@@ -1040,6 +1041,11 @@ function deskOp(socket, d) {
     if (token && !BOARD_TOKEN_RE.test(token)) return socket.emit('netinfo', { desk: { ...desk, boardErr: '토큰 모양이 아니에요. GitHub에서 받은 토큰 전체를 붙여 넣어 주세요' } });
     toApp({ type: 'deskOp', op: 'board', token });
   } else if (d.op === 'alwaysOn') toApp({ type: 'deskOp', op: 'alwaysOn', on: d.on === true });
+  else if (d.op === 'auto') {
+    // 앱을 켜자마자 들어갈 집 서버: 이 PC 로비가 알림판에서 읽은 주소 → 앱이 켜져 있는지 확인하고 이 창에 엶
+    const url = typeof d.url === 'string' && HOME_URL_RE.test(d.url) ? d.url : '';
+    if (url) toApp({ type: 'deskOp', op: 'auto', url });
+  } else if (d.op === 'autoCancel') toApp({ type: 'deskOp', op: 'autoCancel' });
   else if (d.op === 'open') {
     // 앱 주소(holdemnight://)로 받은 링크를 이 PC 로비가 풀어 준 결과: 들어갈 서버와 (방 링크면) 방·초대 토큰
     const url = typeof d.url === 'string' && HOME_URL_RE.test(d.url) ? d.url : '';
@@ -1050,7 +1056,7 @@ function deskOp(socket, d) {
 }
 function onApp(m) {
   if (m && m.type === 'desk') {
-    desk = { home: short(m.home, 300), homeErr: short(m.homeErr, 200), board: m.board === true, boardErr: short(m.boardErr, 200), alwaysOn: m.alwaysOn === true, autostart: m.autostart === true };
+    desk = { home: short(m.home, 300), homeErr: short(m.homeErr, 200), board: m.board === true, boardErr: short(m.boardErr, 200), alwaysOn: m.alwaysOn === true, autostart: m.autostart === true, auto: ['checking', 'off'].includes(m.auto) ? m.auto : '' };
     for (const s of io.sockets.sockets.values()) if (fromThisPc(s)) s.emit('netinfo', { desk });
     return;
   }
