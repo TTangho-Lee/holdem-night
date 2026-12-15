@@ -4,7 +4,8 @@ import { PLAYER_AVATARS, avatarsEnabled, QUALITY } from './avatar.js';
 import { handLabel, cardChip } from './handeval.js';
 import { connect, inviteUrl, roomFromLocation, goToRoom, showRoom, showLobby, lobbyUrl, isLoopbackPage, SERVER_ORIGIN, REMOTE } from './net.js';
 import { PROTOCOL, APP_VERSION } from './version.js';
-import { parseInvite, makeInviteLink, serverLabel, resolveHome, resolveAppLink, fixedRoomLink, PAGES_HOME } from './invite.js';
+import { parseInvite, makeInviteLink, serverLabel, resolveHome, resolveAppLink, resolveBuiltinHome, fixedRoomLink, PAGES_HOME } from './invite.js';
+import { HOME_BOARD } from './home-config.js';
 import { HeadTracker, cameraSupport, sensFromPct, DEFAULT_SENS_PCT } from './headtrack.js';
 import { bindCameraSelect, currentCamera } from './camera.js';
 import { isAndroidBrowser, openInApp, autoOpen, appMissing } from './openapp.js';
@@ -502,7 +503,7 @@ function setNet(h) {
   if (typeof h.fixed === 'string') { const f = h.fixed === PAGES_HOME ? h.fixed : ''; if (f !== fixedHome) { fixedHome = f; lanPick = 0; renderHostNet(); if (!$('#inviteModal').classList.contains('hidden')) renderInvite(true); } }
   if (h.desk && typeof h.desk === 'object') {
     const d = h.desk;
-    desk = { home: String(d.home || ''), homeErr: String(d.homeErr || ''), board: d.board === true, boardErr: String(d.boardErr || ''), alwaysOn: d.alwaysOn === true, autostart: d.autostart === true };
+    desk = { home: String(d.home || ''), homeErr: String(d.homeErr || ''), board: d.board === true, boardErr: String(d.boardErr || ''), alwaysOn: d.alwaysOn === true, autostart: d.autostart === true, auto: ['checking', 'off'].includes(d.auto) ? d.auto : '' };
     renderHome();
   }
   if (Array.isArray(h.lan)) lanUrls = h.lan.filter(u => typeof u === 'string' && /^http:\/\/[\d.]+:\d+$/.test(u));
@@ -553,7 +554,43 @@ const HOME_ERR = {
   invite: '초대 링크가 잘렸거나 이 앱이 들어갈 수 없는 서버예요. 방장에게 링크 전체를 다시 받아 주세요',
 };
 let homeAuto = new URLSearchParams(location.search).get('go') === 'home';
-if (homeAuto) history.replaceState(null, '', location.pathname);
+// 앱을 켜자마자(또는 메뉴의 '집 서버로 들어가기'): ?go=auto → 저장한 집 서버, 없으면 앱에 넣어 둔 집 서버(고정 링크와 같은 알림판)로 바로 들어감
+let goAuto = new URLSearchParams(location.search).get('go') === 'auto';
+if (homeAuto || goAuto) history.replaceState(null, '', location.pathname);
+let autoMsg = ''; // 앱이 확인하기 전, 화면이 알림판을 읽는 동안·못 읽었을 때 보여 줄 글
+const AUTO_ERR = {
+  noServer: '집 서버가 꺼져 있어요. 집 PC가 켜져 있고 서버가 돌고 있는지 확인해 주세요. 아래에서 이 PC로 방을 열어도 돼요',
+  board: '집 서버 주소를 읽지 못했어요. 인터넷 연결을 확인하고 다시 연결을 눌러 주세요',
+  pages: '고정 링크가 아직 집 서버와 연결되지 않았어요',
+  bad: '저장해 둔 집 서버 주소가 올바르지 않아요. 아래 칸에 다시 넣어 주세요',
+};
+// 집 서버 주소를 알아내서 앱에 넘김 → 앱이 그 서버가 켜져 있는지 확인하고 들어감 (꺼져 있으면 desk.auto 'off')
+async function autoHome() {
+  if (!desk || !isLoopbackPage()) return;
+  autoMsg = '집 서버 주소를 확인하는 중…'; renderAuto();
+  const r = desk.home ? await resolveHome(desk.home, fetchJson) : await resolveBuiltinHome(HOME_BOARD, fetchJson);
+  if (r.error) {
+    // 집 서버를 따로 정하지 않았고 앱에도 없으면: 조용히 이 PC 로비
+    autoMsg = r.error === 'unset' && !desk.home ? '' : (AUTO_ERR[r.error] || AUTO_ERR.board);
+    renderAuto(); return;
+  }
+  autoMsg = '';
+  socket.emit('desk', { op: 'auto', url: r.url });
+}
+function renderAuto() {
+  const el = $('#homeAuto');
+  if (!el) return;
+  const st = desk && desk.auto;
+  let html = '';
+  if (st === 'checking') html = `<div>🏠 <b>집 서버에 연결하는 중…</b> <button id="autoStop">이 PC에서 방 열기</button></div><div class="dim">집 서버를 방금 켰다면 1분쯤 걸릴 수 있어요</div>`;
+  else if (st === 'off') html = `<div class="bad">집 서버가 꺼져 있어요</div><div class="dim">집 PC가 켜져 있고 서버가 돌고 있는지 확인해 주세요. 아래에서 이 PC로 방을 열어도 돼요</div><button id="autoRetry">다시 연결</button>`;
+  else if (autoMsg) html = `<div class="${/중…$/.test(autoMsg) ? 'dim' : 'bad'}">${esc(autoMsg)}</div>${/중…$/.test(autoMsg) ? '' : '<button id="autoRetry">다시 연결</button>'}`;
+  el.innerHTML = html;
+  el.classList.toggle('hidden', !html);
+  const stop = $('#autoStop'), retry = $('#autoRetry');
+  if (stop) stop.onclick = () => { stop.disabled = true; socket.emit('desk', { op: 'autoCancel' }); };
+  if (retry) retry.onclick = () => { retry.disabled = true; autoHome(); };
+}
 function renderHome() {
   const box = $('#homeBox');
   if (!desk || !isLoopbackPage()) { box.classList.add('hidden'); return; }
@@ -561,6 +598,8 @@ function renderHome() {
   $('#homeErr').textContent = desk.homeErr ? (HOME_ERR[desk.homeErr] || desk.homeErr) : '';
   box.classList.remove('hidden');
   if (homeAuto && desk.home) { homeAuto = false; $('#homeGo').click(); }
+  if (goAuto) { goAuto = false; autoHome(); }
+  renderAuto();
   if (goLink) { const l = goLink; goLink = ''; openGoLink(l); }
 }
 async function fetchJson(u) { const res = await fetch(u, { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' }); if (!res.ok) throw new Error(res.status); return res.json(); }

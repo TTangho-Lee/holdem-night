@@ -167,6 +167,22 @@ export async function resolveHome(text, fetchJson) {
   return { error: 'bad' };
 }
 
+// 앱을 켜자마자 들어갈 집 서버 (따로 넣은 주소가 없을 때): 고정 링크 페이지(board.json)의 알림판 번호를 먼저 읽고,
+// 못 읽으면 앱을 만들 때 넣어 둔 번호(home-config.js 의 HOME_BOARD)를 씀. 그 알림판에서 지금 서버 주소를 읽음
+// 결과 { url } 또는 { error }: 'unset'(어느 쪽도 번호가 없음 → 조용히 이 기기 화면) · 'board'(못 읽음) · 'noServer'(알림판에 주소 없음)
+export async function resolveBuiltinHome(baked, fetchJson) {
+  let id = null, netFail = false;
+  try { id = boardFromPages(await fetchJson(pagesBoardFile(PAGES_HOME))); }
+  catch (e) { netFail = !/^404$/.test(String((e && (e.status || e.message)) || '')); }
+  const b = String(baked || '').trim().toLowerCase();
+  if (!id && /^[0-9a-f]{20,40}$/.test(b)) id = b;
+  if (!id) return { error: netFail ? 'board' : 'unset' };
+  let gist;
+  try { gist = await fetchJson(boardApi(id)); } catch (e) { return { error: 'board' }; }
+  const srv = serverFromBoard(gist);
+  return srv ? { url: srv } : { error: 'noServer' };
+}
+
 // PC 앱이 앱 주소(holdemnight://open?u=<링크>)로 받은 링크 → 들어갈 서버와 방 (고정 링크 페이지의 "PC 앱으로 열기")
 // 고정 링크·알림판·서버 주소는 resolveHome 과 같은 규칙, 초대 링크(서버/r/ABCD#…)는 초대 규칙(parseInvite)
 // 결과 { url, room, token } (방이 없으면 room '') · { local: 이 서버(self)의 방 주소 } · { error }
