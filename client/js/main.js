@@ -309,7 +309,8 @@ socket.on('denied', d => {
   $('#lobby').classList.add('hidden'); $('#knockModal').classList.remove('hidden'); $('#knockNameL').classList.add('hidden');
   $('#knockGo').disabled = true;
   let left = d && d.wait ? d.wait : 0;
-  const show = () => { $('#knockSub').textContent = left > 0 ? `방장이 입장을 거절했어요. ${left}초 뒤에 다시 요청할 수 있어요` : '방장이 입장을 거절했어요'; };
+  const kicked = !!(d && d.kicked);
+  const show = () => { $('#knockSub').textContent = kicked ? (left > 0 ? `방장이 이 방에서 내보냈어요. ${left >= 60 ? Math.ceil(left / 60) + '분' : left + '초'} 뒤에 다시 요청할 수 있어요` : '방장이 이 방에서 내보냈어요') : left > 0 ? `방장이 입장을 거절했어요. ${left}초 뒤에 다시 요청할 수 있어요` : '방장이 입장을 거절했어요'; };
   show();
   if (left > 0) deniedTimer = setInterval(() => {
     left--; show();
@@ -739,6 +740,36 @@ $('#invListed').onclick = () => socket.emit('setListed', { on: !state?.listed })
 $('#invOff').onclick = () => { if (confirm('초대 링크를 끌까요? 이미 들어온 사람은 그대로 있고, 새로 들어오려는 사람만 막혀요')) socket.emit('revokeInvite'); };
 // 게임 끝내기: 방이 사라지고 모두 로비로 (정산은 먼저)
 $('#closeBtn').onclick = () => { if (confirm('게임을 끝내면 모두 나가고 방과 초대 링크가 사라져요. 정산이 필요하면 먼저 해 두세요. 끝낼까요?')) socket.emit('closeSession'); };
+// 방장: 플레이어 내보내기 (앉은 사람 + 관전자). 누를 때 한 번 더 묻고 보냄
+const LIVE_STAGES = ['preflop', 'flop', 'turn', 'river'];
+function kickTargets(st) {
+  const out = [];
+  st.seats.forEach((p, i) => {
+    if (!p || i === st.host) return;
+    const live = p.inHand && !p.folded && LIVE_STAGES.includes(st.stage);
+    out.push({ seat: i, name: p.name, live, note: `${p.chips.toLocaleString()}칩${live ? ' · 이번 판 참여 중' : ''}${!p.connected ? ' · 연결 끊김' : ''}` });
+  });
+  for (const w of st.watchers || []) out.push({ wid: w.id, name: w.name, note: '관전 중' });
+  return out;
+}
+function renderKick() {
+  const list = kickTargets(state);
+  $('#kickList').innerHTML = list.length ? list.map((t, k) => `<div class="kr"><span><b>${esc(t.name)}</b><em>${esc(t.note)}</em></span><button data-k="${k}">내보내기</button></div>`).join('') : '<div class="none">내보낼 사람이 없어요</div>';
+  $('#kickList').querySelectorAll('button').forEach(b => b.onclick = () => {
+    const t = list[+b.dataset.k]; if (!t) return;
+    if (!confirm(`${t.name}님을 내보낼까요?${t.live ? ' 이번 판은 폴드 처리돼요.' : ''} 10분 동안 다시 입장 요청을 할 수 없어요.`)) return;
+    socket.emit('kick', t.seat != null ? { seat: t.seat } : { wid: t.wid });
+  });
+}
+$('#kickBtn').onclick = () => { if (!state?.isHost) return; $('#kickModal').classList.remove('hidden'); renderKick(); };
+$('#kickClose').onclick = () => $('#kickModal').classList.add('hidden');
+// 방장이 나를 내보냄: 로비로 돌아가 안내
+socket.on('kicked', ({ code, wait } = {}) => {
+  if (code) { ss.del('hn_inv:' + code); ss.del('hn_ok:' + code); ss.del('hn_list:' + code); }
+  try { sessionStorage.removeItem('hn_knock'); } catch (e) {}
+  ss.set('hn_closedMsg', `방장이 방에서 내보냈어요. ${Math.ceil((wait || 600) / 60)}분 뒤에 다시 입장 요청을 할 수 있어요`);
+  location.replace(lobbyUrl(quality));
+});
 socket.on('closed', ({ code } = {}) => {
   if (code) { ls.del('hn_hostinv:' + code); ss.del('hn_inv:' + code); ss.del('hn_ok:' + code); }
   ss.set('hn_closedMsg', state?.isHost ? '게임을 끝냈어요' : '방장이 게임을 끝냈어요');
@@ -838,6 +869,8 @@ function updateHud() {
   $('#pauseBtn').classList.toggle('hidden', !st.isHost);
   $('#settleBtn').classList.toggle('hidden', !st.isHost);
   $('#closeBtn').classList.toggle('hidden', !st.isHost);
+  $('#kickBtn').classList.toggle('hidden', !st.isHost);
+  if (!$('#kickModal').classList.contains('hidden')) { if (st.isHost) renderKick(); else $('#kickModal').classList.add('hidden'); }
   if (!$('#inviteModal').classList.contains('hidden')) { if (st.isHost) renderInvite(); else $('#inviteModal').classList.add('hidden'); }
   $('#settleBtn').disabled = !st.paused; // 일시정지 상태에서만 정산
   $('#settleBtn').title = st.paused ? '' : '일시정지한 뒤에 정산할 수 있어요';
@@ -944,7 +977,7 @@ function updateAfterHand() {
 // 메뉴 (☰): 소리·화질·일어나기·일시정지·정산
 $('#menuBtn').onclick = e => { e.stopPropagation(); $('#menu').classList.toggle('hidden'); };
 document.addEventListener('pointerdown', e => { if (!$('#menu').contains(e.target) && e.target !== $('#menuBtn')) $('#menu').classList.add('hidden'); });
-['#standBtn', '#pauseBtn', '#settleBtn', '#closeBtn'].forEach(q => $(q).addEventListener('click', () => $('#menu').classList.add('hidden')));
+['#standBtn', '#pauseBtn', '#settleBtn', '#kickBtn', '#closeBtn'].forEach(q => $(q).addEventListener('click', () => $('#menu').classList.add('hidden')));
 document.querySelectorAll('#cerRow button').forEach(b => b.onclick = () => {
   if (!state || cerDoneHand === state.handNo) return;
   cerDoneHand = state.handNo; socket.emit('ceremony', { type: b.dataset.c }); world.ceremony(mySeat, b.dataset.c); updateAfterHand();

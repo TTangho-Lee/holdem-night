@@ -157,6 +157,15 @@ label input { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; 
 #settleTable th, #settleTable td { padding: 7px 6px; border-bottom: 1px solid rgba(255,255,255,0.1); text-align: right; }
 #settleTable th:first-child, #settleTable td:first-child { text-align: left; }
 #settleTable .plus { color: #6fe08a; font-weight: 800; } #settleTable .minus { color: #ff7a7a; font-weight: 800; }
+#kickModal { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,0.5); z-index: 6; pointer-events: auto; }
+#kickModal h2 { margin: 0; color: #ffd98f; }
+#kickModal .sub { line-height: 1.45; margin: 6px 0 10px; }
+#kickList { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow-y: auto; margin-bottom: 10px; }
+#kickList .kr { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.06); }
+#kickList .kr span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#kickList .kr em { color: rgba(255,255,255,0.6); font-style: normal; font-size: 12px; margin-left: 6px; }
+#kickList .kr button { width: auto; margin: 0; padding: 7px 12px; border-radius: 9px; background: rgba(220,70,60,0.85); color: #fff; font-weight: 700; }
+#kickList .none { opacity: 0.7; text-align: center; padding: 8px; }
 #pauseBtn.wait { background: rgba(224,166,64,0.35); }
 #settleBtn:disabled { opacity: 0.4; }
 
