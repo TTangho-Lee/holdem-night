@@ -139,7 +139,7 @@ if (OPEN_ROOMS) console.warn('주의: HN_OPEN=1 이라 방장 허락 없이 누�
 const HOLD_MS = T(1600);    // 마지막 베팅 칩이 앞에 놓이는 걸 보여주는 시간
 const COLLECT_MS = T(2100); // 딜러가 칩을 팟으로 모으는 연출 시간 (끝난 뒤 다음 카드)
 const dealMs = n => T(1300 + n * 2 * 340 + 600); // 클라이언트 딜링 연출 시간과 맞춤
-const GESTURES = new Set(['peek', 'board', 'shuffle', 'tap', 'think', 'nod', 'shake', 'drink', 'stretch', 'throw']);
+const GESTURES = new Set(['peek', 'board', 'shuffle', 'tap', 'think', 'nod', 'shake', 'drink', 'stretch', 'throw', 'beer']);
 const CEREMONIES = new Set(['arms', 'fist', 'clap', 'slap', 'cool', 'rake']);
 const rooms = new Map();
 
@@ -902,9 +902,17 @@ io.on('connection', socket => {
     io.to(room.code).emit('chat', m);
   });
 
-  socket.on('gesture', ({ type, on } = {}) => {
+  socket.on('gesture', ({ type, on, target } = {}) => {
     if (!room || seat < 0 || !GESTURES.has(type)) return;
     if (type === 'throw') { const now = Date.now(); if (now - (socket.lastThrow || 0) < 2000) return; socket.lastThrow = now; } // 투척 연타 방지
+    if (type === 'beer') {
+      // 맥주 끼얹기: 대상은 앉아 있는 다른 사람 자리 또는 -1(딜러). 잔을 다시 채우는 시간이 있어 3초에 한 번
+      const seats = room.game.seats;
+      if (!Number.isInteger(target) || target < -1 || target >= seats.length || target === seat || (target >= 0 && !seats[target])) return;
+      const now = Date.now(); if (now - (socket.lastBeer || 0) < 3000) return; socket.lastBeer = now;
+      socket.to(room.code).emit('gesture', { seat, type, on: true, target });
+      return;
+    }
     socket.to(room.code).emit('gesture', { seat, type, on: !!on });
   });
 

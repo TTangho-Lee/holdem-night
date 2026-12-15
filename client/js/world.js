@@ -533,7 +533,7 @@ class SeatView {
     });
     const mw = C ? Math.min(1, Math.max(0, C.mugHeld)) : 0;
     // 잔을 잡으러 가는/내려놓는 동안: 손 안의 잔 자리가 컵홀더의 잔과 정확히 겹치도록 손 위치를 보정 → 잔이 손가락 사이로 미끄러지지 않음
-    if (ch && ch.body && ch.oneShot && ch.oneShot.name === 'drink') {
+    if (ch && ch.body && ch.oneShot && (ch.oneShot.name === 'drink' || ch.oneShot.name === 'beer')) {
       const { p, n } = ch.body.palm(ch, 'l');
       const hp0 = p.clone().addScaledVector(n, this.world.mugN ?? 0.065); hp0.y -= this.world.mugY ?? 0.065;
       const err = this.mugLocal.clone().sub(hp0);
@@ -552,7 +552,9 @@ class SeatView {
       // 잔은 손이 쥔 곳(잔 가운데 높이)을 축으로 기울임 → 기울여도 잔이 손에서 빠져나가거나 손가락을 뚫고 들어가지 않음
       // (예전엔 잔 바닥을 축으로 기울여, 마실 때 잔 몸통이 손에서 5cm쯤 밀려나 손과 잔이 겹쳐 보였음)
       const gy = this.world.mugY ?? 0.065;
-      this.mug.rotation.set(-1.0 * tilt * mw, 0, 0);
+      // 맥주 끼얹기: 잔 입구를 맞힐 사람 쪽(mugAimYaw)으로 확 기울임. 기울기 시작할 때 방향이 툭 바뀌지 않게 기울기에 맞춰 돌림
+      const pour = Math.max(0, Math.min(1, C.mugPour || 0));
+      this.mug.rotation.set((-1.0 * tilt * (1 - pour) + 1.9 * pour) * mw, (C.mugAimYaw || 0) * Math.min(1, pour * 4), 0, 'YXZ');
       hp.y += gy; hp.sub(v3(0, gy, 0).applyEuler(this.mug.rotation));
       this.mug.position.copy(this.mugLocal).lerp(hp, mw);
       this.mugLast = hp.clone();
@@ -567,7 +569,7 @@ class SeatView {
       }
       this.mugMw = 0;
       this.mug.position.copy(this.mugLocal);
-      this.mug.rotation.set(0, 0, 0);
+      this.mug.rotation.set(0, 0, 0, 'YXZ');
     }
     const sh = C && C.shuffle > 0.5;
     this.shuffleChips.visible = !!sh;
@@ -613,7 +615,10 @@ class SeatView {
       const k = Math.floor(t * 16 / (Math.PI * 2) * 4);
       if (k !== this._tapK) { this._tapK = k; sfx.tap(); }
     }
-    if (this.glow.visible) this.glow.material.opacity = 0.45 + Math.sin(t * 4) * 0.2;
+    if (this.glow.visible) {
+      const w = this.world, mine = w.noSelfTurnLight && w.mySeat >= 0 && w.viewOf(w.mySeat) === this; // 내 차례 불빛을 끄면 내 자리 바닥 빛도 숨김
+      this.glow.material.opacity = mine ? 0 : 0.45 + Math.sin(t * 4) * 0.2;
+    }
   }
 }
 
@@ -966,7 +971,7 @@ export class World {
   // 지금 차례인 사람 칸: 그 자리 위에서 내려오는 따뜻한 불빛 (바닥 빛보다 넓고, 숨 쉬듯 밝아졌다 어두워짐)
   updateTurnLight(dt, t) {
     const L = this.turnLight; if (!L) return;
-    const on = this.turnSeat >= 0;
+    const on = this.turnSeat >= 0 && !(this.noSelfTurnLight && this.turnSeat === this.mySeat); // 내 차례 불빛을 끈 사람은 내 자리 조명도 켜지 않음
     if (on) {
       const sv = this.viewOf(this.turnSeat);
       sv.group.updateMatrixWorld(true);
@@ -1054,6 +1059,7 @@ export class World {
     const handle = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.007, 8, 16, Math.PI), this.mugGlass);
     handle.position.set(-0.04, 0.065, 0); handle.rotation.z = Math.PI / 2;
     g.add(glass, beer, foam, handle); beer.castShadow = true;
+    g.userData = { beer, foam }; // 맥주 양 (끼얹은 뒤 줄었다가 다시 채워짐)
     return g;
   }
 
@@ -1104,6 +1110,11 @@ export class World {
     return this._byaw[seat];
   }
   selfChar() { return this.mySeat >= 0 ? this.viewOf(this.mySeat).char : null; }
+  // 그 자리 사람이 내 화면에서 왼쪽(-1)~오른쪽(+1) 어디쯤 있는지 (맥주 던질 사람 고르기 목록 순서)
+  seatScreenX(seat) {
+    const p = this.viewOf(seat).group.localToWorld(v3(0, 1.1, 0)).project(this.camera);
+    return p.z > 1 ? (p.x < 0 ? -9 : 9) : p.x;
+  }
   remapSeats() {
     for (const sv of this.seats) {
       sv.setPlayer(null);
@@ -1832,9 +1843,10 @@ export class World {
     if (ev.type === 'check') { sfx.knock(0.36); sfx.knock(0.56); } // 손이 펠트를 치는 순간 (character.js 체크 동작과 맞춤)
   }
 
-  gesture(seat, type, on) {
+  gesture(seat, type, on, target) {
     const sv = this.viewOf(seat);
     if (!sv.char) return;
+    if (type === 'beer') return this.throwBeer(sv, target);
     if (type in sv.char.held) { if (on) sv.char.oneShot = null; sv.char.held[type] = on; } // 새 동작 시작 시 이전 동작 멈춤
     else { sv.char.play(type); if (type === 'drink') sfx.gulp(1.0); if (type === 'throw') this.throwTrash(sv); }
   }
@@ -1996,6 +2008,113 @@ export class World {
     const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, transparent: true, depthTest: false })); sp.renderOrder = 21;
     sp.position.copy(pos); this.scene.add(sp);
     anim(0.7, 0, u => { const k = (0.12 + 0.1 * Math.sin(Math.min(1, u * 3) * Math.PI / 2)) * big; sp.scale.set(k, k, 1); sp.material.opacity = 1 - Math.max(0, u - 0.6) / 0.4; sp.position.y = pos.y + u * 0.05; }, () => { this.scene.remove(sp); t.dispose(); sp.material.dispose(); });
+  }
+
+  // ---------- 맥주 끼얹기 ----------
+  // target: 자리 번호, -1 은 딜러. 던지는 사람이 잔을 들어 상대 쪽으로 뿌리면(0.47) 맥주 줄기가 날아가 얼굴에 맞고 튐 → 맞은 사람 움찔·얼굴 훔치기
+  beerTarget(target) {
+    if (target === -1) { const D = this.dealer; if (!D) return null; D.root.updateMatrixWorld(true); return D.root.localToWorld(D.headPoint(v3(0, -0.03, 0.11))); }
+    const tv = this.viewOf(target); if (!tv) return null;
+    const ch = tv.char;
+    if (!ch) return tv.group.localToWorld(v3(0, 1.12, 0.12));
+    ch.root.updateMatrixWorld(true);
+    return ch.root.localToWorld(ch.headPoint(v3(0, -0.03, ch.isSelf ? 0.16 : 0.11)));
+  }
+
+  throwBeer(sv, target) {
+    const ch = sv.char; if (!ch || target == null || sv === this.viewOf(target)) return;
+    const tw = this.beerTarget(target); if (!tw) return;
+    ch.root.updateMatrixWorld(true);
+    ch.play('beer', { aim: ch.root.worldToLocal(tw.clone()) });
+    if (ch.oneShot?.name !== 'beer') return;
+    const os = ch.oneShot;
+    later(os.dur * 0.47, () => { if (sv.char === ch && ch.oneShot === os) this.splashBeer(sv, target); });
+  }
+
+  setBeerLevel(sv, L) {
+    const u = sv.mug.userData; if (!u?.beer) return;
+    sv.beerLevel = L;
+    u.beer.scale.y = Math.max(0.02, L); u.beer.position.y = 0.002 + 0.05 * Math.max(0.02, L);
+    u.foam.position.y = 0.008 + 0.1 * L; u.foam.visible = L > 0.2;
+  }
+
+  splashBeer(sv, target) {
+    const tw = this.beerTarget(target); if (!tw) return;
+    sv.group.updateMatrixWorld(true);
+    const from = sv.mug.localToWorld(v3(0, 0.13, 0));
+    if (!this._beerGeo) {
+      this._beerGeo = new THREE.SphereGeometry(1, 7, 5);
+      this._beerMat = new THREE.MeshStandardMaterial({ color: '#e7a128', roughness: 0.12, metalness: 0, transparent: true, opacity: 0.68, depthWrite: false, emissive: '#3a2200', emissiveIntensity: 0.6 });
+      this._foamMat = new THREE.MeshStandardMaterial({ color: '#fff3d6', roughness: 0.9, transparent: true, opacity: 0.95 });
+    }
+    // 잔이 비었다가 4초 뒤 다시 채워짐
+    anim(0.25, 0, u => this.setBeerLevel(sv, 1 - 0.85 * u));
+    later(4, () => anim(1.2, 0, u => { if ((sv.beerLevel ?? 1) < 1) this.setBeerLevel(sv, Math.min(1, 0.15 + 0.85 * u)); }));
+    sfx.whoosh?.(0);
+    const N = this.hq ? 44 : 26, dist = from.distanceTo(tw), fly = 0.3 + dist * 0.11, STREAM = 0.16;
+    const mid = from.clone().lerp(tw, 0.5); mid.y += 0.08 + dist * 0.07;
+    const back = from.clone().sub(tw).setY(0).normalize();
+    const drops = [];
+    for (let i = 0; i < N; i++) {
+      const foam = i % 6 === 0, k = i / N;
+      const m = new THREE.Mesh(this._beerGeo, foam ? this._foamMat : this._beerMat);
+      const r = foam ? 0.005 + Math.random() * 0.005 : 0.003 + Math.random() * 0.006;
+      m.scale.set(r, r * (foam ? 1 : 1.35), r); m.visible = false; this.scene.add(m);
+      const sp = 0.025 + 0.06 * k; // 줄기 끝으로 갈수록 퍼짐
+      const off = v3((Math.random() - 0.5) * 2 * sp, (Math.random() - 0.5) * sp, (Math.random() - 0.5) * 2 * sp);
+      const miss = k > 0.78; // 꼬리 쪽은 모자라서 테이블에 떨어짐
+      const to = miss ? from.clone().lerp(tw, 0.55 + Math.random() * 0.35).setY(TABLE_Y + 0.004) : tw.clone().add(off.clone().multiplyScalar(0.7));
+      const vel = miss ? v3(0, 0, 0) : back.clone().multiplyScalar(0.2 + Math.random() * 0.5).add(v3((Math.random() - 0.5) * 0.9, 0.3 + Math.random() * 0.6, (Math.random() - 0.5) * 0.9));
+      drops.push({ m, delay: k * STREAM, mid: mid.clone().add(off), to, vel, r });
+    }
+    const total = fly + STREAM + 1.3;
+    let hit = false;
+    anim(total, 0, u => {
+      const T = u * total;
+      if (!hit && T >= fly) { hit = true; this.beerHit(target, from); }
+      for (const d of drops) {
+        const tt = T - d.delay;
+        if (tt < 0) continue;
+        d.m.visible = true;
+        if (tt < fly) {
+          const x = tt / fly, a = from.clone().lerp(d.mid, x), b = d.mid.clone().lerp(d.to, x);
+          d.m.position.copy(a.lerp(b, x));
+        } else {
+          const s = tt - fly;
+          d.m.position.copy(d.to).addScaledVector(d.vel, s); d.m.position.y -= 4.9 * s * s;
+          if (d.m.position.y < TABLE_Y + 0.003) { d.m.position.y = TABLE_Y + 0.003; d.m.scale.set(d.r * 1.8, d.r * 0.25, d.r * 1.8); } // 테이블에 떨어지면 납작하게 번짐
+          if (s > 0.9) d.m.scale.multiplyScalar(0.9);
+        }
+      }
+    }, () => drops.forEach(d => this.scene.remove(d.m)));
+  }
+
+  beerHit(target, from) {
+    sfx.splash?.(0);
+    if (target === -1) {
+      const D = this.dealer; if (!D) return;
+      D.flinch = { t: 0, side: -(Math.sign(D.root.worldToLocal(from.clone()).x) || 1) };
+      this.beerDrips(this.beerTarget(-1));
+      return;
+    }
+    const tv = this.viewOf(target), ch = tv?.char;
+    if (target === this.mySeat) { this.onBeerHit?.(); return; } // 내 얼굴: 화면에 맥주 방울 (1인칭이라 내 머리를 움직이면 화면이 크게 흔들림)
+    if (!ch) return;
+    ch.flinch = { t: 0, side: -(Math.sign(ch.root.worldToLocal(from.clone()).x) || 1) };
+    this.beerDrips(this.beerTarget(target));
+    later(0.6, () => { if (tv.char === ch && !ch.oneShot) ch.play('wipe'); });
+  }
+
+  // 얼굴에서 흘러내리는 방울
+  beerDrips(at) {
+    if (!at) return;
+    const list = [];
+    for (let i = 0; i < 7; i++) {
+      const m = new THREE.Mesh(this._beerGeo, this._beerMat), r = 0.003 + Math.random() * 0.004;
+      m.scale.set(r, r * 1.6, r); m.position.copy(at).add(v3((Math.random() - 0.5) * 0.09, (Math.random() - 0.5) * 0.05, (Math.random() - 0.5) * 0.04)); this.scene.add(m);
+      list.push({ m, y0: m.position.y, d: Math.random() * 0.5, v: 0.05 + Math.random() * 0.08 });
+    }
+    anim(1.8, 0, u => { const T = u * 1.8; for (const p of list) { const s = Math.max(0, T - p.d); p.m.position.y = p.y0 - p.v * s - 0.3 * s * s * s; } }, () => list.forEach(p => this.scene.remove(p.m)));
   }
 
   // 딜러에게 구긴 종이 던지기: 손을 놓는 순간 손끝에서 날아가 딜러 얼굴 근처에 맞고 튕겨 테이블에 떨어짐 → 딜러 움찔

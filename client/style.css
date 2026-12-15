@@ -57,6 +57,18 @@ label input { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; 
 #gestures button { width: 50px; height: 50px; border-radius: 14px; background: rgba(0,0,0,0.5); border: 1px solid rgba(255,255,255,0.1); font-size: 20px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1; }
 #gestures button span { font-size: 10px; margin-top: 3px; opacity: 0.8; }
 #gestures button.on { background: rgba(224,166,64,0.4); border-color: #e0a640; }
+/* 맥주 던질 사람 고르기 (동작 버튼 줄 왼쪽에 뜸) */
+#beerPick { position: absolute; right: 68px; top: 50%; transform: translateY(-50%); z-index: 30; display: flex; flex-direction: column; gap: 6px; min-width: 150px; max-width: min(240px, 60vw); max-height: 70vh; overflow-y: auto; padding: 10px; border-radius: 14px; background: rgba(12,10,8,0.88); border: 1px solid rgba(255,210,140,0.35); box-shadow: 0 8px 24px rgba(0,0,0,0.5); font-size: 13px; }
+#beerPick.hidden { display: none; }
+#beerList { display: flex; flex-direction: column; gap: 5px; }
+#beerList button { text-align: left; padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.12); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#beerList button small { opacity: 0.6; margin-left: 4px; }
+#beerList button:active, #beerList button:hover { background: rgba(224,166,64,0.35); }
+#gestures button.cool { opacity: 0.45; }
+/* 맥주를 맞으면 내 화면에 맥주 방울 */
+#beerHit { position: fixed; inset: 0; pointer-events: none; z-index: 25; opacity: 0; }
+#beerHit.on { animation: beerHit 1.9s ease-out forwards; }
+@keyframes beerHit { 0% { opacity: 0; } 6% { opacity: 1; } 55% { opacity: 0.85; } 100% { opacity: 0; transform: translateY(18px); } }
 
 #bottom { position: absolute; left: 0; right: 0; bottom: max(10px, env(safe-area-inset-bottom)); padding: 0 10px; display: flex; align-items: flex-end; gap: 10px; }
 #peekBtn { width: 84px; height: 84px; border-radius: 50%; background: radial-gradient(circle at 40% 35%, #8a1d27, #4a0b12); border: 3px solid rgba(255,210,140,0.5); box-shadow: 0 6px 18px rgba(0,0,0,0.5); display: flex; flex-direction: column; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; white-space: nowrap; flex: none; }
@@ -266,15 +278,31 @@ body.boardview #gestures { visibility: hidden; }
 #preRow { flex-wrap: wrap; }
 #backBtn { margin-top: 10px; padding: 12px 20px; border-radius: 14px; background: #7a5a1e; color: #fff; font-size: 15px; font-weight: 800; pointer-events: auto; }
 #seatBar { display: none; }
+/* 가로 화면·PC: 왼쪽 위 팟 표시 아래에 한 줄에 한 명씩 (자리 순서, 나도 포함). top·max-height는 main.js placeSeatBar가 정함 */
+body.hasSeatBar #seatBar { display: flex; flex-direction: column; position: absolute; top: var(--sbTop, 96px); left: 10px; width: 210px; max-height: var(--sbMax, 50vh); gap: 3px; overflow-y: auto; pointer-events: auto; scrollbar-width: none; z-index: 4; }
+#seatBar .sb { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: 'n a c'; column-gap: 6px; align-items: baseline; background: rgba(0,0,0,0.55); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; padding: 2px 8px; line-height: 1.25; }
+#seatBar .sb b { grid-area: n; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#seatBar .sb span { grid-area: c; font-size: 12px; color: #ffd98f; white-space: nowrap; text-align: right; } #seatBar .sb span i { font-style: normal; color: #8fd3ff; }
+#seatBar .sb em { grid-area: a; max-width: 52px; font-style: normal; font-size: 10px; color: #cfc6b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#seatBar .sb em:empty { display: none; }
+#seatBar .sb.dim { opacity: 0.42; }
+#seatBar .sb.turn { border-color: #ffd27a; box-shadow: 0 0 8px rgba(255,210,122,0.6); }
+#seatBar .sb.me { background: rgba(28,58,92,0.72); border-color: rgba(143,211,255,0.55); }
+#seatBar .sb.me.turn { border-color: #ffd27a; }
+@media (max-height: 500px) and (min-width: 641px) {
+  body.hasSeatBar #seatBar { width: 186px; gap: 1px; }
+  #seatBar .sb { padding: 0 7px; line-height: 1.2; } #seatBar .sb b, #seatBar .sb span { font-size: 11px; }
+}
 @media (max-width: 640px) {
-  body.hasSeatBar #seatBar { display: flex; position: absolute; top: calc(max(8px, env(safe-area-inset-top)) + 34px); left: 6px; right: 6px; gap: 4px; overflow-x: auto; pointer-events: auto; scrollbar-width: none; z-index: 4; }
+  body.hasSeatBar #seatBar { flex-direction: row; width: auto; max-height: none; display: flex; position: absolute; top: calc(max(8px, env(safe-area-inset-top)) + 34px); left: 6px; right: 6px; gap: 4px; overflow-x: auto; pointer-events: auto; scrollbar-width: none; z-index: 4; }
   #seatBar::-webkit-scrollbar { display: none; }
   #seatBar .sb { flex: none; min-width: 62px; max-width: 86px; background: rgba(0,0,0,0.62); border: 1px solid rgba(255,255,255,0.12); border-radius: 9px; padding: 3px 6px; display: flex; flex-direction: column; line-height: 1.2; }
   #seatBar .sb b { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #seatBar .sb span { font-size: 11px; color: #ffd98f; white-space: nowrap; } #seatBar .sb span i { font-style: normal; color: #8fd3ff; }
-  #seatBar .sb em { font-style: normal; font-size: 10px; color: #cfc6b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 12px; }
+  #seatBar .sb em { max-width: none; font-style: normal; font-size: 10px; color: #cfc6b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 12px; }
   #seatBar .sb.dim { opacity: 0.42; }
   #seatBar .sb.turn { border-color: #ffd27a; box-shadow: 0 0 8px rgba(255,210,122,0.6); }
+  #seatBar .sb em:empty { display: block; }
   body.hasSeatBar #tableInfo { top: 96px !important; }
   body.hasSeatBar #showPanel { top: 166px !important; }
   body.hasSeatBar #toast { top: 136px !important; }

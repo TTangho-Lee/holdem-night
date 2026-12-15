@@ -102,5 +102,7 @@ export const sfx = {
   warn() { try { tone(660, 0.1, 0.1, 0, 'triangle'); tone(660, 0.1, 0.1, 0.16, 'triangle'); } catch (e) {} },
   win() { try { [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.3, 0.07, i * 0.09, 'triangle')); } catch (e) {} },
   tap(delay = 0) { try { tone(180, 0.05, 0.12, delay); } catch (e) {} },
+  // 맥주가 얼굴에 촥: 넓은 물소리 + 짧은 방울 소리
+  splash(delay = 0) { try { noise(0.5, { freq: 1100, q: 0.5, gain: 0.32, delay, decay: 0.14 }); noise(0.3, { freq: 3800, q: 0.8, gain: 0.12, delay: delay + 0.04, decay: 0.06 }); for (let k = 0; k < 4; k++) tone(700 + Math.random() * 600, 0.04, 0.03, delay + 0.15 + k * 0.07); } catch (e) {} },
   gulp(delay = 0) { try { tone(140, 0.12, 0.15, delay, 'triangle'); tone(120, 0.12, 0.12, delay + 0.25, 'triangle'); } catch (e) {} },
 };
