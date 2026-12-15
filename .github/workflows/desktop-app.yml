@@ -53,6 +53,13 @@ jobs:
       - name: 진짜 인터넷 링크 + 설치된 앱 확인
         run: node desktop/scripts/smoke.cjs "$env:APP_EXE"
         shell: pwsh
+      - name: 링크 주소(holdemnight://) 등록 확인
+        shell: pwsh
+        run: |
+          # 고정 링크 페이지의 "PC 앱으로 열기"(holdemnight://open?u=…)가 설치한 앱을 부르는지 (설치 파일이 등록하고, 앱도 켜질 때 다시 등록)
+          $reg = 'HKCU:\Software\Classes\holdemnight\shell\open\command'
+          if (-not (Test-Path $reg)) { Write-Error 'holdemnight 주소가 앱에 등록되지 않았어요'; exit 1 }
+          Write-Host "holdemnight 주소 → $((Get-ItemProperty $reg).'(default)')"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -82,6 +89,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: 링크 주소(holdemnight://) 등록 확인
+        run: plutil -p "dist/app/mac-arm64/Hold'em Night.app/Contents/Info.plist" | grep -A10 CFBundleURLTypes | grep holdemnight
       - name: 진짜 인터넷 링크 + 앱 확인
         run: node desktop/scripts/smoke.cjs "dist/app/mac-arm64/Hold'em Night.app/Contents/MacOS/Hold'em Night"
       - uses: actions/upload-artifact@v4

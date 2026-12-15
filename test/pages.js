@@ -121,22 +121,28 @@ const sleep0 = ms => new Promise(r => setTimeout(r, ms));
   let caseNo = 0;
   // opts: hash, board(호출 횟수 → { status, json }), alive(그림 주소 → true/false)
   // pages: board.json 응답 (기본은 이 알림판 번호), search: ?r=방번호
-  async function page({ hash = '', search = '', pages = () => ({ status: 200, json: { board: ID } }), board, alive = () => false, waitFor, ms = 1500 }) {
+  // ua: 브라우저 이름표 (기본은 앱 고르기가 없는 브라우저), touch: 손가락 화면 점 수. 결과의 mod 는 go.js 모듈
+  async function page({ hash = '', search = '', pages = () => ({ status: 200, json: { board: ID } }), board, alive = () => false, waitFor, ms = 1500, ua = '', touch = 0, settle = 700 }) {
     const els = {};
     const el = () => ({ textContent: '', innerHTML: '', classes: new Set(), classList: { toggle(c, on) { on ? this.o.classes.add(c) : this.o.classes.delete(c); } } });
-    for (const k of ['msg', 'sub', 'spin', 'acts', 'help', 'again', 'copy']) { const e = el(); e.classList.o = e; els['#' + k] = e; }
+    for (const k of ['msg', 'sub', 'spin', 'acts', 'help', 'again', 'copy', 'pick', 'useApp', 'useWeb', 'getApp']) { const e = el(); e.classList.o = e; els['#' + k] = e; }
     const S = { replaced: null, asked: [], pinged: [], pagesAsked: 0 };
     globalThis.document = { querySelector: s => els[s], body: { dataset: {} } };
     globalThis.window = { __HN_PAGES_TEST: { warmMs: 60, pingMs: 200, pingEvery: 10, offEvery: 15, boardEvery: 40, limitMs: 20, giveUpMs: 600 }, addEventListener() {} };
     globalThis.location = { hash, search, href: H + search + hash, replace(u) { S.replaced = u; } };
+    Object.defineProperty(globalThis, 'navigator', { value: { userAgent: ua, maxTouchPoints: touch }, configurable: true, writable: true });
+    S.history = [];
+    globalThis.history = { replaceState(a, b, u) { S.history.push(u); } };
+    S.els = els;
     let n = 0;
     globalThis.fetch = async (u) => { if (u === 'board.json') { S.pagesAsked++; const r = pages(); if (r === 'net') throw new Error('net'); return { status: r.status, ok: r.status === 200, json: async () => r.json }; } S.asked.push(u); const r = board(++n); return { status: r.status, ok: r.status >= 200 && r.status < 300, json: async () => r.json }; };
     globalThis.Image = class { set src(v) { if (!v) return; S.pinged.push(v); setTimeout(() => (alive(v) ? this.onload : this.onerror)?.(), 2); } };
-    await import(pathToFileURL(path.join(out, 'go.js')).href + '?case=' + (++caseNo));
+    S.mod = await import(pathToFileURL(path.join(out, 'go.js')).href + '?case=' + (++caseNo));
     const t0 = Date.now();
     while (Date.now() - t0 < ms && !(waitFor ? waitFor(S, els) : S.replaced)) await sleep(5);
     S.msg = els['#msg'].textContent; S.sub = els['#sub'].innerHTML; S.spin = !els['#spin'].classes.has('hidden'); S.again = !els['#acts'].classes.has('hidden');
-    await sleep(700); // 앞 시험의 확인 반복이 끝나도록 (giveUpMs)
+    S.pick = !els['#pick'].classes.has('hidden');
+    await sleep(settle); // 앞 시험의 확인 반복이 끝나도록 (giveUpMs)
     return S;
   }
   const gist = u => ({ status: 200, json: md(u) });
@@ -188,6 +194,78 @@ const sleep0 = ms => new Promise(r => setTimeout(r, ms));
   ok(!S.asked.length && S.msg === '페이지 설정을 읽지 못했어요' && S.again, 'board.json 을 못 읽으면 다시 확인 버튼');
   S = await page({ hash: '#1234', board: () => gist(TUN), alive: () => true });
   ok(S.pagesAsked === 1 && S.replaced === TUN + '/', '# 뒤가 알림판 번호가 아니면 무시하고 페이지의 알림판을 씀');
+
+  console.log('앱으로 열기 / 웹으로 계속 고르기');
+  const AND = 'Mozilla/5.0 (Linux; Android 14; SM-S921N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+  const KAKAO = AND + ' KAKAOTALK 10.8.0';
+  const WIN = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
+  const IPH = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+  const pf = S.mod.platform;
+  ok(pf(AND) === 'android' && pf(KAKAO) === 'android', '안드로이드 크롬·카톡 안 브라우저 → 안드로이드 앱을 고를 수 있음');
+  ok(pf(WIN) === 'pc' && pf(MAC) === 'pc', '윈도·맥 → PC 앱을 고를 수 있음');
+  ok(pf(IPH) === 'web' && pf(MAC, 5) === 'web' && pf('Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0') === 'web' && pf('') === 'web', '아이폰·아이패드·리눅스는 앱이 없어서 바로 웹으로');
+  ok(pf(AND + ' HoldemNightApp/1.0.8') === 'web' && pf(WIN + ' HoldemNightDesktop/1.0.8') === 'web', '이미 앱 안이면 고르지 않음');
+
+  const ROOMLINK = `${H}?r=AB12#v=1&token=${TOK}`;
+  ok(S.mod.cleanLink(`${H}?r=AB12&app=no#v=1&token=${TOK}`) === ROOMLINK && S.mod.cleanLink(`${H}?app=no`) === H, '앱에 넘길 링크는 ?app=no 만 뺀 지금 링크 (방 번호·초대 토큰 그대로)');
+  const pcUrl = S.mod.appUrl('pc', ROOMLINK);
+  ok(pcUrl === `holdemnight://open?u=${encodeURIComponent(ROOMLINK)}`, 'PC 앱은 holdemnight://open?u=<링크>');
+  const { fromAppLink } = require('../src/applink.cjs');
+  ok(fromAppLink(pcUrl) === ROOMLINK, 'PC 앱이 그 주소에서 링크를 그대로 꺼냄');
+  const it = S.mod.appUrl('android', ROOMLINK);
+  const m = it.match(/^intent:\/\/open\?u=([^#;]+)#Intent;scheme=([^;]+);package=([^;]+);S\.browser_fallback_url=([^;]+);end$/);
+  ok(!!m && decodeURIComponent(m[1]) === ROOMLINK, '안드로이드는 intent:// 로 링크 전체를 넘김');
+  const manifest = fs.readFileSync(path.join(ROOT, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
+  ok(m && manifest.includes(`android:scheme="${m[2]}" android:host="open"`) && fs.readFileSync(path.join(ROOT, 'android/app/build.gradle'), 'utf8').includes(`applicationId '${m[3]}'`), '안드로이드 앱이 받는 주소 이름(holdemnight://open)·앱 이름과 같음');
+  ok(m && decodeURIComponent(m[4]) === `${H}?r=AB12&app=no#v=1&token=${TOK}`, '앱이 없으면 이 페이지(?app=no)로 돌아옴 (초대 토큰 그대로)');
+  ok(m && !/[#;&]/.test(m[1]) && !/[#;&]/.test(m[4]), '# ; & 가 이스케이프되어 intent 구문을 깨지 않음');
+  // 안드로이드 앱 시작 화면이 넘겨받은 고정 링크를 읽음 (앱의 시작 화면 규칙 그대로)
+  const lt = fs.mkdtempSync(path.join(os.tmpdir(), 'hn-launch-'));
+  fs.writeFileSync(path.join(lt, 'package.json'), '{"type":"module"}');
+  fs.copyFileSync(path.join(ROOT, 'android/app/src/main/assets/launcher/link.js'), path.join(lt, 'link.js'));
+  fs.copyFileSync(path.join(ROOT, 'client/js/invite.js'), path.join(lt, 'invite.js'));
+  const { pickLink } = await import(path.join(lt, 'link.js'));
+  let pk = pickLink(decodeURIComponent(m[1]));
+  ok(pk.ok && pk.kind === 'board' && pk.board === H && pk.room === 'AB12' && pk.token === TOK, '안드로이드 앱이 받은 방 링크 → 알림판으로 지금 서버의 그 방');
+  pk = pickLink(S.mod.cleanLink(H));
+  ok(pk.ok && pk.kind === 'board' && pk.board === H && !pk.room, '안드로이드 앱이 받은 고정 링크 → 지금 서버 로비');
+  fs.rmSync(lt, { recursive: true, force: true });
+
+  S = await page({ ua: AND, board: () => gist(TUN), alive: () => true, waitFor: () => true, ms: 50, settle: 0 });
+  ok(S.pick && !S.spin && S.msg === '어떻게 들어갈까요?' && !S.pagesAsked && !S.asked.length && !S.replaced, '안드로이드에서 열면 먼저 앱·웹을 고르게 함 (고르기 전에는 아무 데도 안 물어봄)');
+  ok(S.els['#useApp'].textContent === '앱으로 열기' && typeof S.els['#useWeb'].onclick === 'function', '버튼: 앱으로 열기 / 웹으로 계속');
+  S.els['#useApp'].onclick();
+  ok(/^intent:\/\/open\?u=/.test(location.href) && decodeURIComponent(location.href.match(/u=([^#]+)/)[1]) === H && S.pick, '앱으로 열기 → 앱을 부름 (안 열리면 웹으로 계속을 그대로 고를 수 있음)');
+  S.els['#useWeb'].onclick();
+  let t0 = Date.now(); while (!S.replaced && Date.now() - t0 < 1500) await sleep(5);
+  ok(S.replaced === TUN + '/' && S.pagesAsked === 1, '웹으로 계속 → 지금 서버 로비로 (원래 흐름)');
+  await sleep(700);
+
+  S = await page({ ua: KAKAO, search: '?r=ab12', hash: `#v=1&token=${TOK}`, board: () => gist(TUN), alive: () => true, waitFor: () => true, ms: 50, settle: 0 });
+  ok(S.pick && /방 AB12 초대/.test(S.sub), '방 링크도 먼저 고르게 하고 어느 방인지 보여 줌');
+  S.els['#useApp'].onclick();
+  ok(decodeURIComponent(location.href.match(/u=([^#]+)/)[1]) === `${H}?r=ab12#v=1&token=${TOK}`, '앱에 방 링크 전체(초대 토큰 포함)를 넘김');
+  S.els['#useWeb'].onclick();
+  t0 = Date.now(); while (!S.replaced && Date.now() - t0 < 1500) await sleep(5);
+  ok(S.replaced === `${TUN}/r/AB12#v=1&token=${TOK}`, '웹으로 계속 → 지금 서버의 그 방으로');
+  await sleep(700);
+
+  S = await page({ ua: AND, search: '?r=AB12&app=no', hash: `#v=1&token=${TOK}`, board: () => gist(TUN), waitFor: () => true, ms: 50 });
+  ok(S.pick && S.msg === '홀덤 나잇 앱이 없는 것 같아요' && S.els['#useApp'].textContent === '앱으로 다시 열기' && !S.pagesAsked, '앱이 없어 돌아오면 설치 안내와 함께 다시 고르게 함');
+  ok(S.history[0] === `${H}?r=AB12#v=1&token=${TOK}`, '주소창에서 ?app=no 를 지움 (복사·새로 고침 때 깨끗한 링크)');
+  const idx = fs.readFileSync(path.join(out, 'index.html'), 'utf8');
+  ok(/id="getApp" href="https:\/\/github\.com\/TTangho-Lee\/holdem-night\/releases\/latest"/.test(idx), '설치 파일 받기는 Releases 의 최신 설치 파일');
+
+  S = await page({ ua: WIN, waitFor: () => true, ms: 50, board: () => gist(TUN) });
+  ok(S.pick && S.els['#useApp'].textContent === 'PC 앱으로 열기', 'PC 에서는 PC 앱으로 열기');
+  S.els['#useApp'].onclick();
+  ok(location.href === `holdemnight://open?u=${encodeURIComponent(H)}` && /열기를 눌러/.test(S.els['#sub'].innerHTML), 'PC 앱으로 열기 → holdemnight:// 로 PC 앱을 부르고 브라우저 확인창 안내');
+
+  S = await page({ ua: IPH, board: () => gist(TUN), alive: () => true });
+  ok(!S.pick && S.replaced === TUN + '/', '아이폰은 고르지 않고 바로 웹으로');
+  S = await page({ ua: AND, search: '?r=AB', board: () => gist(TUN), waitFor: () => true, ms: 50 });
+  ok(!S.pick && S.msg === '방 링크가 잘린 것 같아요', '잘린 방 링크는 고르기 전에 안내');
 
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(fails ? `\n${fails}개 실패` : '\n모두 통과');

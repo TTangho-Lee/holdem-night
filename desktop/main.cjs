@@ -3,6 +3,7 @@
 //   2) 외부 접속 링크(Cloudflare 빠른 터널)를 엶 → 준비되면 방장 화면의 초대 창 맨 위에 '인터넷' 주소로 나옴
 //   3) 창에 게임 화면(http://127.0.0.1:포트)을 엶 → 방장은 바로 방을 만들고 초대 링크·QR을 보냄
 // 앱을 닫으면 서버와 터널도 같이 꺼짐. 단 '이 PC를 상시 서버로'를 켜면 창을 닫아도 트레이에서 계속 돌고, 로그인할 때 자동으로 켜짐.
+// 고정 링크 페이지의 "PC 앱으로 열기"(holdemnight://open?u=<링크>): 이 창의 로비가 그 링크의 알림판을 읽어 지금 서버 로비(방 링크면 그 방)로 들어감.
 // 로비 맨 위 '집 서버로 들어가기': 집 PC에서 늘 켜 둔 서버(home-server/ 또는 상시 서버로 켠 이 앱)의 주소·알림판 링크를 저장해 두고 이 창에서 엶.
 // 개발 중 실행: npm run app   /   설치 파일: npm run dist:win · dist:mac (desktop/README.md)
 'use strict';
@@ -12,6 +13,7 @@ const fs = require('fs');
 const net = require('net');
 const { TunnelManager } = require('./tunnel-manager.cjs');
 const { Board } = require('../src/board.cjs');
+const { APP_SCHEME, fromAppLink, appLinkFromArgs } = require('../src/applink.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const PREFERRED_PORT = 3000;
@@ -22,6 +24,8 @@ let others = 0;          // 다른 기기에서 접속한 수 (서버가 알려 
 let quitting = false, closeOk = false, srvRestarts = 0;
 let logStream = null;
 let tray = null, sleepBlock = -1, startHidden = false, board = null, boardErr = '', homeErr = '', trayTipShown = false;
+// 앱 주소로 받은 링크 (게임 서버가 뜨면 연다) · 그 링크로 들어간 서버 (이 창에서 열어도 되는 곳에 잠깐 더함)
+let pendingLink = appLinkFromArgs(process.argv), visitUrl = '';
 // 로그인할 때 자동으로 켜진 경우: 창을 띄우지 않고 트레이에서만 (윈도는 인자로, 맥은 로그인 항목 정보로 앎)
 const BACKGROUND = process.argv.includes('--hn-background');
 // 집 서버 화면에서 '이 PC 로비로 돌아가기'를 누르면 가는 주소 (실제로는 열지 않고 앱이 가로챔. .invalid 는 어디에도 없는 주소)
@@ -31,7 +35,22 @@ if (!app.requestSingleInstanceLock()) { app.quit(); }
 // 그래픽 드라이버가 막혀 있는 PC(오래된 노트북 등)에서도 3D 화면이 뜨도록 소프트웨어 WebGL 대체를 허용.
 // 이 창은 우리 게임 주소만 열기 때문에(다른 사이트는 브라우저로 넘김) 낯선 페이지가 이걸 쓸 일은 없음.
 app.commandLine.appendSwitch('enable-unsafe-swiftshader');
-app.on('second-instance', () => showWin());
+app.on('second-instance', (e, argv) => { showWin(); const l = appLinkFromArgs(argv); if (l) openAppLink(l); });
+// 맥: 링크로 앱을 켜거나 켜져 있는 앱에 링크가 오면 open-url (준비 전에도 올 수 있어서 맨 앞에서 받음)
+app.on('open-url', (e, url) => { e.preventDefault(); const l = fromAppLink(url); if (l) openAppLink(l); else log('앱 주소가 아님', String(url).slice(0, 80)); });
+// 받은 링크 열기: 이 PC 로비를 ?go=link 로 열면 로비가 링크를 검사·해석해서 deskOp 'open' 으로 돌려줌 (링크는 # 뒤라 서버에 안 감)
+function openAppLink(link) {
+  pendingLink = link; startHidden = false;
+  log('앱 주소로 받은 링크', link.replace(/#.*/, '#…'));
+  flushAppLink();
+}
+function flushAppLink() {
+  if (!pendingLink || !port || !srv || !win || win.isDestroyed()) return false;
+  const l = pendingLink; pendingLink = '';
+  showWin();
+  win.loadURL(gameUrl() + '?go=link#' + encodeURIComponent(l)).catch(e => log('받은 링크 열기', e.code || e.message));
+  return true;
+}
 
 function log(...a) {
   const s = `${new Date().toISOString()} ${a.join(' ')}\n`;
@@ -65,7 +84,7 @@ function setBoardToken(tok) {
 }
 // 집 서버로 받을 주소: https 도메인(포트 없음) 또는 같은 와이파이 주소. 서버(server.js)와 같은 규칙
 const HOME_URL_RE = /^(?:https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}|http:\/\/(?:10|172|192)\.\d{1,3}\.\d{1,3}\.\d{1,3}(?::\d{1,5})?)$/;
-const isHome = u => { try { return !!settings.homeUrl && new URL(u).origin === settings.homeUrl; } catch (e) { return false; } };
+const isHome = u => { try { const o = new URL(u).origin; return (!!settings.homeUrl && o === settings.homeUrl) || (!!visitUrl && o === visitUrl); } catch (e) { return false; } };
 
 // 포트 고르기: 3000이 비었으면 3000 (같은 와이파이 주소가 매번 같게), 아니면 운영체제가 주는 빈 포트
 function free(p) {
@@ -150,6 +169,21 @@ function deskOp(m) {
     const t = tunnel?.info();
     if (tok && t?.state === 'ready' && t.url) board.post(t.url);
   } else if (m.op === 'alwaysOn') setAlwaysOn(m.on === true);
+  else if (m.op === 'open') openResolved(m);
+}
+// 받은 링크(고정 링크·알림판·초대 링크)를 로비가 풀어 준 결과: { url: 서버 주소, room, token }. 서버도 한 번 더 검사해서 넘김
+function openResolved(m) {
+  const url = typeof m.url === 'string' && HOME_URL_RE.test(m.url) ? m.url : '';
+  if (!url || !win || win.isDestroyed()) return;
+  const room = typeof m.room === 'string' && /^[A-Z0-9]{4}$/.test(m.room) ? m.room : '';
+  const token = room && typeof m.token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(m.token) ? m.token : '';
+  const t = tunnel?.info();
+  const mine = t?.state === 'ready' && t.url === url; // 이 PC가 그 집 서버면 이 PC 로비로
+  const base = mine ? gameUrl().replace(/\/$/, '') : url;
+  if (!mine) visitUrl = url;
+  const target = room ? `${base}/r/${room}` + (token ? `#v=1&token=${token}` : '') : base + '/';
+  log('받은 링크로 들어감', base, room || '로비');
+  win.loadURL(target).catch(e => log('받은 링크로 들어가기', e.code || e.message));
 }
 function sendTunnel() {
   if (!srv || !tunnel) return;
@@ -356,7 +390,8 @@ app.whenReady().then(async () => {
     if (settings.alwaysOn) setAlwaysOn(true); // 자동 시작·잠들지 않기·트레이를 다시 맞춤 (설치 위치가 바뀌었을 수도)
     // 서버 주소는 정해졌으니 터널을 열고(수 초 걸림) 그동안 화면을 먼저 보여 줌
     tunnel.start();
-    await loadGame();
+    if (app.isPackaged) { try { app.setAsDefaultProtocolClient(APP_SCHEME); } catch (e) { log('앱 주소 등록 실패', e.message); } }
+    if (!flushAppLink()) await loadGame(); // 링크로 켜졌으면 그 링크부터
   } catch (e) { fatal('게임 서버를 열지 못했어요', e); }
 });
 

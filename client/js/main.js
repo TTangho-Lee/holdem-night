@@ -4,7 +4,7 @@ import { PLAYER_AVATARS, avatarsEnabled, QUALITY } from './avatar.js';
 import { handLabel, cardChip } from './handeval.js';
 import { connect, inviteUrl, roomFromLocation, goToRoom, showRoom, showLobby, lobbyUrl, isLoopbackPage, SERVER_ORIGIN, REMOTE } from './net.js';
 import { PROTOCOL, APP_VERSION } from './version.js';
-import { parseInvite, makeInviteLink, serverLabel, resolveHome, fixedRoomLink, PAGES_HOME } from './invite.js';
+import { parseInvite, makeInviteLink, serverLabel, resolveHome, resolveAppLink, fixedRoomLink, PAGES_HOME } from './invite.js';
 import { HeadTracker, cameraSupport, sensFromPct, DEFAULT_SENS_PCT } from './headtrack.js';
 import { bindCameraSelect, currentCamera } from './camera.js';
 import { isAndroidBrowser, openInApp, autoOpen, appMissing } from './openapp.js';
@@ -114,6 +114,12 @@ let otherServer = null; // 다른 서버를 가리키는 초대 링크 { server,
 let linkError = null;
 let appLink = null; // 안드로이드 브라우저에서 "앱으로 열기"에 넘길 초대 링크 전체 (토큰 포함, 주소창에서 지우기 전에 잡아 둠)
 let noApp = false;
+// PC 앱이 앱 주소(holdemnight://open?u=…)로 받은 링크: 앱이 이 PC 로비를 ?go=link#<링크> 로 엶 → 아래 openGoLink 가 풀어서 앱에 돌려줌
+let goLink = '';
+if (new URLSearchParams(location.search).get('go') === 'link') {
+  try { goLink = decodeURIComponent(location.hash.slice(1)); } catch (e) {}
+  history.replaceState(null, '', location.pathname); // 주소창에서 지움 (초대 토큰이 남지 않게)
+}
 if (location.hash === '#noapp') { noApp = true; appMissing(); history.replaceState(null, '', location.pathname + location.search); } // 앱이 없어 브라우저가 돌려보냄
 else if (location.hash.length > 1) {
   const r = parseInvite(location.href, { self: SERVER_ORIGIN, room: roomCode });
@@ -544,6 +550,7 @@ const HOME_ERR = {
   pages: '고정 링크가 아직 집 서버와 연결되지 않았어요. 방장 PC의 로비 화면에 나오는 "고정 링크 연결하기"를 따라 해 주세요',
   noServer: '알림판에 아직 서버 주소가 없어요. 집 PC 서버가 켜져 있는지 확인해 주세요',
   fail: '집 서버에 들어가지 못했어요. 집 PC가 켜져 있고 서버가 돌고 있는지 확인해 주세요',
+  invite: '초대 링크가 잘렸거나 이 앱이 들어갈 수 없는 서버예요. 방장에게 링크 전체를 다시 받아 주세요',
 };
 let homeAuto = new URLSearchParams(location.search).get('go') === 'home';
 if (homeAuto) history.replaceState(null, '', location.pathname);
@@ -554,12 +561,22 @@ function renderHome() {
   $('#homeErr').textContent = desk.homeErr ? (HOME_ERR[desk.homeErr] || desk.homeErr) : '';
   box.classList.remove('hidden');
   if (homeAuto && desk.home) { homeAuto = false; $('#homeGo').click(); }
+  if (goLink) { const l = goLink; goLink = ''; openGoLink(l); }
+}
+async function fetchJson(u) { const res = await fetch(u, { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' }); if (!res.ok) throw new Error(res.status); return res.json(); }
+async function openGoLink(link) {
+  $('#homeErr').textContent = '';
+  toast('받은 링크로 들어가는 중…');
+  const r = await resolveAppLink(link, fetchJson, { self: SERVER_ORIGIN });
+  if (r.error) { $('#homeErr').textContent = '받은 링크로 들어가지 못했어요. ' + (HOME_ERR[r.error] || HOME_ERR.bad); return; }
+  if (r.local) { location.href = r.local; return; }
+  socket.emit('desk', { op: 'open', url: r.url, room: r.room, token: r.token }); // 앱이 그 서버(이 PC 서버면 이 PC 로비)를 이 창에 엶
 }
 $('#homeGo').onclick = async () => {
   const v = $('#homeIn').value.trim();
   if (!v) { $('#homeErr').textContent = HOME_ERR.bad; return; }
   $('#homeGo').disabled = true; $('#homeErr').textContent = '';
-  const r = await resolveHome(v, async u => { const res = await fetch(u, { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' }); if (!res.ok) throw new Error(res.status); return res.json(); });
+  const r = await resolveHome(v, fetchJson);
   $('#homeGo').disabled = false;
   if (r.error) { $('#homeErr').textContent = HOME_ERR[r.error]; return; }
   $('#homeGo').textContent = '들어가는 중…';

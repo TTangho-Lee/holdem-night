@@ -1040,6 +1040,13 @@ function deskOp(socket, d) {
     if (token && !BOARD_TOKEN_RE.test(token)) return socket.emit('netinfo', { desk: { ...desk, boardErr: '토큰 모양이 아니에요. GitHub에서 받은 토큰 전체를 붙여 넣어 주세요' } });
     toApp({ type: 'deskOp', op: 'board', token });
   } else if (d.op === 'alwaysOn') toApp({ type: 'deskOp', op: 'alwaysOn', on: d.on === true });
+  else if (d.op === 'open') {
+    // 앱 주소(holdemnight://)로 받은 링크를 이 PC 로비가 풀어 준 결과: 들어갈 서버와 (방 링크면) 방·초대 토큰
+    const url = typeof d.url === 'string' && HOME_URL_RE.test(d.url) ? d.url : '';
+    const room = typeof d.room === 'string' && /^[A-Z0-9]{4}$/.test(d.room) ? d.room : '';
+    const token = room && typeof d.token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(d.token) ? d.token : '';
+    if (url) toApp({ type: 'deskOp', op: 'open', url, room, token });
+  }
 }
 function onApp(m) {
   if (m && m.type === 'desk') {

@@ -23,5 +23,10 @@ button:disabled { opacity: .55; cursor: default; }
 .help { margin-top: 30px; text-align: left; background: rgba(0,0,0,.25); border-radius: 12px; padding: 12px 16px; font-size: 14px; line-height: 1.6; color: #d8d2bd; }
 .help summary { cursor: pointer; color: #f6d77a; }
 .help button { font-size: 14px; padding: 8px 14px; background: #2f6b4a; color: #f3efe2; }
+.pick { margin-top: 22px; display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
+.pick button { width: 100%; padding: 14px 22px; font-size: 17px; }
+.pick button.alt { background: #2f6b4a; color: #f3efe2; }
+.pick .note { font-size: 13px; line-height: 1.6; color: #c9c3ad; margin: 4px 0 0; word-break: keep-all; }
+.pick a, .sub a { color: #f6d77a; }
 .hidden { display: none; }
 .bad { color: #ffb4a0; }

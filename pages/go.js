@@ -1,6 +1,9 @@
 // 고정 링크 페이지 (GitHub Pages): https://ttangho-lee.github.io/holdem-night/  (링크 하나)
 //   방 초대 링크: https://ttangho-lee.github.io/holdem-night/?r=ABCD#v=1&token=<초대 토큰>
-// 1) 이 페이지의 board.json 에 넣어 둔 알림판 번호로 주소 알림판(GitHub Gist)을 읽어 집 서버의 지금 주소를 알고
+// 0) 안드로이드·PC(윈도·맥)에서는 먼저 "앱으로 열기 / 웹으로 계속" 을 고르게 함 (아이폰 등 앱이 없는 곳은 바로 웹으로)
+//    앱: holdemnight://open?u=<이 링크> 로 홀덤 나잇 앱을 부름 → 앱이 같은 알림판을 읽어 집 서버 로비(방 링크면 그 방)로 들어감
+//        안드로이드는 intent:// 주소라 앱이 없으면 브라우저가 이 페이지(?app=no)로 돌아옴 → 설치 파일 안내와 웹으로 계속
+// 1) (웹) 이 페이지의 board.json 에 넣어 둔 알림판 번호로 주소 알림판(GitHub Gist)을 읽어 집 서버의 지금 주소를 알고
 //    (예전 모양 #<알림판 번호> 링크면 그 번호를 씀)
 // 2) 그 서버가 살아 있는지 확인한 뒤 (서버의 작은 그림 하나를 불러 봄)
 // 3) 살아 있으면 그 서버 로비로, 방 링크면 그 방으로 넘겨 줌. 꺼져 있으면 안내를 보여 주고, 창을 열어 두면 켜지는 대로 알아서 넘어감
@@ -20,11 +23,12 @@ const T = {
 };
 
 const ui = {
-  set(msg, sub = '', { spin = true, again = false, help = false, bad = false } = {}) {
+  set(msg, sub = '', { spin = true, again = false, help = false, bad = false, pick = false } = {}) {
     $('#msg').textContent = msg;
     $('#msg').classList.toggle('bad', bad);
     $('#sub').innerHTML = sub;
     $('#spin').classList.toggle('hidden', !spin);
+    $('#pick').classList.toggle('hidden', !pick);
     $('#acts').classList.toggle('hidden', !again);
     $('#help').classList.toggle('hidden', !help);
     document.body.dataset.state = msg;
@@ -160,6 +164,59 @@ async function start() {
   }
 }
 
+// ---------- 앱으로 열기 / 웹으로 계속 ----------
+export const APP_PACKAGE = 'com.holdemnight.app'; // 안드로이드 앱 (client/js/openapp.js 와 같음)
+export const APP_SCHEME = 'holdemnight';          // 안드로이드 앱·PC 앱이 받는 주소 이름 (holdemnight://open?u=<링크>)
+// 어느 앱을 부를 수 있는지: 'android' | 'pc'(윈도·맥) | 'web'(아이폰·아이패드·리눅스, 또는 이미 앱 안)
+export function platform(ua = '', touch = 0) {
+  if (/HoldemNightApp\/|HoldemNightDesktop\//.test(ua)) return 'web';
+  if (/Android/i.test(ua)) return 'android';
+  if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/.test(ua) && touch > 1)) return 'web'; // 아이패드는 맥처럼 보이지만 손가락 화면
+  if (/Windows NT|Macintosh|Mac OS X/.test(ua)) return 'pc';
+  return 'web';
+}
+// 앱에 넘길 링크: 지금 주소에서 ?app=no 만 뺀 것 (방 링크면 ?r= 과 # 뒤 초대 토큰 그대로)
+export function cleanLink(href) {
+  const u = new URL(href);
+  u.searchParams.delete('app');
+  return u.href;
+}
+// 앱을 부르는 주소. 안드로이드는 앱이 없을 때 돌아올 주소(?app=no)를 같이 줌
+export function appUrl(kind, link) {
+  const u = `${APP_SCHEME}://open?u=${encodeURIComponent(link)}`;
+  if (kind !== 'android') return u;
+  const back = new URL(link); back.searchParams.set('app', 'no');
+  return `intent://open?u=${encodeURIComponent(link)}#Intent;scheme=${APP_SCHEME};package=${APP_PACKAGE};S.browser_fallback_url=${encodeURIComponent(back.href)};end`;
+}
+
+let webMode = false;
+function useWeb() { webMode = true; start(); }
+function choose(kind, noApp) {
+  const room = roomFromUrl();
+  const what = room ? `방 ${room.room} 초대` : '집 서버';
+  $('#useApp').textContent = noApp ? '앱으로 다시 열기' : kind === 'pc' ? 'PC 앱으로 열기' : '앱으로 열기';
+  if (noApp) ui.set('홀덤 나잇 앱이 없는 것 같아요', '앱을 설치하거나, 설치 없이 웹으로 바로 들어갈 수 있어요', { spin: false, pick: true });
+  else ui.set('어떻게 들어갈까요?', `${what} · 앱이나 웹 중에 골라 주세요`, { spin: false, pick: true });
+  $('#useApp').onclick = () => {
+    const link = cleanLink(location.href);
+    ui.set('홀덤 나잇 앱을 여는 중…', kind === 'pc'
+      ? '브라우저가 "Hold&#39;em Night 열기"를 물어보면 열기를 눌러 주세요. 앱이 열리면 이 창은 닫아도 돼요.<br>안 열리면 PC 앱이 설치돼 있는지 확인하거나 웹으로 계속해 주세요'
+      : '앱이 열리면 이 창은 닫아도 돼요. 안 열리면 웹으로 계속해 주세요', { spin: false, pick: true });
+    location.href = appUrl(kind, link);
+  };
+  $('#useWeb').onclick = useWeb;
+}
+
+function boot() {
+  const q = new URLSearchParams(location.search);
+  const noApp = q.get('app') === 'no';
+  if (noApp) { try { history.replaceState(null, '', cleanLink(location.href)); } catch (e) {} } // 복사·새로 고침 때 깨끗한 링크
+  const kind = platform(typeof navigator === 'object' && navigator.userAgent || '', typeof navigator === 'object' && navigator.maxTouchPoints || 0);
+  const room = roomFromUrl();
+  if (kind === 'web' || (room && room.bad)) { useWeb(); return; }
+  choose(kind, noApp);
+}
+
 function go(srv, room) {
   ui.set(room ? `방 ${room.room}에 들어가는 중…` : '들어가는 중…', `<b>${esc(host(srv))}</b>`);
   run++; // 더 확인하지 않음
@@ -173,7 +230,7 @@ $('#copy').onclick = () => {
     () => { $('#copy').textContent = '복사했어요'; },
     () => { $('#copy').textContent = u; });
 };
-window.addEventListener('hashchange', start);
-start();
+window.addEventListener('hashchange', () => { if (webMode) start(); });
+boot();
 
 export { idFromHash }; // 시험용

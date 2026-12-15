@@ -199,6 +199,19 @@ async function serverTests() {
     ok(await until(() => ops().some(m => m.op === 'board' && m.token === 'github_pat_' + 'A1b_'.repeat(10))), '알림판 토큰 → 앱에 전달 (앞뒤 공백 지움)');
     host.emit('desk', { op: 'board', token: '' });
     ok(await until(() => ops().some(m => m.op === 'board' && m.token === '')), '알림판 끊기 → 앱에 전달');
+    // 고정 링크 페이지의 "PC 앱으로 열기"로 받은 링크를 로비가 풀어 준 결과 → 앱에 open
+    const TK = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcde';
+    remote.emit('desk', { op: 'open', url: 'https://friend.trycloudflare.com', room: 'AB12', token: TK });
+    await sleep(120);
+    ok(!ops().some(m => m.op === 'open'), '터널로 온 화면은 받은 링크 열기를 못 시킴');
+    host.emit('desk', { op: 'open', url: 'https://home-pc.trycloudflare.com', room: 'AB12', token: TK, extra: 1 });
+    ok(await until(() => ops().some(m => m.op === 'open' && m.url === 'https://home-pc.trycloudflare.com' && m.room === 'AB12' && m.token === TK && !('extra' in m))), '받은 링크 → 앱에 서버·방·초대 토큰 전달 (정해진 칸만)');
+    host.emit('desk', { op: 'open', url: 'http://192.168.0.5:3000', room: 'ab12', token: 'short' });
+    ok(await until(() => ops().some(m => m.op === 'open' && m.url === 'http://192.168.0.5:3000' && m.room === '' && m.token === '')), '이상한 방 번호·토큰은 빼고 서버 로비로');
+    const nOpen = ops().filter(m => m.op === 'open').length;
+    for (const bad of ['javascript:alert(1)', 'https://evil.example.com/x', 'file:///etc/passwd', 'http://8.8.8.8:3000']) host.emit('desk', { op: 'open', url: bad, room: 'AB12', token: TK });
+    await sleep(150);
+    ok(ops().filter(m => m.op === 'open').length === nOpen, '이상한 서버 주소면 앱에 넘기지 않음');
     ok(!JSON.stringify(host.last).includes('A1b_A1b_'), '토큰을 화면에 다시 보내지 않음');
 
     // 고정 링크: 앱이 '페이지가 이 알림판을 읽는다'고 확인했을 때만 모든 화면에 알림 (초대 링크 앞부분)

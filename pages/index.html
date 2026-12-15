@@ -3,7 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- 이 페이지가 하는 일: board.json 의 알림판 번호로 주소 알림판(GitHub Gist)을 읽고, 집 서버가 살아 있으면 그 로비(방 링크면 그 방)로 넘겨 줌.
+<!-- 이 페이지가 하는 일: 안드로이드·PC 에서는 먼저 "앱으로 열기 / 웹으로 계속" 을 고르게 함.
+     앱: 홀덤 나잇 앱(holdemnight://)에 이 링크를 넘김 → 앱이 알림판을 읽어 집 서버 로비(방 링크면 그 방)로.
+     웹: board.json 의 알림판 번호로 주소 알림판(GitHub Gist)을 읽고, 집 서버가 살아 있으면 그 로비(방 링크면 그 방)로 넘겨 줌.
      연결: 이 사이트(board.json)와 GitHub API(알림판 읽기)만. 그림은 이 사이트 것과 집 서버 살아 있는지 확인용(터널 주소) -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://*.trycloudflare.com; connect-src 'self' https://api.github.com; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
@@ -23,12 +25,17 @@
   <p id="msg" class="msg">집 서버 주소를 확인하고 있어요…</p>
   <p id="sub" class="sub"></p>
   <div id="spin" class="spin" aria-hidden="true"></div>
+  <div id="pick" class="pick hidden">
+    <button id="useApp" type="button">앱으로 열기</button>
+    <button id="useWeb" type="button" class="alt">웹으로 계속</button>
+    <p class="note">앱이 없으면 <a id="getApp" href="https://github.com/TTangho-Lee/holdem-night/releases/latest" target="_blank" rel="noopener noreferrer">설치 파일 받기</a> · 웹은 설치 없이 바로 들어가요</p>
+  </div>
   <div id="acts" class="acts hidden">
     <button id="again" type="button">다시 확인</button>
   </div>
   <details id="help" class="help hidden">
     <summary>앱으로 들어가고 싶어요</summary>
-    <p>홀덤 나잇 <b>안드로이드 앱</b>이나 <b>PC 앱</b>(로비 맨 위 "집 서버로 들어가기")에 <b>지금 이 페이지 주소</b>를 한 번 넣어 두면, 서버 주소가 바뀌어도 버튼 하나로 들어가요.</p>
+    <p>앱이 깔려 있는 안드로이드 폰이나 PC 에서 이 링크를 열면 <b>앱으로 열기</b>를 고를 수 있어요. 홀덤 나잇 <b>안드로이드 앱</b>이나 <b>PC 앱</b>(로비 맨 위 "집 서버로 들어가기")에 <b>지금 이 페이지 주소</b>를 한 번 넣어 두면, 다음부터 앱에서 버튼 하나로 들어가요.</p>
     <p><button id="copy" type="button">이 페이지 주소 복사</button></p>
   </details>
 </main>

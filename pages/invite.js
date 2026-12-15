@@ -166,3 +166,25 @@ export async function resolveHome(text, fetchJson) {
   if (allowedServer(origin) || (u.protocol === 'https:' && !u.port && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(u.hostname))) return { url: origin };
   return { error: 'bad' };
 }
+
+// PC 앱이 앱 주소(holdemnight://open?u=<링크>)로 받은 링크 → 들어갈 서버와 방 (고정 링크 페이지의 "PC 앱으로 열기")
+// 고정 링크·알림판·서버 주소는 resolveHome 과 같은 규칙, 초대 링크(서버/r/ABCD#…)는 초대 규칙(parseInvite)
+// 결과 { url, room, token } (방이 없으면 room '') · { local: 이 서버(self)의 방 주소 } · { error }
+export async function resolveAppLink(link, fetchJson, { self = '' } = {}) {
+  let u; try { u = new URL(String(link || '').trim()); } catch (e) { return { error: 'bad' }; }
+  const pg = pagesLink(u.href);
+  if (!pg && /^\/r\//.test(u.pathname)) {
+    const r = parseInvite(u.href, { self });
+    if (!r.ok) return { error: 'invite' };
+    return r.server ? { url: r.server, room: r.room, token: r.token } : { local: makeInviteLink(self, r.room, r.token) };
+  }
+  const h = await resolveHome(u.href, fetchJson);
+  if (h.error) return h;
+  let room = '', token = '';
+  if (pg && pg.room) {
+    room = pg.room;
+    const inv = u.hash.length > 1 ? parseInvite(u.hash, { room }) : null;
+    token = inv && inv.ok ? inv.token : '';
+  }
+  return { url: h.url, room, token };
+}
