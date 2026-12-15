@@ -1134,7 +1134,7 @@ world.onBeerHit = () => {
   const blobs = [];
   for (let i = 0; i < 16; i++) {
     const x = 15 + Math.random() * 70, y = 10 + Math.random() * 70, r = 3 + Math.random() * 9;
-    blobs.push(`radial-gradient(circle at ${x}% ${y}%, rgba(255,236,190,0.55) 0, rgba(231,161,40,0.45) ${r * 0.45}vmin, rgba(190,120,20,0.0) ${r}vmin)`);
+    blobs.push(`radial-gradient(circle at ${x}% ${y}%, rgba(255,240,200,0.6) 0, rgba(231,161,40,0.5) ${r * 0.3}vmin, rgba(214,140,30,0.42) ${r * 0.55}vmin, rgba(190,120,20,0) ${r * 0.68}vmin)`);
   }
   d.style.background = blobs.join(',') + ', radial-gradient(ellipse at 50% 45%, rgba(231,161,40,0.18), rgba(231,161,40,0) 70%)';
   d.classList.remove('on'); void d.offsetWidth; d.classList.add('on');
