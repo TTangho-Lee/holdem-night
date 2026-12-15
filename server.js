@@ -138,7 +138,8 @@ const OPEN_ROOMS = process.env.HN_OPEN === '1'; // 테스트용: 입장 허가 �
 if (OPEN_ROOMS) console.warn('주의: HN_OPEN=1 이라 방장 허락 없이 누구나 입장해요. 테스트할 때만 쓰세요');
 const HOLD_MS = T(1600);    // 마지막 베팅 칩이 앞에 놓이는 걸 보여주는 시간
 const COLLECT_MS = T(2100); // 딜러가 칩을 팟으로 모으는 연출 시간 (끝난 뒤 다음 카드)
-const dealMs = n => T(1300 + n * 2 * 340 + 600); // 클라이언트 딜링 연출 시간과 맞춤
+// 클라이언트 딜링 연출 시간과 맞춤: 버튼 옮기기(1.45초) → 딜러가 덱을 섞음(워시·리플·박스·컷, plan.ms) → 한 장씩 두 바퀴
+const dealMs = (n, plan) => T(plan ? 1800 + plan.ms + n * 2 * 340 + 600 : 1300 + n * 2 * 340 + 600);
 const GESTURES = new Set(['peek', 'board', 'shuffle', 'tap', 'think', 'nod', 'shake', 'drink', 'stretch', 'throw', 'beer']);
 const CEREMONIES = new Set(['arms', 'fist', 'clap', 'slap', 'cool', 'rake']);
 const rooms = new Map();
@@ -166,6 +167,7 @@ function publicState(room, forSeat) {
     pot: g.pot + g.players.reduce((a, p) => a + p.bet, 0),
     potCollected: g.pot,
     dealer: g.dealer, sbSeat: g.sbSeat, bbSeat: g.bbSeat,
+    shuffle: g.shufflePlan ? g.shufflePlan.steps : null, // 이번 판 딜러가 섞는 순서 (화면 연출용, 카드 순서와는 무관)
     toAct: g.toAct,
     turnLeft: room.paused ? 0 : room.turnDeadline ? Math.max(0, room.turnDeadline - Date.now()) : 0,
     paused: !!room.paused,
@@ -534,7 +536,7 @@ function startHand(room) {
     broadcast(room); return;
   }
   histStart(room);
-  room.readyAt = Date.now() + dealMs(g.players.filter(p => p.inHand).length);
+  room.readyAt = Date.now() + dealMs(g.players.filter(p => p.inHand).length, g.shufflePlan);
   room.allinShow = false; room.revealAt = null;
   io.to(room.code).emit('deal', { handNo: g.handNo, dealer: g.dealer });
   handleStatus(room, st);

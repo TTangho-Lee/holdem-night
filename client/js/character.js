@@ -683,6 +683,19 @@ export class Character {
         const ex = os.extra;
         // 시작점은 '지금 손이 있는 곳' (이전 동작에서 이어서 움직이고, 순간이동하지 않게)
         os.start ||= { r: this.cur.rH.clone(), l: this.cur.lH.clone() };
+        if (ex.fn) { // 프레임마다 손 위치를 직접 정하는 동작 (딜러가 덱 섞기: 손과 카드가 같은 계산을 따라 늘 붙어 있음)
+          const q = ex.fn(u * os.dur, restR, restL);
+          for (const k of ['r', 'l']) {
+            if (q[k]) P[k + 'H'] = q[k];
+            if (q[k + 'Curl'] !== undefined) P[k + 'Curl'] = q[k + 'Curl'];
+            if (q[k + 'Roll'] !== undefined) P[k + 'Roll'] = q[k + 'Roll'];
+            if (q[k + 'Pitch'] !== undefined) P[k + 'Pitch'] = q[k + 'Pitch'];
+          }
+          if (q.thumb !== undefined) P.thumb = q.thumb;
+          P.lean += q.lean ?? 0;
+          if (q.look) P.headPitch += q.look;
+          break;
+        }
         for (const k of ['r', 'l']) {
           const pts = ex[k]; if (!pts) continue;
           const all = [os.start[k], ...pts, k === 'r' ? restR : restL];

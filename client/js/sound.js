@@ -89,6 +89,14 @@ export const sfx = {
       swish(delay + 0.08, 0.04, 300, 150, 0.08, { type: 'lowpass', attack: 0.002 });
     } catch (e) {}
   },
+  // 리플 셔플: 두 뭉치에서 카드가 번갈아 떨어지는 짧은 '드르륵' (점점 빨라짐) + 끝에 모아 맞추는 소리
+  riffle(delay = 0, dur = 0.3) {
+    try {
+      const n = 24;
+      for (let i = 0; i < n; i++) { const x = i / n; swish(delay + dur * (x * 0.7 + x * x * 0.3) + Math.random() * 0.005, 0.014, jit(4200, 0.25), 2400, 0.05, { q: 2.5, attack: 0.002 }); }
+      swish(delay + dur + 0.02, 0.07, 1800, 600, 0.06, { q: 0.6 });
+    } catch (e) {}
+  },
   // 카드를 쓸어 모음: 길고 부드러운 마찰음 여러 겹
   sweep(delay = 0) {
     try { for (let i = 0; i < 3; i++) swish(delay + i * 0.07, jit(0.28, 0.2), jit(2600, 0.2), 700, 0.05, { q: 0.5, attack: 0.03 }); } catch (e) {}
