@@ -256,14 +256,18 @@ const sleep0 = ms => new Promise(r => setTimeout(r, ms));
   ok(S.history[0] === `${H}?r=AB12#v=1&token=${TOK}`, '주소창에서 ?app=no 를 지움 (복사·새로 고침 때 깨끗한 링크)');
   const idx = fs.readFileSync(path.join(out, 'index.html'), 'utf8');
   ok(/id="getApp" href="https:\/\/github\.com\/TTangho-Lee\/holdem-night\/releases\/latest"/.test(idx), '설치 파일 받기는 Releases 의 최신 설치 파일');
+  ok(S.mod.installUrl('android') === 'https://github.com/TTangho-Lee/holdem-night/releases/latest/download/HoldemNight.apk' && S.mod.installUrl('pc') === 'https://github.com/TTangho-Lee/holdem-night/releases/latest', '안드로이드는 누르면 최신 APK 가 바로 받아지는 고정 주소, PC 는 최신 설치 파일 페이지');
 
   S = await page({ ua: WIN, waitFor: () => true, ms: 50, board: () => gist(TUN) });
   ok(S.pick && S.els['#useApp'].textContent === 'PC 앱으로 열기', 'PC 에서는 PC 앱으로 열기');
+  ok(S.els['#getApp'].href === S.mod.RELEASES_URL, 'PC 의 설치 파일 받기는 최신 설치 파일 페이지');
   S.els['#useApp'].onclick();
   ok(location.href === `holdemnight://open?u=${encodeURIComponent(H)}` && /열기를 눌러/.test(S.els['#sub'].innerHTML), 'PC 앱으로 열기 → holdemnight:// 로 PC 앱을 부르고 브라우저 확인창 안내');
 
   S = await page({ ua: IPH, board: () => gist(TUN), alive: () => true });
   ok(!S.pick && S.replaced === TUN + '/', '아이폰은 고르지 않고 바로 웹으로');
+  S = await page({ ua: AND, board: () => gist(TUN), waitFor: () => true, ms: 50 });
+  ok(S.pick && S.els['#getApp'].href === S.mod.APK_URL, '안드로이드의 설치 파일 받기는 누르면 바로 받아지는 최신 APK');
   S = await page({ ua: AND, search: '?r=AB', board: () => gist(TUN), waitFor: () => true, ms: 50 });
   ok(!S.pick && S.msg === '방 링크가 잘린 것 같아요', '잘린 방 링크는 고르기 전에 안내');
 
