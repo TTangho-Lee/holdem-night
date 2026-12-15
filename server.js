@@ -313,7 +313,7 @@ function foldForKick(room, s) {
 }
 function kickToken(room, tk) {
   const g = room.game, s = room.tokens.has(tk) ? room.tokens.get(tk) : -1, p = s >= 0 ? g.seats[s] : null;
-  const name = p ? p.name : room.names?.get(tk) || '관전자';
+  const name = p ? p.name : room.names?.get(tk) || '';
   if (p) {
     foldForKick(room, s);
     ledgerOf(room, tk, p.name).cashout += p.chips; // 남은 칩은 '나감'으로 정산 기록에 남음 (일어나기와 같음)
@@ -335,7 +335,7 @@ function kickToken(room, tk) {
     setTimeout(() => so.disconnect(true), 300); // 안내가 먼저 도착하도록 조금 뒤에 끊음 (화면은 로비로)
   }
   for (const [sid, q] of [...room.pending]) if (q.token === tk) { room.pending.delete(sid); io.to(sid).emit('denied', { wait: Math.ceil(KICK_MS / 1000), kicked: true }); }
-  io.to(room.code).emit('notice', `방장이 ${name}님을 내보냈어요`);
+  io.to(room.code).emit('notice', name ? `방장이 ${name}님을 내보냈어요` : '방장이 관전자 한 명을 내보냈어요');
   broadcast(room); sendReqs(room);
 }
 
