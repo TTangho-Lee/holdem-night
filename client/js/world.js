@@ -912,11 +912,11 @@ export class World {
     this.scene.add(d.root);
     this.scene.add(this.makeChair(d.root));
     if (avatarsEnabled) {
-      // 실사 딜러를 받는 동안엔 숨겨 두었다가 받으면 스르르 나타남 (도형 딜러가 잠깐 보였다 바뀌지 않게)
+      // 실사 딜러(여성 Female_Adult_08, 남자 딜러보다 팔이 약 11% 짧아 5% 키움)를 받는 동안엔 숨겨 두었다가 받으면 스르르 나타남 (도형 딜러가 잠깐 보였다 바뀌지 않게)
       d.root.visible = false;
       let show = () => { if (show) { show = null; d.startEnter(0); } };
       later(6, () => show?.());
-      loadAvatar(DEALER_AVATAR).then(src => { d.attachBody(new AvatarBody(src, { back: 0.17 })); show?.(); }).catch(e => { console.warn('avatar', e); show?.(); });
+      loadAvatar(DEALER_AVATAR).then(src => { d.attachBody(new AvatarBody(src, { back: 0.17, scale: 1.05 })); show?.(); }).catch(e => { console.warn('avatar', e); show?.(); });
     }
     const edge = new THREE.MeshStandardMaterial({ color: '#eee8da', roughness: 0.6 });
     this.deck = new THREE.Mesh(new THREE.BoxGeometry(CW, 0.022, CL), [edge, edge, backMat, edge, edge, edge]);

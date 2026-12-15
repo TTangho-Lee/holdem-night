@@ -27,6 +27,7 @@
     <p class="sub">방을 만들고 링크를 친구들에게 보내세요</p>
     <div id="homeBox" class="hidden">
       <div class="hbHead"><b>🏠 집 서버로 들어가기</b><span class="dim">아니면 아래에서 이 PC로 방을 열어요</span></div>
+      <div id="homeAuto" class="hidden" role="status"></div>
       <div class="joinRow"><input id="homeIn" maxlength="300" placeholder="집 서버 고정 링크, 서버 주소 또는 알림판 링크" autocomplete="off" spellcheck="false"><button id="homeGo">들어가기</button></div>
       <div id="homeErr" class="err"></div>
     </div>
@@ -185,6 +186,7 @@
     <button id="standBtn" class="hidden">🚶 일어나기</button>
     <button id="pauseBtn" class="hidden">⏸ 일시정지</button>
     <button id="settleBtn" class="hidden">💰 정산</button>
+    <button id="kickBtn" class="hidden">🚪 플레이어 내보내기</button>
     <button id="closeBtn" class="hidden">🛑 게임 끝내기</button>
   </div>
   <div id="tableInfo"><div id="lvlTxt" class="hidden"></div><div id="potTxt" class="hidden"></div><div id="turnTxt" class="hidden"></div></div>
@@ -209,6 +211,7 @@
     <div class="rbRow"><input id="rebuyAmt" type="number" inputmode="numeric"><button id="rebuyGo" class="primary">리바인</button><button id="rebuyNo">이번엔 안 함</button></div>
   </div>
   <div id="settleModal" class="hidden"><div class="panel"><h2>정산</h2><p class="sub" id="settleNote"></p><table id="settleTable"></table><button id="settleClose" class="primary">닫기</button></div></div>
+  <div id="kickModal" class="hidden"><div class="panel"><h2>플레이어 내보내기</h2><p class="sub">이번 판에 참여 중이면 폴드 처리돼요. 남은 칩은 정산 기록에 남고, 내보낸 사람은 10분 동안 다시 입장 요청을 못 해요.</p><div id="kickList"></div><button id="kickClose" class="ghost">닫기</button></div></div>
   <div id="pauseOverlay" class="hidden"><b>⏸ 일시정지</b><span>방장이 다시 시작하면 이어서 진행돼요</span></div>
   <div id="center">
     <button id="startBtn" class="primary hidden">게임 시작</button>

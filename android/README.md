@@ -20,7 +20,9 @@
 
 ## 설치 파일(APK) 받기
 
-main 에 합칠 때마다 저장소의 **Releases → 최신 설치 파일** 에 `HoldemNight-1.0.1-android.apk` 처럼 버전이 붙은 APK 가 올라와요. 합칠 때마다 끝자리가 하나씩 올라가요 (1.0.1 → 1.0.2 …, PC 앱과 같은 번호). 보통은 거기서 받으면 돼요.
+main 에 합칠 때마다 저장소의 **Releases → 최신 설치 파일** 에 `HoldemNight.apk` 가 올라와요 (버전은 설치 파일 설명에 적혀 있고, 합칠 때마다 끝자리가 하나씩 올라가요: 1.0.1 → 1.0.2 …, PC 앱과 같은 번호). 파일 이름이 늘 같아서 아래 주소를 누르면 언제나 최신 APK 가 바로 받아져요.
+
+    https://github.com/TTangho-Lee/holdem-night/releases/latest/download/HoldemNight.apk
 
 `android-app` 브랜치에 올리거나 GitHub 의 Actions 탭에서 **안드로이드 앱 설치 파일** 을 실행하면 APK 를 만들고, 안드로이드 에뮬레이터에 설치해서 진짜 인터넷 링크로 들어가 보는 확인까지 해요.
 

@@ -213,6 +213,22 @@ class Game {
     return { ok: true, event: ev, status: this.afterAction() };
   }
 
+  // 차례가 아닌 사람을 폴드 처리 (방장이 내보낼 때). 차례는 그대로 두고 결과만 알려 줌
+  // 반환: null(지금 차례 사람이 계속) | 'end'(한 명만 남음) | 'street'(이 폴드로 이번 라운드 베팅이 끝남)
+  foldOut(seat) {
+    const p = this.seats[seat];
+    if (!p || !p.inHand || p.folded || !['preflop', 'flop', 'turn', 'river'].includes(this.stage)) return null;
+    p.folded = true; p.lastAction = '폴드';
+    const live = this.live();
+    if (live.length === 1) { this.awardUncontested(live[0]); return 'end'; }
+    if (this.toAct < 0) return null; // 라운드 사이(칩 모으는 중): 걸려 있는 타이머가 다음 카드를 냄
+    const actors = live.filter(q => !q.allIn);
+    const done = actors.length === 0 || (actors.length === 1 && actors[0].bet >= this.currentBet) || actors.every(q => q.acted && q.bet === this.currentBet);
+    if (!done) return null;
+    this.collect(); this.toAct = -1;
+    return 'street';
+  }
+
   afterAction() {
     const live = this.live();
     if (live.length === 1) { this.awardUncontested(live[0]); return 'end'; }

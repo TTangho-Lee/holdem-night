@@ -169,6 +169,15 @@ label input { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; 
 #settleTable th, #settleTable td { padding: 7px 6px; border-bottom: 1px solid rgba(255,255,255,0.1); text-align: right; }
 #settleTable th:first-child, #settleTable td:first-child { text-align: left; }
 #settleTable .plus { color: #6fe08a; font-weight: 800; } #settleTable .minus { color: #ff7a7a; font-weight: 800; }
+#kickModal { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,0.5); z-index: 6; pointer-events: auto; }
+#kickModal h2 { margin: 0; color: #ffd98f; }
+#kickModal .sub { line-height: 1.45; margin: 6px 0 10px; }
+#kickList { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow-y: auto; margin-bottom: 10px; }
+#kickList .kr { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.06); }
+#kickList .kr span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#kickList .kr em { color: rgba(255,255,255,0.6); font-style: normal; font-size: 12px; margin-left: 6px; }
+#kickList .kr button { width: auto; margin: 0; padding: 7px 12px; border-radius: 9px; background: rgba(220,70,60,0.85); color: #fff; font-weight: 700; }
+#kickList .none { opacity: 0.7; text-align: center; padding: 8px; }
 #pauseBtn.wait { background: rgba(224,166,64,0.35); }
 #settleBtn:disabled { opacity: 0.4; }
 
@@ -511,6 +520,9 @@ body.panelOpen #chatMini { display: none; }
 #homeBox .hbHead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 14px; margin-bottom: 6px; }
 #homeBox .dim { color: rgba(255,255,255,0.55); font-size: 12px; }
 #homeBox .err { margin-top: 4px; }
+#homeAuto { margin: 0 0 8px; padding: 8px 10px; border-radius: 8px; background: rgba(0,0,0,0.25); font-size: 13px; }
+#homeAuto button { margin-top: 6px; }
+#homeAuto .bad { color: #ff9a8a; font-weight: 600; }
 #deskBack { margin: 0 auto 12px; display: block; font-size: 13px; padding: 6px 12px; border-radius: 8px; background: rgba(255,255,255,0.12); }
 #deskBack.hidden { display: none; }
 #hostNet .deskRow { margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.10); }

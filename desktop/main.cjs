@@ -4,10 +4,12 @@
 //   3) 창에 게임 화면(http://127.0.0.1:포트)을 엶 → 방장은 바로 방을 만들고 초대 링크·QR을 보냄
 // 앱을 닫으면 서버와 터널도 같이 꺼짐. 단 '이 PC를 상시 서버로'를 켜면 창을 닫아도 트레이에서 계속 돌고, 로그인할 때 자동으로 켜짐.
 // 고정 링크 페이지의 "PC 앱으로 열기"(holdemnight://open?u=<링크>): 이 창의 로비가 그 링크의 알림판을 읽어 지금 서버 로비(방 링크면 그 방)로 들어감.
+// 앱을 켜면: 저장한 집 서버, 없으면 앱에 넣어 둔 집 서버(고정 링크와 같은 알림판, client/js/home-config.js)가 켜져 있는지 보고 바로 그 로비로 들어감.
+//   꺼져 있으면 이 PC 로비에 '집 서버가 꺼져 있어요'를 보여 주고 방장 모드는 그대로. 이 PC가 상시 서버(또는 알림판에 적는 PC)면 건너뜀
 // 로비 맨 위 '집 서버로 들어가기': 집 PC에서 늘 켜 둔 서버(home-server/ 또는 상시 서버로 켠 이 앱)의 주소·알림판 링크를 저장해 두고 이 창에서 엶.
 // 개발 중 실행: npm run app   /   설치 파일: npm run dist:win · dist:mac (desktop/README.md)
 'use strict';
-const { app, BrowserWindow, utilityProcess, session, shell, dialog, Menu, Tray, nativeImage, powerSaveBlocker, safeStorage, clipboard } = require('electron');
+const { app, BrowserWindow, utilityProcess, session, shell, dialog, Menu, Tray, nativeImage, powerSaveBlocker, safeStorage, clipboard, net: enet } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const net = require('net');
@@ -26,6 +28,8 @@ let logStream = null;
 let tray = null, sleepBlock = -1, startHidden = false, board = null, boardErr = '', homeErr = '', trayTipShown = false;
 // 앱 주소로 받은 링크 (게임 서버가 뜨면 연다) · 그 링크로 들어간 서버 (이 창에서 열어도 되는 곳에 잠깐 더함)
 let pendingLink = appLinkFromArgs(process.argv), visitUrl = '';
+// 켜자마자 집 서버로: '' · 'checking'(켜져 있는지 확인 중) · 'off'(못 들어감). autoGen 은 확인을 그만둘 때 올림
+let autoState = '', autoGen = 0;
 // 로그인할 때 자동으로 켜진 경우: 창을 띄우지 않고 트레이에서만 (윈도는 인자로, 맥은 로그인 항목 정보로 앎)
 const BACKGROUND = process.argv.includes('--hn-background');
 // 집 서버 화면에서 '이 PC 로비로 돌아가기'를 누르면 가는 주소 (실제로는 열지 않고 앱이 가로챔. .invalid 는 어디에도 없는 주소)
@@ -148,7 +152,7 @@ function startServer() {
 // 화면(이 PC에서 연 로비)에 보여 줄 앱 설정
 function sendDesk() {
   if (!srv) return;
-  srv.postMessage({ type: 'desk', home: settings.home, homeErr, board: !!board?.on, boardErr, alwaysOn: settings.alwaysOn, autostart: settings.alwaysOn && app.isPackaged });
+  srv.postMessage({ type: 'desk', home: settings.home, homeErr, board: !!board?.on, boardErr, alwaysOn: settings.alwaysOn, autostart: settings.alwaysOn && app.isPackaged, auto: autoState });
 }
 // 로비에서 바꾼 설정 (server.js 가 이 PC에서 연 화면의 요청만 넘겨 줌)
 function deskOp(m) {
@@ -170,6 +174,54 @@ function deskOp(m) {
     if (tok && t?.state === 'ready' && t.url) board.post(t.url);
   } else if (m.op === 'alwaysOn') setAlwaysOn(m.on === true);
   else if (m.op === 'open') openResolved(m);
+  else if (m.op === 'auto') autoJoin(typeof m.url === 'string' && HOME_URL_RE.test(m.url) ? m.url : '');
+  else if (m.op === 'autoCancel') { autoGen++; setAuto(''); log('집 서버 연결 그만둠 (이 PC에서 방 열기)'); }
+}
+// ---------- 켜자마자 집 서버로 ----------
+// 앱을 켤 때 집 서버로 바로 들어가도 되는지: 이 PC가 서버(상시 서버·알림판에 적는 중)면 자기한테 들어가는 셈이라 건너뜀
+const autoOk = () => !settings.alwaysOn && !boardToken() && process.env.HN_NO_AUTO_HOME !== '1'; // HN_NO_AUTO_HOME=1: 설치 파일 확인(smoke)용
+function setAuto(st) { if (autoState === st) return; autoState = st; sendDesk(); }
+// 집 서버가 켜져 있는지: 첫 화면을 받아 봄. 결과 'ok' · 'down'(Cloudflare 등이 오류로 답함 → 서버가 꺼짐) · 'net'(아직 주소를 못 찾음 등)
+async function probe(url) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const res = await enet.fetch(url + '/', { signal: ctl.signal, cache: 'no-store', headers: { 'User-Agent': `HoldemNight-Desktop/${app.getVersion()}` } });
+    try { await res.body?.cancel(); } catch (e) {}
+    return res.status >= 200 && res.status < 400 ? 'ok' : 'down';
+  } catch (e) { return 'net'; }
+  finally { clearTimeout(t); }
+}
+// 로비가 알림판에서 읽어 준 집 서버 주소로 들어감. 막 켠 빠른 터널은 주소를 찾는 데 40초 넘게 걸리기도 해서 1분까지 다시 봄.
+// 서버가 꺼진 주소는 Cloudflare 가 오류로 답하니 두 번 연속이면 바로 '꺼져 있어요'
+const AUTO_WAIT_MS = 60000, AUTO_STEP_MS = 3000;
+async function autoJoin(url) {
+  if (!url || !win || win.isDestroyed() || !port) return;
+  const t = tunnel?.info();
+  if (t?.state === 'ready' && t.url === url) { setAuto(''); return; } // 이 PC가 그 집 서버: 지금 로비 그대로
+  const gen = ++autoGen;
+  setAuto('checking');
+  log('집 서버가 켜져 있는지 확인', url);
+  const until = Date.now() + AUTO_WAIT_MS;
+  let downs = 0;
+  for (;;) {
+    const r = await probe(url);
+    if (gen !== autoGen) return; // 그만둠
+    if (r === 'ok') break;
+    downs = r === 'down' ? downs + 1 : 0;
+    if (downs >= 2 || Date.now() + AUTO_STEP_MS > until) { log('집 서버에 들어가지 못함', r, url); setAuto('off'); return; }
+    await new Promise(res => setTimeout(res, AUTO_STEP_MS));
+    if (gen !== autoGen) return;
+  }
+  setAuto('');
+  // 그사이 이 PC에서 방을 만들었거나 다른 화면으로 갔으면 끌고 가지 않음
+  if (!win || win.isDestroyed() || !atLocalLobby()) { log('집 서버가 켜져 있지만 이미 다른 화면이라 그대로 둠'); return; }
+  visitUrl = url;
+  log('집 서버로 바로 들어감', url);
+  win.loadURL(url + '/').catch(e => log('집 서버 열기', e.code || e.message));
+}
+function atLocalLobby() {
+  try { const u = new URL(win.webContents.getURL()); return u.origin === `http://127.0.0.1:${port}` && u.pathname === '/'; } catch (e) { return false; }
 }
 // 받은 링크(고정 링크·알림판·초대 링크)를 로비가 풀어 준 결과: { url: 서버 주소, room, token }. 서버도 한 번 더 검사해서 넘김
 function openResolved(m) {
@@ -271,10 +323,10 @@ function showStatus(msg, detail = '', back = false) {
   return win?.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html)).catch(() => {}); // 다른 화면으로 넘어가며 끊기는 건 괜찮음
 }
 // 게임 화면 열기. 앞의 안내 화면을 읽던 중이면 '중단됨(-3)'으로 실패할 수 있어서, 실제로 게임 화면이 떴는지 보고 다시 시도
-async function loadGame() {
+async function loadGame(query = '') {
   let last;
   for (let i = 0; i < 4 && win && !win.isDestroyed(); i++) {
-    try { await win.loadURL(gameUrl()); return; }
+    try { await win.loadURL(gameUrl() + query); return; }
     catch (e) {
       last = e;
       await new Promise(r => setTimeout(r, 400));
@@ -296,7 +348,7 @@ function buildMenu() {
     ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
     { label: '게임', submenu: [
       { label: '처음 화면으로 (이 PC 로비)', accelerator: 'CmdOrCtrl+R', click: () => port && loadGame().catch(e => log('처음 화면', e.message)) },
-      { label: '집 서버로 들어가기', enabled: !!settings.home, click: goHome },
+      { label: '집 서버로 들어가기', click: goHome },
       { label: '인터넷 링크 다시 만들기', click: () => tunnel?.retry() },
       { label: '이 PC를 상시 서버로 (창을 닫아도 계속)', type: 'checkbox', checked: settings.alwaysOn, click: i => setAlwaysOn(i.checked) },
       { type: 'separator' },
@@ -309,8 +361,8 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(t));
 }
 
-// 집 서버로: 이 PC 로비를 ?go=home 으로 열면 화면이 저장된 주소(알림판이면 지금 주소)로 들어감
-function goHome() { if (port && win && !win.isDestroyed()) { showWin(); win.loadURL(gameUrl() + '?go=home').catch(e => log('집 서버로', e.message)); } }
+// 집 서버로: 이 PC 로비를 ?go=auto 로 열면 화면이 저장된 주소(없으면 앱에 넣어 둔 집 서버)를 알림판에서 읽고, 앱이 켜져 있는지 보고 들어감
+function goHome() { if (port && win && !win.isDestroyed()) { showWin(); win.loadURL(gameUrl() + '?go=auto').catch(e => log('집 서버로', e.message)); } }
 function showWin() { if (!win || win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
 function quitApp() { closeOk = false; if (needConfirm()) { showWin(); confirmQuit(); return; } closeOk = true; app.quit(); }
 function hideToTray() {
@@ -391,7 +443,8 @@ app.whenReady().then(async () => {
     // 서버 주소는 정해졌으니 터널을 열고(수 초 걸림) 그동안 화면을 먼저 보여 줌
     tunnel.start();
     if (app.isPackaged) { try { app.setAsDefaultProtocolClient(APP_SCHEME); } catch (e) { log('앱 주소 등록 실패', e.message); } }
-    if (!flushAppLink()) await loadGame(); // 링크로 켜졌으면 그 링크부터
+    // 링크로 켜졌으면 그 링크부터. 아니면 집 서버로 바로 (이 PC가 서버거나 트레이에서 조용히 켜졌으면 이 PC 로비)
+    if (!flushAppLink()) await loadGame(autoOk() && !startHidden ? '?go=auto' : '');
   } catch (e) { fatal('게임 서버를 열지 못했어요', e); }
 });
 

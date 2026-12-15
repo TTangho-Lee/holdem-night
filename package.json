@@ -5,7 +5,7 @@
   "main": "desktop/main.cjs",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/sim.js && node test/scenarios.js && node test/clean-reset.js && node test/security.js && node test/invite.js && node test/rooms.js && node test/client.js && node test/headtrack.js && node test/camera.js && node test/openapp.js && node test/face.js && node test/makechar.js && node test/desktop.js && node test/board.js && node test/pages.js && node test/home-server.js && node test/android.js && node test/turnalert.js && node test/applink.js",
+    "test": "node test/sim.js && node test/scenarios.js && node test/clean-reset.js && node test/security.js && node test/invite.js && node test/rooms.js && node test/client.js && node test/headtrack.js && node test/camera.js && node test/openapp.js && node test/face.js && node test/makechar.js && node test/desktop.js && node test/board.js && node test/pages.js && node test/home-server.js && node test/android.js && node test/turnalert.js && node test/applink.js && node test/autohome.js && node test/kick.js",
     "test:scenarios": "node test/scenarios.js",
     "test:headtrack": "node test/headtrack.js",
     "test:security": "node test/security.js",
@@ -19,7 +19,9 @@
     "dist:win": "node desktop/scripts/fetch-cloudflared.cjs win-x64 && electron-builder --win --x64",
     "dist:mac": "node desktop/scripts/fetch-cloudflared.cjs mac-arm64 mac-x64 && electron-builder --mac --arm64 --x64",
     "test:android": "node test/android.js",
-    "test:applink": "node test/applink.js"
+    "test:applink": "node test/applink.js",
+    "test:autohome": "node test/autohome.js",
+    "test:kick": "node test/kick.js"
   },
   "keywords": [],
   "author": "",

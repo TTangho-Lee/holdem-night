@@ -4,7 +4,8 @@ import { PLAYER_AVATARS, avatarsEnabled, QUALITY } from './avatar.js';
 import { handLabel, cardChip } from './handeval.js';
 import { connect, inviteUrl, roomFromLocation, goToRoom, showRoom, showLobby, lobbyUrl, isLoopbackPage, SERVER_ORIGIN, REMOTE } from './net.js';
 import { PROTOCOL, APP_VERSION } from './version.js';
-import { parseInvite, makeInviteLink, serverLabel, resolveHome, resolveAppLink, fixedRoomLink, PAGES_HOME } from './invite.js';
+import { parseInvite, makeInviteLink, serverLabel, resolveHome, resolveAppLink, resolveBuiltinHome, fixedRoomLink, PAGES_HOME } from './invite.js';
+import { HOME_BOARD } from './home-config.js';
 import { HeadTracker, cameraSupport, sensFromPct, DEFAULT_SENS_PCT } from './headtrack.js';
 import { bindCameraSelect, currentCamera } from './camera.js';
 import { isAndroidBrowser, openInApp, autoOpen, appMissing } from './openapp.js';
@@ -308,7 +309,8 @@ socket.on('denied', d => {
   $('#lobby').classList.add('hidden'); $('#knockModal').classList.remove('hidden'); $('#knockNameL').classList.add('hidden');
   $('#knockGo').disabled = true;
   let left = d && d.wait ? d.wait : 0;
-  const show = () => { $('#knockSub').textContent = left > 0 ? `방장이 입장을 거절했어요. ${left}초 뒤에 다시 요청할 수 있어요` : '방장이 입장을 거절했어요'; };
+  const kicked = !!(d && d.kicked);
+  const show = () => { $('#knockSub').textContent = kicked ? (left > 0 ? `방장이 이 방에서 내보냈어요. ${left >= 60 ? Math.ceil(left / 60) + '분' : left + '초'} 뒤에 다시 요청할 수 있어요` : '방장이 이 방에서 내보냈어요') : left > 0 ? `방장이 입장을 거절했어요. ${left}초 뒤에 다시 요청할 수 있어요` : '방장이 입장을 거절했어요'; };
   show();
   if (left > 0) deniedTimer = setInterval(() => {
     left--; show();
@@ -502,7 +504,7 @@ function setNet(h) {
   if (typeof h.fixed === 'string') { const f = h.fixed === PAGES_HOME ? h.fixed : ''; if (f !== fixedHome) { fixedHome = f; lanPick = 0; renderHostNet(); if (!$('#inviteModal').classList.contains('hidden')) renderInvite(true); } }
   if (h.desk && typeof h.desk === 'object') {
     const d = h.desk;
-    desk = { home: String(d.home || ''), homeErr: String(d.homeErr || ''), board: d.board === true, boardErr: String(d.boardErr || ''), alwaysOn: d.alwaysOn === true, autostart: d.autostart === true };
+    desk = { home: String(d.home || ''), homeErr: String(d.homeErr || ''), board: d.board === true, boardErr: String(d.boardErr || ''), alwaysOn: d.alwaysOn === true, autostart: d.autostart === true, auto: ['checking', 'off'].includes(d.auto) ? d.auto : '' };
     renderHome();
   }
   if (Array.isArray(h.lan)) lanUrls = h.lan.filter(u => typeof u === 'string' && /^http:\/\/[\d.]+:\d+$/.test(u));
@@ -553,7 +555,43 @@ const HOME_ERR = {
   invite: '초대 링크가 잘렸거나 이 앱이 들어갈 수 없는 서버예요. 방장에게 링크 전체를 다시 받아 주세요',
 };
 let homeAuto = new URLSearchParams(location.search).get('go') === 'home';
-if (homeAuto) history.replaceState(null, '', location.pathname);
+// 앱을 켜자마자(또는 메뉴의 '집 서버로 들어가기'): ?go=auto → 저장한 집 서버, 없으면 앱에 넣어 둔 집 서버(고정 링크와 같은 알림판)로 바로 들어감
+let goAuto = new URLSearchParams(location.search).get('go') === 'auto';
+if (homeAuto || goAuto) history.replaceState(null, '', location.pathname);
+let autoMsg = ''; // 앱이 확인하기 전, 화면이 알림판을 읽는 동안·못 읽었을 때 보여 줄 글
+const AUTO_ERR = {
+  noServer: '집 서버가 꺼져 있어요. 집 PC가 켜져 있고 서버가 돌고 있는지 확인해 주세요. 아래에서 이 PC로 방을 열어도 돼요',
+  board: '집 서버 주소를 읽지 못했어요. 인터넷 연결을 확인하고 다시 연결을 눌러 주세요',
+  pages: '고정 링크가 아직 집 서버와 연결되지 않았어요',
+  bad: '저장해 둔 집 서버 주소가 올바르지 않아요. 아래 칸에 다시 넣어 주세요',
+};
+// 집 서버 주소를 알아내서 앱에 넘김 → 앱이 그 서버가 켜져 있는지 확인하고 들어감 (꺼져 있으면 desk.auto 'off')
+async function autoHome() {
+  if (!desk || !isLoopbackPage()) return;
+  autoMsg = '집 서버 주소를 확인하는 중…'; renderAuto();
+  const r = desk.home ? await resolveHome(desk.home, fetchJson) : await resolveBuiltinHome(HOME_BOARD, fetchJson);
+  if (r.error) {
+    // 집 서버를 따로 정하지 않았고 앱에도 없으면: 조용히 이 PC 로비
+    autoMsg = r.error === 'unset' && !desk.home ? '' : (AUTO_ERR[r.error] || AUTO_ERR.board);
+    renderAuto(); return;
+  }
+  autoMsg = '';
+  socket.emit('desk', { op: 'auto', url: r.url });
+}
+function renderAuto() {
+  const el = $('#homeAuto');
+  if (!el) return;
+  const st = desk && desk.auto;
+  let html = '';
+  if (st === 'checking') html = `<div>🏠 <b>집 서버에 연결하는 중…</b> <button id="autoStop">이 PC에서 방 열기</button></div><div class="dim">집 서버를 방금 켰다면 1분쯤 걸릴 수 있어요</div>`;
+  else if (st === 'off') html = `<div class="bad">집 서버가 꺼져 있어요</div><div class="dim">집 PC가 켜져 있고 서버가 돌고 있는지 확인해 주세요. 아래에서 이 PC로 방을 열어도 돼요</div><button id="autoRetry">다시 연결</button>`;
+  else if (autoMsg) html = `<div class="${/중…$/.test(autoMsg) ? 'dim' : 'bad'}">${esc(autoMsg)}</div>${/중…$/.test(autoMsg) ? '' : '<button id="autoRetry">다시 연결</button>'}`;
+  el.innerHTML = html;
+  el.classList.toggle('hidden', !html);
+  const stop = $('#autoStop'), retry = $('#autoRetry');
+  if (stop) stop.onclick = () => { stop.disabled = true; socket.emit('desk', { op: 'autoCancel' }); };
+  if (retry) retry.onclick = () => { retry.disabled = true; autoHome(); };
+}
 function renderHome() {
   const box = $('#homeBox');
   if (!desk || !isLoopbackPage()) { box.classList.add('hidden'); return; }
@@ -561,6 +599,8 @@ function renderHome() {
   $('#homeErr').textContent = desk.homeErr ? (HOME_ERR[desk.homeErr] || desk.homeErr) : '';
   box.classList.remove('hidden');
   if (homeAuto && desk.home) { homeAuto = false; $('#homeGo').click(); }
+  if (goAuto) { goAuto = false; autoHome(); }
+  renderAuto();
   if (goLink) { const l = goLink; goLink = ''; openGoLink(l); }
 }
 async function fetchJson(u) { const res = await fetch(u, { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' }); if (!res.ok) throw new Error(res.status); return res.json(); }
@@ -700,6 +740,36 @@ $('#invListed').onclick = () => socket.emit('setListed', { on: !state?.listed })
 $('#invOff').onclick = () => { if (confirm('초대 링크를 끌까요? 이미 들어온 사람은 그대로 있고, 새로 들어오려는 사람만 막혀요')) socket.emit('revokeInvite'); };
 // 게임 끝내기: 방이 사라지고 모두 로비로 (정산은 먼저)
 $('#closeBtn').onclick = () => { if (confirm('게임을 끝내면 모두 나가고 방과 초대 링크가 사라져요. 정산이 필요하면 먼저 해 두세요. 끝낼까요?')) socket.emit('closeSession'); };
+// 방장: 플레이어 내보내기 (앉은 사람 + 관전자). 누를 때 한 번 더 묻고 보냄
+const LIVE_STAGES = ['preflop', 'flop', 'turn', 'river'];
+function kickTargets(st) {
+  const out = [];
+  st.seats.forEach((p, i) => {
+    if (!p || i === st.host) return;
+    const live = p.inHand && !p.folded && LIVE_STAGES.includes(st.stage);
+    out.push({ seat: i, name: p.name, live, note: `${p.chips.toLocaleString()}칩${live ? ' · 이번 판 참여 중' : ''}${!p.connected ? ' · 연결 끊김' : ''}` });
+  });
+  for (const w of st.watchers || []) out.push({ wid: w.id, name: w.name, note: '관전 중' });
+  return out;
+}
+function renderKick() {
+  const list = kickTargets(state);
+  $('#kickList').innerHTML = list.length ? list.map((t, k) => `<div class="kr"><span><b>${esc(t.name)}</b><em>${esc(t.note)}</em></span><button data-k="${k}">내보내기</button></div>`).join('') : '<div class="none">내보낼 사람이 없어요</div>';
+  $('#kickList').querySelectorAll('button').forEach(b => b.onclick = () => {
+    const t = list[+b.dataset.k]; if (!t) return;
+    if (!confirm(`${t.name}님을 내보낼까요?${t.live ? ' 이번 판은 폴드 처리돼요.' : ''} 10분 동안 다시 입장 요청을 할 수 없어요.`)) return;
+    socket.emit('kick', t.seat != null ? { seat: t.seat } : { wid: t.wid });
+  });
+}
+$('#kickBtn').onclick = () => { if (!state?.isHost) return; $('#kickModal').classList.remove('hidden'); renderKick(); };
+$('#kickClose').onclick = () => $('#kickModal').classList.add('hidden');
+// 방장이 나를 내보냄: 로비로 돌아가 안내
+socket.on('kicked', ({ code, wait } = {}) => {
+  if (code) { ss.del('hn_inv:' + code); ss.del('hn_ok:' + code); ss.del('hn_list:' + code); }
+  try { sessionStorage.removeItem('hn_knock'); } catch (e) {}
+  ss.set('hn_closedMsg', `방장이 방에서 내보냈어요. ${Math.ceil((wait || 600) / 60)}분 뒤에 다시 입장 요청을 할 수 있어요`);
+  location.replace(lobbyUrl(quality));
+});
 socket.on('closed', ({ code } = {}) => {
   if (code) { ls.del('hn_hostinv:' + code); ss.del('hn_inv:' + code); ss.del('hn_ok:' + code); }
   ss.set('hn_closedMsg', state?.isHost ? '게임을 끝냈어요' : '방장이 게임을 끝냈어요');
@@ -805,6 +875,8 @@ function updateHud() {
   $('#pauseBtn').classList.toggle('hidden', !st.isHost);
   $('#settleBtn').classList.toggle('hidden', !st.isHost);
   $('#closeBtn').classList.toggle('hidden', !st.isHost);
+  $('#kickBtn').classList.toggle('hidden', !st.isHost);
+  if (!$('#kickModal').classList.contains('hidden')) { if (st.isHost) renderKick(); else $('#kickModal').classList.add('hidden'); }
   if (!$('#inviteModal').classList.contains('hidden')) { if (st.isHost) renderInvite(); else $('#inviteModal').classList.add('hidden'); }
   $('#settleBtn').disabled = !st.paused; // 일시정지 상태에서만 정산
   $('#settleBtn').title = st.paused ? '' : '일시정지한 뒤에 정산할 수 있어요';
@@ -911,7 +983,7 @@ function updateAfterHand() {
 // 메뉴 (☰): 소리·화질·일어나기·일시정지·정산
 $('#menuBtn').onclick = e => { e.stopPropagation(); $('#menu').classList.toggle('hidden'); };
 document.addEventListener('pointerdown', e => { if (!$('#menu').contains(e.target) && e.target !== $('#menuBtn')) $('#menu').classList.add('hidden'); });
-['#standBtn', '#pauseBtn', '#settleBtn', '#closeBtn'].forEach(q => $(q).addEventListener('click', () => $('#menu').classList.add('hidden')));
+['#standBtn', '#pauseBtn', '#settleBtn', '#kickBtn', '#closeBtn'].forEach(q => $(q).addEventListener('click', () => $('#menu').classList.add('hidden')));
 document.querySelectorAll('#cerRow button').forEach(b => b.onclick = () => {
   if (!state || cerDoneHand === state.handNo) return;
   cerDoneHand = state.handNo; socket.emit('ceremony', { type: b.dataset.c }); world.ceremony(mySeat, b.dataset.c); updateAfterHand();
