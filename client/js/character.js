@@ -105,7 +105,8 @@ export function gripQuat(axis, fdir, sx, prev) {
 }
 
 export class Character {
-  constructor({ color = '#3a6ea5', seed = 0, isSelf = false, dealer = false, made = null } = {}) {
+  constructor({ color = '#3a6ea5', seed = 0, isSelf = false, dealer = false, made = null, look = null } = {}) {
+    if (look?.top) color = look.top; // 사진 딜러의 도형 모습(받는 동안·실패 때): 옷 색
     this.isSelf = isSelf;
     this.dealer = dealer;
     this.rest = { r: SEAT.restR, l: SEAT.restL };
@@ -129,7 +130,7 @@ export class Character {
     torso.position.y = 0.27; torso.scale.set(1.18, 1, 0.78);
     this.spine.add(torso);
     // 조끼/옷깃 디테일
-    const vest = new THREE.Mesh(new THREE.CapsuleGeometry(0.172, 0.2, 6, 14, 1), mat(shade(color, 0.45), 0.9));
+    const vest = new THREE.Mesh(new THREE.CapsuleGeometry(0.172, 0.2, 6, 14, 1), mat(look?.accent || shade(color, 0.45), 0.9));
     vest.position.set(0, 0.25, 0.004); vest.scale.set(1.19, 1, 0.8);
     vest.geometry.clearGroups();
     this.spine.add(vest); vest.visible = dealer || seed % 3 === 0;
@@ -204,7 +205,19 @@ export class Character {
       c.add(cm); c.userData.sx = sx; mouth.add(c); mouth.userData.corners.push(c);
     }
     this.headParts.add(mouth);
-    if (dealer) {
+    if (dealer && look) {
+      this.addMadeHair({ h: look.hair || '#16110f', l: 2 });
+      if (look.hat === 'santa') {
+        const g = new THREE.Group(); g.position.y = 0.27; g.rotation.set(-0.25, 0, 0.35);
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.26, 18), mat('#b3121c', 0.9)); cone.position.y = 0.1;
+        const rim = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.035, 8, 20), mat('#f4f1ea', 1)); rim.rotation.x = Math.PI / 2;
+        const pom = new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 8), mat('#f4f1ea', 1)); pom.position.y = 0.24;
+        g.add(cone, rim, pom); this.headParts.add(g);
+      } else if (look.hat === 'beret') {
+        const b = new THREE.Mesh(new THREE.SphereGeometry(0.17, 20, 10), mat('#c4141f', 0.95));
+        b.scale.set(1.05, 0.38, 1.05); b.position.set(0.02, 0.29, -0.01); b.rotation.z = -0.2; this.headParts.add(b);
+      }
+    } else if (dealer) {
       this.addMadeHair({ h: '#16110f', l: 2 }); // 딜러(화질 낮음): 실사 딜러처럼 어깨까지 오는 검은 긴 머리
       const bow = new THREE.Group();
       for (const sx of [-1, 1]) {
@@ -351,7 +364,7 @@ export class Character {
       lH: this.rest.l.clone().add(v3(-sway, Math.max(0, Math.sin(t * 0.31 + this.seed * 1.7)) * 0.012, Math.sin(t * 0.41 + this.seed * 2) * 0.01)),
       rPitch: 0, lPitch: this.dealer ? -0.15 : 0, rRoll: 0, lRoll: this.dealer ? (this.deckRoll ?? 2.6) * (1 - (this.noDeck || 0)) + 0.4 * (this.noDeck || 0) : 0, // 딜러 왼손: 손바닥을 위로 돌려 덱을 받치고 손가락이 덱 옆을 감쌈 // 딜러 왼손은 덱을 쥐도록 손바닥을 안쪽·위로
       rCurl: 0.35 + 0.12 * fid, lCurl: this.dealer ? (this.deckCurl ?? (this.body ? 0.75 : 0.15)) + (0.35 - (this.deckCurl ?? (this.body ? 0.75 : 0.15))) * (this.noDeck || 0) : 0.35 - 0.12 * fid, thumb: this.dealer ? 0.3 + 0.3 * Math.max(0, Math.sin(t * 1.1)) : 0, // 딜러는 엄지로 덱 모서리를 만지작
-      cardLift: 0, mugHeld: 0, mugPour: 0, mugAimYaw: 0, stand: 0, fwd: 0, shiftZ: 0, shuffle: 0, rShuf: 0, lShuf: 0, rGrip: 0, lGrip: 0, rFist: 0, lFist: 0, rAlign: 0, lAlign: 0, rAxisW: 0, rGuard: 0, lGuard: 0, tap: 0, push: 0, cardPush: 0, cardHide: 0, shiftX: 0, lThumb: 0, rFwd: 0, lFwd: 0,
+      cardLift: 0, mugHeld: 0, mugPour: 0, mugAimYaw: 0, stand: 0, fwd: 0, shiftZ: 0, shuffle: 0, rShuf: 0, lShuf: 0, rGrip: 0, lGrip: 0, rFist: 0, lFist: 0, rAlign: 0, lAlign: 0, rAxisW: 0, rGuard: 0, lGuard: 0, tap: 0, push: 0, cardPush: 0, cardHide: 0, shiftX: 0, lThumb: 0, rFwd: 0, lFwd: 0, walkX: 0, walkYaw: 0, walkPh: null, walkAmp: 0, elbowOut: 0,
     };
   }
 
@@ -576,6 +589,28 @@ export class Character {
       this.setFade(vis);
       if (u >= 1) { this.enter = null; this.setFade(1); EN.done?.(); }
     }
+    // 딜러 교대: 일어나 옆으로 걸어 나감(out) / 옆에서 걸어 들어와 앉음(in)
+    const W = this.walk;
+    if (W) {
+      W.t += dt;
+      const u = Math.min(1, W.t / W.dur), o = W.dir < 0;
+      const k = o ? easeIO(seg(u, 0, 0.22)) : 1 - easeIO(seg(u, 0.72, 1)); // 일어선 정도
+      const g = o ? easeIO(seg(u, 0.22, 1)) : 1 - easeIO(seg(u, 0, 0.62)); // 자리에서 떨어진 정도 (0: 의자 앞)
+      const turn = o ? easeIO(seg(u, 0.18, 0.32)) * (1 - easeIO(seg(u, 0.97, 1))) : easeIO(seg(u, 0, 0.05)) * (1 - easeIO(seg(u, 0.55, 0.7)));
+      P.stand = Math.max(P.stand || 0, k); P.fwd = Math.max(P.fwd || 0, 0.18 * k);
+      // 선 자세의 팔: 팔꿈치를 살짝 굽혀 손을 몸 앞쪽에 두고, 걸을 땐 다리와 반대로 앞뒤로 흔듦 (예전엔 차렷처럼 쭉 편 채 그대로)
+      const asw = (W.amp ?? 0) * Math.sin(W.ph || 0);
+      P.rH = lerpV(P.rH, v3(-0.2, 0.47 + 0.015 * Math.max(0, asw), 0.07 + 0.09 * asw), k); P.lH = lerpV(P.lH, v3(0.2, 0.47 + 0.015 * Math.max(0, -asw), 0.07 - 0.09 * asw), k);
+      P.rCurl += (0.3 - P.rCurl) * k; P.lCurl += (0.3 - P.lCurl) * k; P.rPitch *= 1 - k; P.lPitch *= 1 - k; P.rRoll *= 1 - k; P.lRoll *= 1 - k;
+      P.lean = P.lean * (1 - k) + 0.04 * k; P.headYaw *= 1 - turn; P.headPitch = P.headPitch * (1 - turn) + 0.05 * turn;
+      const moving = o ? u > 0.24 && u < 0.98 : u < 0.62;
+      W.ph = (W.ph || 0) + (moving ? dt * 7.5 : 0); W.amp = Math.max(0, Math.min(1, (W.amp || 0) + (moving ? dt * 3 : -dt * 3)));
+      P.walkPh = moving || k > 0.5 ? W.ph : null; P.walkAmp = moving ? 1 : 0;
+      P.walkX = W.dx * g; P.walkYaw = Math.sign(W.dx) * (Math.PI / 2) * turn;
+      if (!W.started) { W.started = true; this.cur = this.clonePose(P); this.trans = {}; this.prevT = {}; }
+      this.setFade(o ? 1 - easeIO(seg(u, 0.8, 1)) : easeIO(seg(u, 0, 0.18)));
+      if (u >= 1) { this.walk = null; this.setFade(o ? 0 : 1); W.done?.(); }
+    }
     // 동작이 바뀌는 순간(시작·중단·전환) 목표 위치가 뚝 바뀌면, 이전 목표에서 0.35초에 걸쳐 이어 감
     // → 손이 순간이동하지 않고, 이동 중엔 살짝 들어 올려 카드·칩 위를 넘어감
     const sig = (os ? os.name + (os.extra === undefined ? '' : '*') : '') + (H.tap ? 't' : '') + (H.shuffle ? 's' : '') + (H.peek ? 'p' : '') + (H.board ? 'b' : '');
@@ -606,7 +641,7 @@ export class Character {
     const aB = this.isSelf && osName === 'throw' ? 1 - Math.exp(-dt * 9) : a;
     for (const k of Object.keys(P)) {
       if (k === 'rH' || k === 'lH') C[k].lerp(P[k], a);
-      else if (k === 'cardHide' || k === 'cardPush') C[k] = P[k];
+      else if (k === 'cardHide' || k === 'cardPush' || k.startsWith('walk')) C[k] = P[k]; // 걷기: 위치·걸음은 부드럽게 만들 필요 없이 그대로
       else C[k] += (P[k] - C[k]) * (k === 'lean' || k.startsWith('head') ? aB : a);
     }
     this.apply(C, t, dt);
@@ -692,6 +727,7 @@ export class Character {
             if (q[k + 'Pitch'] !== undefined) P[k + 'Pitch'] = q[k + 'Pitch'];
           }
           if (q.thumb !== undefined) P.thumb = q.thumb;
+          if (q.elbowOut !== undefined) P.elbowOut = q.elbowOut; // 섞을 때 팔꿈치를 옆으로 벌려 팔이 접힘
           P.lean += q.lean ?? 0;
           if (q.look) P.headPitch += q.look;
           break;
@@ -703,6 +739,7 @@ export class Character {
           P[k + 'H'] = lerpV(all[i], all[i + 1], easeIO(f - i));
           if (ex.shift) { const e = Math.sin(Math.min(1, u * 1.15) * Math.PI) ** 0.5; P.shiftX = ex.shift * e; P[k + 'H'].x -= P.shiftX; } // 몸을 옆으로 옮긴 만큼 (경로는 원래 자리 기준)
           P[k + 'Curl'] = ex.curl ?? 0.3;
+          if (this.dealer) P.elbowOut = 0.25 * Math.sin(Math.PI * Math.min(1, u)); // 카드를 밀어 줄 때 팔꿈치가 살짝 나갔다 들어옴
           if (ex.roll) P[k + 'Roll'] = ex.roll * (k === 'r' ? -1 : 1) * (ex.rollIn ? Math.sin(Math.min(1, u * 1.25) * Math.PI) : 1); // rollIn: 뻗는 동안만 손목을 돌렸다가 돌아올 땐 원래대로
         }
         if (ex.snap) P.rPitch += ex.snap * Math.sin(seg(u, 0.45, 0.75) * Math.PI); // 카드를 놓는 순간 손목 스냅
@@ -951,8 +988,10 @@ export class Character {
     // 딜러: 멀리 있는 카드에 손이 닿도록 옆으로 한 걸음 옮김
     this.basePos ||= this.root.position.clone();
     if (this.dealer) {
-      this.root.position.x = this.basePos.x + (C.shiftX || 0);
-      this.root.position.z = this.basePos.z + (C.shiftZ || 0); // 손목이 잡혀 테이블 쪽으로 끌려옴
+      this.root.position.x = this.basePos.x + (C.shiftX || 0) + (C.walkX || 0);
+      this.root.position.z = this.basePos.z + (C.shiftZ || 0) + (C.fwd || 0) * 0.5; // 손목이 잡혀 테이블 쪽으로 끌려옴 / 교대 때 의자 앞에 섬
+      this.root.position.y = this.basePos.y + (C.stand || 0) * 0.38;
+      this.root.rotation.y = C.walkYaw || 0;
     } else {
       // 일어섬: 골반이 올라가고 테이블 쪽으로 다가감 (좌석 기준 +z가 테이블 방향)
       this.root.position.y = this.basePos.y + (C.stand || 0) * 0.38;
@@ -1024,7 +1063,8 @@ export class Character {
   fadePrep(obj) {
     obj.traverse(m => {
       if (!m.isMesh) return;
-      m.material = Array.isArray(m.material) ? m.material.map(x => x.clone()) : m.material.clone();
+      const cl = x => { const c = x.clone(); c.onBeforeCompile = x.onBeforeCompile; c.customProgramCacheKey = x.customProgramCacheKey; return c; }; // 딜러 치마의 테이블 아래 자르기 셰이더도 그대로
+      m.material = Array.isArray(m.material) ? m.material.map(cl) : cl(m.material);
       [m.material].flat().forEach(x => this.fadeBase.set(x, { t: x.transparent, o: x.opacity }));
     });
   }
@@ -1047,7 +1087,8 @@ export class Character {
     const dir = d.clone().normalize();
     const x = (UA * UA - FA * FA + dist * dist) / (2 * dist);
     const h = Math.sqrt(Math.max(0, UA * UA - x * x));
-    const pole = elbowPole(v3(A.sx * 0.9, -1, -0.35).normalize(), dir, v3(A.sx * 0.3, -1, 0.8).normalize());
+    const eo = this.cur?.elbowOut || 0; // 덱 섞기: 팔꿈치를 옆으로
+    const pole = elbowPole(v3(A.sx * (0.9 + 0.9 * eo), -1 + 0.35 * eo, -0.35 - 0.2 * eo).normalize(), dir, v3(A.sx * 0.3, -1, 0.8).normalize());
     const perp = pole.sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
     const E = S.clone().add(dir.clone().multiplyScalar(x)).add(perp.multiplyScalar(h));
     place(A.upper, S, E);

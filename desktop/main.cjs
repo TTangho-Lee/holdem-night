@@ -67,6 +67,8 @@ function log(...a) {
 // boardTok: 주소 알림판 GitHub 토큰 (이 PC 계정으로 암호화할 수 있으면 암호화) · boardId: 알림판 Gist 번호
 let settings = { home: '', homeUrl: '', alwaysOn: false, boardTok: '', boardEnc: false, boardId: '' };
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+// 딜러 얼굴 묶음(공개 저장소에 없는 얼굴) 폴더: 이 PC가 서버일 때 여기 있는 d<번호>/head_celeb.jpg를 모두에게 보여 줌
+const faceDir = () => path.join(app.getPath('userData'), 'dealer-faces');
 function loadSettings() {
   try { settings = { ...settings, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; } catch (e) {}
   if (!HOME_URL_RE.test(settings.homeUrl || '')) settings.homeUrl = '';
@@ -123,7 +125,7 @@ function cloudflaredPath() {
 
 function startServer() {
   return new Promise((resolve, reject) => {
-    const env = { ...process.env, PORT: String(port), HN_DESKTOP: '1', NODE_ENV: 'production', HN_PARENT_PID: String(process.pid) };
+    const env = { ...process.env, PORT: String(port), HN_DESKTOP: '1', NODE_ENV: 'production', HN_PARENT_PID: String(process.pid), HN_DEALER_FACES: faceDir() };
     for (const k of ['HN_OPEN', 'HN_TEST', 'HN_TIME_SCALE', 'TURN_MS']) if (!process.env.HN_DEV_KEEP_ENV) delete env[k]; // 테스트용 설정이 실수로 켜지지 않게
     srv = utilityProcess.fork(path.join(ROOT, 'server.js'), [], { env, stdio: 'pipe', serviceName: 'Holdem Night server' });
     srv.stdout?.on('data', d => log('[server]', String(d).trimEnd()));
@@ -353,6 +355,7 @@ function buildMenu() {
       { label: '이 PC를 상시 서버로 (창을 닫아도 계속)', type: 'checkbox', checked: settings.alwaysOn, click: i => setAlwaysOn(i.checked) },
       { type: 'separator' },
       { label: '기록 폴더 열기', click: () => shell.openPath(app.getPath('logs')) },
+      { label: '딜러 얼굴 폴더 열기', click: () => { try { fs.mkdirSync(faceDir(), { recursive: true }); } catch (e) {} shell.openPath(faceDir()); } },
       ...(process.platform === 'darwin' ? [] : [{ type: 'separator' }, { label: '끝내기', accelerator: 'CmdOrCtrl+Q', click: quitApp }]),
     ] },
     { role: 'editMenu', label: '편집' },

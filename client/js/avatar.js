@@ -74,6 +74,21 @@ export function loadAvatar(name) {
   return cache[name];
 }
 
+// 모델만(재질 그대로) 받기: 사진 딜러처럼 재질을 딜러마다 따로 입히는 몸용. 기본 텍스처를 받지 않아 화질 낮음에서도 가벼움
+const rawCache = {};
+export function loadRawModel(name) {
+  if (rawCache[name]) return rawCache[name];
+  const loader = new FBXLoader(new THREE.LoadingManager());
+  loader.manager.setURLModifier(u => (/\.(tga|png|jpe?g|dds|tif|bmp)$/i.test(u) ? 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' : u));
+  rawCache[name] = loader.loadAsync(`avatars/${name}/model.fbx`).then(obj => {
+    const lights = []; obj.traverse(m => { if (m.isLight) lights.push(m); }); lights.forEach(l => l.removeFromParent());
+    obj.traverse(m => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; } });
+    return obj;
+  });
+  rawCache[name].catch(() => { delete rawCache[name]; });
+  return rawCache[name];
+}
+
 const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
 const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _q3 = new THREE.Quaternion(), _pq = new THREE.Quaternion();
@@ -130,7 +145,7 @@ function rollToHinge(upper, hingeW) {
 }
 
 export class AvatarBody {
-  constructor(src, { firstPerson = false, back = 0.07, scale = 1 } = {}) {
+  constructor(src, { firstPerson = false, back = 0.07, scale = 1, sitDrop = 0, sitFwd = 0 } = {}) {
     const model = this.model = SkeletonUtils.clone(src);
     model.scale.setScalar(SCALE * scale); // scale: 딜러처럼 테이블 끝까지 손을 뻗어야 하는 몸은 조금 키움
     model.updateMatrixWorld(true);
@@ -162,6 +177,8 @@ export class AvatarBody {
     // 앉은 자세: 골반 위치 (의자 좌판 위)
     const pelvis = P('Pelvis');
     model.position.set(-pelvis.x, 0.585 - pelvis.y, -back - pelvis.z); // 의자 깊숙이 앉아 몸이 테이블 레일과 겹치지 않게
+    // sitDrop·sitFwd: 앉아 있을 때만 몸을 조금 낮추고 테이블 쪽으로 당김 (사진 딜러: 팔이 짧아 쉴 때 팔이 쭉 펴지지 않게). 일어서면 0
+    this.pos0 = model.position.clone(); this.sitDrop = sitDrop; this.sitFwd = sitFwd;
     this.extraLean = 0;
     if (firstPerson) this.splitFirstPerson();
   }
@@ -334,6 +351,7 @@ export class AvatarBody {
 
   drive(ch, C, t, dt) {
     const B = this.B, root = ch.root;
+    if (this.sitDrop || this.sitFwd) { const s = 1 - Math.min(1, C.stand || 0); this.model.position.set(this.pos0.x, this.pos0.y - this.sitDrop * s, this.pos0.z + this.sitFwd * s); }
     for (const [b, q] of this.rest) b.quaternion.copy(q);
     this.model.updateMatrixWorld(true);
     const rq = root.getWorldQuaternion(new THREE.Quaternion());
@@ -371,6 +389,11 @@ export class AvatarBody {
       const st = Math.min(1, C.stand || 0);
       const kneeU = hip.clone().addScaledVector(Y, -L.thigh * 0.97).addScaledVector(Z, 0.07).addScaledVector(X, sx * 0.03);
       const ankleU = kneeU.clone().addScaledVector(Y, -L.calf * 0.97).addScaledVector(Z, -0.03);
+      if (C.walkPh != null && st > 0.5) { // 걷기(딜러 교대): 다리를 번갈아 앞뒤로
+        const sw = Math.sin(C.walkPh + (sx > 0 ? 0 : Math.PI)) * (C.walkAmp ?? 1);
+        kneeU.addScaledVector(Z, 0.13 * sw).addScaledVector(Y, 0.05 * Math.max(0, sw));
+        ankleU.addScaledVector(Z, 0.2 * sw).addScaledVector(Y, 0.06 * Math.max(0, sw));
+      }
       const knee = kneeS.lerp(kneeU, st), ankle = ankleS.lerp(ankleU, st);
       aim(B[`${S}_Thigh`], B[`${S}_Calf`], knee);
       aim(B[`${S}_Calf`], B[`${S}_Foot`], ankle);
@@ -400,6 +423,8 @@ export class AvatarBody {
         }
       }
       if (dist > max) deficit = Math.max(deficit, dist - max);
+      // 딜러: 팔을 끝까지 쭉 펴서 닿는 자리면 몸을 조금 더 숙여 팔꿈치가 살짝 굽은 채로 닿게 (뻣뻣해 보이지 않게)
+      if (ch.dealer && !C.stand) deficit = Math.max(deficit, (dist - max * (ch.reachComfort ?? 0.9)) * 0.6);
       if (ch.softReach && dist > max - 0.07) { dist = softReach(dist, max); d.setLength(dist); T = Sp.clone().add(d); } // 세리머니 등: 팔 끝에서 손이 뚝 멈추지 않게
       if (dist > max) { d.setLength(max); dist = max; T = Sp.clone().add(d); }
       const dmin = elbowMinDist(L.ua, L.fa); // 팔꿈치가 끝까지 접히지 않게 (안쪽 각 30°까지)
@@ -408,7 +433,8 @@ export class AvatarBody {
       const x = (L.ua * L.ua - L.fa * L.fa + dist * dist) / (2 * dist);
       const h = Math.sqrt(Math.max(0, L.ua * L.ua - x * x));
       const lift = C.cardLift || 0; // 카드 볼 때는 팔꿈치를 옆으로 벌려 팔뚝이 테이블에 낮게 깔리게
-      const pole = elbowPole(v3(sx * (0.9 + 0.9 * lift), -1 + 0.6 * lift, -0.35).applyQuaternion(rq).normalize(), dir, v3(sx * 0.3, -1, 0.8).applyQuaternion(rq).normalize());
+      const eo = C.elbowOut || 0; // 덱 섞기: 팔꿈치를 옆으로 벌려 팔이 자연스럽게 접힘
+      const pole = elbowPole(v3(sx * (0.9 + 0.9 * lift + 0.9 * eo), -1 + 0.6 * lift + 0.35 * eo, -0.35 - 0.2 * eo).applyQuaternion(rq).normalize(), dir, v3(sx * 0.3, -1, 0.8).applyQuaternion(rq).normalize());
       const perp = pole.sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
       const E = Sp.clone().addScaledVector(dir, x).addScaledVector(perp, h);
       aim(up, fore, E);
@@ -498,7 +524,7 @@ export class AvatarBody {
       }
     }
     // 팔이 닿지 않는 만큼 몸을 더 숙임. 목표가 한 프레임에 확 바뀌어도(손 목표가 팔 길이를 막 넘을 때) 숙임이 툭 시작되지 않게 두 번 걸러 따라감
-    const want = Math.min(0.45, deficit * 4);
+    const want = Math.min(ch.leanCap ?? 0.45, deficit * (ch.leanGain ?? 4));
     this.wantLean = (this.wantLean ?? want) + (want - (this.wantLean ?? want)) * (1 - Math.exp(-dt * 15));
     this.extraLean += (this.wantLean - this.extraLean) * (1 - Math.exp(-dt * (this.wantLean > this.extraLean ? 12 : 5)));
   }

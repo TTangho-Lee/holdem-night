@@ -529,3 +529,13 @@ body.panelOpen #chatMini { display: none; }
 #hostNet .tokRow { display: flex; gap: 6px; margin-top: 4px; }
 #hostNet .tokRow input { flex: 1; min-width: 0; font-size: 12px; padding: 4px 8px; }
 #hostNet .tokRow button { margin-left: 0; }
+
+/* 방장: 딜러 고르기 */
+#croupierModal { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,0.5); z-index: 6; pointer-events: auto; }
+#croupierModal h2 { margin: 0; color: #ffd98f; }
+#croupierModal .sub { line-height: 1.45; margin: 6px 0 10px; }
+#croupierList { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; max-height: 55vh; overflow-y: auto; margin-bottom: 10px; }
+#croupierList button { width: auto; margin: 0; padding: 9px 10px; border-radius: 10px; background: rgba(255,255,255,0.08); color: #fff; text-align: left; font-weight: 600; }
+#croupierList button.on { background: rgba(255,200,90,0.3); outline: 1px solid #ffd98f; }
+#croupierList button.next { outline: 1px dashed #ffd98f; }
+#croupierList button em { color: rgba(255,255,255,0.6); font-style: normal; font-size: 12px; margin-right: 4px; }

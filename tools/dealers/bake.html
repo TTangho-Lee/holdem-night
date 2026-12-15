@@ -1,0 +1,191 @@
+<!doctype html><html><body style="margin:0;background:#000">
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { shellMesh } from '/repo/js/dealer-shell.js';
+const R = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+R.setSize(2048, 2048); document.body.appendChild(R.domElement);
+const b64 = buf => { const u = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+async function load(dir) {
+  const L = new FBXLoader(); L.manager.setURLModifier(u => (/\.(tga|png|jpe?g)$/i.test(u) ? 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' : u));
+  const obj = await L.loadAsync(dir + 'model.fbx'); obj.updateMatrixWorld(true);
+  let mesh; obj.traverse(m => { if (m.isSkinnedMesh) mesh = m; });
+  return { obj, mesh };
+}
+async function loadTex(url) { const bmp = await createImageBitmap(await (await fetch(url)).blob(), { imageOrientation: 'flipY' }); const t = new THREE.Texture(bmp); t.flipY = false; t.colorSpace = THREE.SRGBColorSpace; t.needsUpdate = true; return t; }
+function bonePos(obj, name) { let b; obj.traverse(o => { if (o.isBone && o.name === name) b = o; }); return b ? b.getWorldPosition(new THREE.Vector3()) : null; }
+// UV-space bake of bind-pose world position + dominant bone index for one material
+async function posMap(dir, mat, size = 1024) {
+  const { obj, mesh } = await load(dir);
+  const g = mesh.geometry, mi = [mesh.material].flat().findIndex(x => new RegExp(mat, 'i').test(x.name));
+  const sh = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, side: THREE.DoubleSide, uniforms: { M: { value: mesh.matrixWorld } },
+    vertexShader: `in vec4 skinIndex; in vec4 skinWeight; uniform mat4 M; out vec3 vp; flat out float vb; out vec3 vn;
+      void main(){ vp=(M*vec4(position,1.)).xyz; vn=normalize(mat3(M)*normal); float b=skinIndex.x,w=skinWeight.x; if(skinWeight.y>w){w=skinWeight.y;b=skinIndex.y;} if(skinWeight.z>w){w=skinWeight.z;b=skinIndex.z;} if(skinWeight.w>w){w=skinWeight.w;b=skinIndex.w;} vb=b; gl_Position=vec4(uv*2.-1.,0.,1.);}`,
+    fragmentShader: `in vec3 vp; flat in float vb; in vec3 vn; layout(location=0) out vec4 o; uniform int mode; void main(){ o=vec4(vp,vb+1.); }` });
+  const sh2 = sh.clone(); sh2.fragmentShader = `in vec3 vp; flat in float vb; in vec3 vn; layout(location=0) out vec4 o; void main(){ o=vec4(normalize(vn),1.); }`; sh2.uniforms = sh.uniforms;
+  const geo = new THREE.BufferGeometry(); for (const k of ['position', 'normal', 'uv', 'skinIndex', 'skinWeight']) geo.setAttribute(k, g.attributes[k]);
+  const out = {};
+  for (const [key, M] of [['pos', sh], ['nrm', sh2]]) {
+    const sc = new THREE.Scene(); const cam = new THREE.Camera();
+    for (const gr of g.groups) if (gr.materialIndex === mi) { const gg = geo.clone(); gg.setDrawRange(gr.start, gr.count); const m = new THREE.Mesh(gg, M); m.frustumCulled = false; sc.add(m); }
+    const rt = new THREE.WebGLRenderTarget(size, size, { type: THREE.FloatType });
+    R.setRenderTarget(rt); R.setClearColor(0, 0); R.clear(); R.render(sc, cam); R.setRenderTarget(null);
+    const px = new Float32Array(size * size * 4); R.readRenderTargetPixels(rt, 0, 0, size, size, px);
+    out[key] = b64(px);
+  }
+  const bones = mesh.skeleton.bones.map(b => b.name);
+  const bp = {}; for (const n of bones) { const p = bonePos(obj, n); bp[n] = p && p.toArray(); }
+  return { size, bones, bp, ...out };
+}
+// Front view of the head: colour render (given texture) and UV pass, same camera
+async function headFront(dir, texUrl, size = 1024, half = 13, opts = {}) {
+  const { obj, mesh } = await load(dir);
+  const hp = new THREE.Vector3().fromArray(opts.center || bonePos(obj, 'Bip01_Head').toArray());
+  const cam = new THREE.OrthographicCamera(-half, half, half, -half, 0.1, 500);
+  cam.position.set(hp.x + (opts.dx || 0), hp.y + (opts.dy || 6), hp.z + 200); cam.lookAt(hp.x + (opts.dx || 0), hp.y + (opts.dy || 6), hp.z);
+  const g = mesh.geometry, mats = [mesh.material].flat();
+  const tex = await loadTex(texUrl);
+  const geo = new THREE.BufferGeometry(); for (const k of ['position', 'normal', 'uv']) geo.setAttribute(k, g.attributes[k]);
+  const headIdx = mats.findIndex(x => /head/i.test(x.name));
+  const mk = M => { const sc = new THREE.Scene(); for (const gr of g.groups) { const gg = geo.clone(); gg.setDrawRange(gr.start, gr.count); const m = new THREE.Mesh(gg, gr.materialIndex === headIdx ? M : new THREE.MeshBasicMaterial({ color: 0x000000 })); m.matrixAutoUpdate = false; m.matrix.copy(mesh.matrixWorld); m.frustumCulled = false; if (mats[gr.materialIndex] && /opacity/i.test(mats[gr.materialIndex].name)) continue; sc.add(m); } return sc; };
+  R.setSize(size, size);
+  R.setClearColor(0x808080, 1); R.render(mk(opts.normal ? new THREE.MeshNormalMaterial() : new THREE.MeshBasicMaterial({ map: tex })), cam);
+  const color = R.domElement.toDataURL('image/png');
+  const uvm = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: `out vec2 vu; out vec3 vn; void main(){ vu=uv; vn=normalize(mat3(modelMatrix)*normal); gl_Position=projectionMatrix*viewMatrix*modelMatrix*vec4(position,1.);} `,
+    fragmentShader: `in vec2 vu; in vec3 vn; layout(location=0) out vec4 o; void main(){ o=vec4(vu, vn.z, 1.); }` });
+  const sc = mk(uvm); sc.traverse(m => { if (m.isMesh && m.material.isMeshBasicMaterial) m.material = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: `void main(){gl_Position=projectionMatrix*viewMatrix*modelMatrix*vec4(position,1.);}`, fragmentShader: `layout(location=0) out vec4 o; void main(){o=vec4(0.,0.,0.,0.5);}` }); });
+  const rt = new THREE.WebGLRenderTarget(size, size, { type: THREE.FloatType });
+  R.setRenderTarget(rt); R.setClearColor(0, 0); R.clear(); R.render(sc, cam); R.setRenderTarget(null);
+  const px = new Float32Array(size * size * 4); R.readRenderTargetPixels(rt, 0, 0, size, size, px);
+  return { color, uv: b64(px), size, cam: { half, center: hp.toArray() } };
+}
+
+function boneByName(obj, n) { let b; obj.traverse(o => { if (o.isBone && o.name === n) b = o; }); return b; }
+function aimBone(bone, child, target) {
+  const bw = bone.getWorldPosition(new THREE.Vector3()), cw = child.getWorldPosition(new THREE.Vector3());
+  const q = new THREE.Quaternion().setFromUnitVectors(cw.sub(bw).normalize(), target.clone().normalize());
+  const nw = q.multiply(bone.getWorldQuaternion(new THREE.Quaternion()));
+  const pw = bone.parent.getWorldQuaternion(new THREE.Quaternion()).invert();
+  bone.quaternion.copy(pw.multiply(nw)); bone.updateMatrixWorld(true);
+}
+// photo pose: arms hang down beside the body
+function armsDown(obj, P = {}) {
+  const deg = Math.PI / 180, ua = (P.upper ?? 9) * deg, fa = (P.fore ?? 6) * deg, ff = P.foreFwd ?? 0.1;
+  for (const [S, sx] of [['L', 1], ['R', -1]]) {
+    const U = boneByName(obj, `Bip01_${S}_UpperArm`), F = boneByName(obj, `Bip01_${S}_Forearm`), H = boneByName(obj, `Bip01_${S}_Hand`);
+    aimBone(U, F, new THREE.Vector3(sx * Math.sin(ua), -Math.cos(ua), 0));
+    aimBone(F, H, new THREE.Vector3(sx * Math.sin(fa), -Math.cos(fa), ff));
+  }
+  obj.updateMatrixWorld(true);
+}
+function posed(mesh) {
+  mesh.skeleton.update();
+  const g = mesh.geometry, P = g.attributes.position, N = g.attributes.normal, n = P.count;
+  const pos = new Float32Array(n * 3), nrm = new Float32Array(n * 3), a = new THREE.Vector3(), b = new THREE.Vector3();
+  for (let i = 0; i < n; i++) {
+    a.fromBufferAttribute(P, i); mesh.applyBoneTransform(i, a); a.applyMatrix4(mesh.matrixWorld);
+    // normal: skin a point a little along the normal (same weights)
+    b.fromBufferAttribute(P, i).addScaledVector(new THREE.Vector3().fromBufferAttribute(N, i), 0.5);
+    const tmp = mesh.geometry.attributes.position; const ox = tmp.getX(i), oy = tmp.getY(i), oz = tmp.getZ(i);
+    tmp.setXYZ(i, b.x, b.y, b.z); const c = new THREE.Vector3(b.x, b.y, b.z); c.set(tmp.getX(i), tmp.getY(i), tmp.getZ(i)); mesh.applyBoneTransform(i, c); c.applyMatrix4(mesh.matrixWorld); tmp.setXYZ(i, ox, oy, oz);
+    c.sub(a).normalize();
+    pos.set([a.x, a.y, a.z], i * 3); nrm.set([c.x, c.y, c.z], i * 3);
+  }
+  return { pos, nrm };
+}
+const VIEWS = { front: [0, 0, 1], back: [0, 0, -1], left: [1, 0, 0], right: [-1, 0, 0] };
+const FR = { w: 90, y0: -5, y1: 185, px: 0.1 }; // ortho frame: 90 cm wide, 190 cm tall, 1 px = 1 mm
+function viewCam(dir) {
+  const cam = new THREE.OrthographicCamera(-FR.w / 2, FR.w / 2, FR.y1, FR.y0, 0.1, 1000);
+  cam.position.set(dir[0] * 300, 0, dir[2] * 300); cam.up.set(0, 1, 0); cam.lookAt(0, 0, 0); cam.updateMatrixWorld(true);
+  return cam;
+}
+async function bodyBake(dir, opts = {}) {
+  const { obj, mesh } = await load(dir);
+  armsDown(obj, opts.arms);
+  const parts = [{ mesh, key: 'body' }];
+  for (const kind of ['skirt', 'hat']) if (opts[kind]) { const sk = shellMesh(kind, opts[kind], mesh, obj, new THREE.MeshBasicMaterial()); mesh.parent.add(sk); obj.updateMatrixWorld(true); parts.push({ mesh: sk, key: kind }); }
+  const mats = [mesh.material].flat();
+  const out = { bones: {}, views: {}, frame: FR };
+  obj.traverse(o => { if (o.isBone) out.bones[o.name] = o.getWorldPosition(new THREE.Vector3()).toArray(); });
+  // static posed meshes
+  const statics = [];
+  for (const { mesh: m, key } of parts) {
+    const { pos, nrm } = posed(m);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3)); g.setAttribute('uv', m.geometry.attributes.uv);
+    if (m.geometry.index) g.setIndex(m.geometry.index);
+    statics.push({ g, key, groups: key === 'body' ? m.geometry.groups : [{ start: 0, count: m.geometry.index ? m.geometry.index.count : pos.length / 3, materialIndex: 0 }], matName: i => key === 'body' ? mats[i].name : key });
+  }
+  const sceneOf = (M, filter = () => true) => { const sc = new THREE.Scene(); for (const st of statics) for (const gr of st.groups) { if (!filter(st, gr)) continue; const gg = st.g.clone(); gg.setDrawRange(gr.start, gr.count); const mm = new THREE.Mesh(gg, M); mm.frustumCulled = false; sc.add(mm); } return sc; };
+  const readF = (sc, cam, w, h) => { const rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.FloatType }); R.setRenderTarget(rt); R.setClearColor(0, 0); R.clear(); R.render(sc, cam); R.setRenderTarget(null); const px = new Float32Array(w * h * 4); R.readRenderTargetPixels(rt, 0, 0, w, h, px); rt.dispose(); return b64(px); };
+  // per-view depth (distance toward camera along view dir) + which part (1 body, 2 skirt, 3 head, 4 hair)
+  const W = Math.round(FR.w / FR.px), H = Math.round((FR.y1 - FR.y0) / FR.px);
+  for (const [vn, d] of Object.entries(VIEWS)) {
+    const dm = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, side: THREE.DoubleSide, uniforms: { D: { value: new THREE.Vector3(...d) }, K: { value: 1 } },
+      vertexShader: `out vec3 wp; out vec3 wn; void main(){ wp=position; wn=normal; gl_Position=projectionMatrix*viewMatrix*vec4(position,1.);} `,
+      fragmentShader: `uniform vec3 D; uniform float K; in vec3 wp; in vec3 wn; layout(location=0) out vec4 o; void main(){ o=vec4(dot(wp,D), dot(normalize(wn),D), K, 1.); }` });
+    const sc = new THREE.Scene();
+    for (const st of statics) for (const gr of st.groups) {
+      const nm = st.matName(gr.materialIndex); const k = st.key === 'skirt' ? 2 : st.key === 'hat' ? 5 : /head/i.test(nm) ? 3 : /opacity/i.test(nm) ? 4 : 1;
+      if (k === 4) continue;
+      const m2 = dm.clone(); m2.uniforms = { D: { value: new THREE.Vector3(...d) }, K: { value: k } };
+      const gg = st.g.clone(); gg.setDrawRange(gr.start, gr.count); const mm = new THREE.Mesh(gg, m2); mm.frustumCulled = false; sc.add(mm);
+    }
+    out.views[vn] = readF(sc, viewCam(d), W, H);
+    // preview shading
+    const pv = new THREE.Scene(); pv.add(new THREE.HemisphereLight(0xffffff, 0x444444, 2.5));
+    for (const st of statics) for (const gr of st.groups) { const nm = st.matName(gr.materialIndex); if (/opacity/i.test(nm)) continue; const gg = st.g.clone(); gg.setDrawRange(gr.start, gr.count); const mm = new THREE.Mesh(gg, new THREE.MeshLambertMaterial({ color: st.key === 'skirt' ? 0xcc4444 : st.key === 'hat' ? 0x4444cc : /head/i.test(nm) ? 0xddbbaa : 0xaaaaaa })); mm.frustumCulled = false; pv.add(mm); }
+    R.setSize(W / 2, H / 2); R.setClearColor(0x202020, 1); R.render(pv, viewCam(d)); out.views[vn + '_png'] = R.domElement.toDataURL('image/png');
+  }
+  out.W = W; out.H = H;
+  // UV-space bakes of posed position + normal, per part/material
+  const uvb = (filter, size) => {
+    const res = {};
+    for (const [key, frag] of [['pos', 'o=vec4(wp,1.);'], ['nrm', 'o=vec4(normalize(wn),1.);']]) {
+      const M = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, side: THREE.DoubleSide, vertexShader: `out vec3 wp; out vec3 wn; void main(){ wp=position; wn=normal; gl_Position=vec4(uv*2.-1.,0.,1.);} `, fragmentShader: `in vec3 wp; in vec3 wn; layout(location=0) out vec4 o; void main(){ ${frag} }` });
+      res[key] = readF(sceneOf(M, filter), new THREE.Camera(), size, size);
+    }
+    return res;
+  };
+  out.uv = { body: uvb((st, gr) => st.key === 'body' && /body/i.test(st.matName(gr.materialIndex)), 1024), head: uvb((st, gr) => st.key === 'body' && /head/i.test(st.matName(gr.materialIndex)), 1024) };
+  for (const kind of ['skirt', 'hat']) if (opts[kind]) out.uv[kind] = uvb(st => st.key === kind, 512);
+  return out;
+}
+
+async function preview(dir, opts = {}, tex = {}) {
+  const { obj, mesh } = await load(dir);
+  armsDown(obj, opts.arms);
+  const mats = [mesh.material].flat().map(m => {
+    const n = m.name; const nm = new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0 });
+    nm.name = n; nm.side = THREE.FrontSide; return nm;
+  });
+  for (const m of mats) {
+    if (/body/i.test(m.name) && tex.body) m.map = await loadTex(tex.body);
+    else if (/head/i.test(m.name) && tex.head) m.map = await loadTex(tex.head);
+    else if (/opacity/i.test(m.name)) { m.map = await loadTex(tex.opacity || dir + 'opacity_color.png'); m.transparent = true; m.alphaTest = 0.4; m.side = THREE.DoubleSide; }
+  }
+  mesh.material = mats;
+  for (const kind of ['skirt', 'hat']) if (opts[kind] && tex[kind]) { const mm = new THREE.MeshStandardMaterial({ roughness: 0.9, side: THREE.DoubleSide, map: await loadTex(tex[kind]) }); const sk = shellMesh(kind, opts[kind], mesh, obj, mm); mesh.parent.add(sk); }
+  obj.updateMatrixWorld(true);
+  const sc = new THREE.Scene(); sc.background = new THREE.Color(0x303034); sc.add(obj);
+  sc.add(new THREE.HemisphereLight(0xffffff, 0x555555, 1.6));
+  const dl = new THREE.DirectionalLight(0xffffff, 1.6); dl.position.set(80, 200, 300); sc.add(dl);
+  const Wp = 360, Hp = 720; R.setSize(Wp * 5, Hp);
+  R.setScissorTest(true); R.outputColorSpace = THREE.SRGBColorSpace;
+  const angs = opts.angles || [0, 35, 90, 180, 270];
+  angs.forEach((a, i) => {
+    const cam = new THREE.PerspectiveCamera(16, Wp / Hp, 10, 2000); const r = a * Math.PI / 180;
+    cam.position.set(Math.sin(r) * 640, 95, Math.cos(r) * 640); cam.lookAt(0, 90, 0);
+    R.setViewport(i * Wp, 0, Wp, Hp); R.setScissor(i * Wp, 0, Wp, Hp); R.render(sc, cam);
+  });
+  R.setScissorTest(false);
+  const head = new THREE.PerspectiveCamera(14, 1, 10, 2000); head.position.set(Math.sin(0.3) * 160, 158, Math.cos(0.3) * 160); head.lookAt(0, 155, -4);
+  const full = R.domElement.toDataURL('image/png');
+  R.setSize(512, 512); R.setViewport(0, 0, 512, 512); R.render(sc, head);
+  return { full, head: R.domElement.toDataURL('image/png') };
+}
+window.bake = { posMap, headFront, bodyBake, preview };
+window.ready = true;
+</script></body></html>

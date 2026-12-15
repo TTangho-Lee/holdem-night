@@ -6,6 +6,7 @@ import * as TX from './textures.js';
 import { sfx } from './sound.js';
 import { loadAvatar, AvatarBody, PLAYER_AVATARS, DEALER_AVATAR, avatarsEnabled, QUALITY, setAnisotropy, customizeBody } from './avatar.js';
 import { AVATAR_LOOKS } from './makechar-core.js';
+import { DEALER_COUNT, loadDealerAssets, dressDealer } from './dealers.js';
 import { PostFX, AutoTier, FX_TIERS, initialTier, backroomEnvironment } from './graphics.js';
 
 const softKnee = x => x - 0.04 * (1 - Math.exp(-x / 0.04)); // 0에서 기울기 0으로 시작해 점점 x-0.04에 가까워짐
@@ -933,25 +934,70 @@ export class World {
   }
 
   buildDealer() {
-    const d = this.dealer = new Character({ color: '#eeeeee', seed: 1, dealer: true });
-    d.root.position.copy(DEALER_POS);
     // 손은 칩 트레이 바로 앞 펠트 위에 (트레이와 겹치지 않게)
     const rz = this.trayZ + 0.19 - DEALER_POS.z;
-    d.rest = { r: v3(-0.13, TABLE_Y + 0.05, rz + 0.02), l: v3(0.11, TABLE_Y + 0.05, rz) }; // 트레이(매립) 앞 펠트 위
-    this.scene.add(d.root);
-    this.scene.add(this.makeChair(d.root));
-    if (avatarsEnabled) {
-      // 실사 딜러(여성 Female_Adult_08, 남자 딜러보다 팔이 약 11% 짧아 5% 키움)를 받는 동안엔 숨겨 두었다가 받으면 스르르 나타남 (도형 딜러가 잠깐 보였다 바뀌지 않게)
-      d.root.visible = false;
-      let show = () => { if (show) { show = null; d.startEnter(0); } };
-      later(6, () => show?.());
-      loadAvatar(DEALER_AVATAR).then(src => { d.attachBody(new AvatarBody(src, { back: 0.17, scale: 1.05 })); show?.(); }).catch(e => { console.warn('avatar', e); show?.(); });
-    }
+    this.dealerRest = { r: v3(-0.13, TABLE_Y + 0.05, rz + 0.02), l: v3(0.11, TABLE_Y + 0.05, rz) }; // 트레이(매립) 앞 펠트 위
+    const chairAt = new THREE.Object3D(); chairAt.position.copy(DEALER_POS);
+    this.scene.add(this.makeChair(chairAt));
+    this.dealer = this.makeDealer(null);
+    this.dealer.root.visible = false;
+    this.croupierId = undefined; this.croupierSeq = 0;
+    // 방에 들어가기 전(로비 뒤 화면): 사진 딜러 10명 중 한 명. 방에 들어가면 서버가 정한 딜러로 바뀜
+    this.setCroupier(1 + Math.floor(Math.random() * DEALER_COUNT));
     const edge = new THREE.MeshStandardMaterial({ color: '#eee8da', roughness: 0.6 });
     this.deckEdge = edge;
     this.deck = new THREE.Mesh(new THREE.BoxGeometry(CW, 0.022, CL), [edge, edge, backMat, edge, edge, edge]);
     this.deck.castShadow = true; this.deck.scale.setScalar(0.75); // 손에 쥐는 크기 (테이블 카드는 1.5배라 덱도 그대로면 손보다 큼)
     this.scene.add(this.deck);
+  }
+  makeDealer(look) {
+    const d = new Character({ color: '#eeeeee', seed: 1, dealer: true, look });
+    d.root.position.copy(DEALER_POS);
+    d.rest = { r: this.dealerRest.r.clone(), l: this.dealerRest.l.clone() };
+    this.scene.add(d.root);
+    return d;
+  }
+  // 딜러 바꾸기: id 1~10 = 사진 딜러, null = 예전 딜러(딜러 교대를 모르는 예전 서버). walk: 앞 딜러가 일어나 걸어 나가고 새 딜러가 걸어 들어와 앉음
+  // 사진 딜러는 화질 낮음에서도 씀(텍스처만 약 2/3 크기). 새 딜러 파일을 다 받은 뒤 바꿈 (8초가 넘으면 도형 모습으로 먼저 들어오고, 받으면 사진 몸으로)
+  setCroupier(id, { walk = false } = {}) {
+    if (id === this.croupierId) return;
+    this.croupierId = id;
+    const seq = ++this.croupierSeq;
+    const load = id ? loadDealerAssets(id) : avatarsEnabled ? loadAvatar(DEALER_AVATAR) : Promise.resolve(null);
+    let done = false, d = null;
+    const dress = res => {
+      if (!res || !d || d.body) return;
+      // 실사 딜러: 남자 딜러보다 팔이 약 11% 짧아 5% 키움
+      // 사진 딜러: 앉으면 6cm 낮게·8cm 테이블 쪽으로 (어깨가 낮아져 쉴 때 팔꿈치가 굽음)
+      const body = new AvatarBody(id ? res.src : res, id ? { back: 0.17, scale: 1.05, sitDrop: 0.06, sitFwd: 0.08 } : { back: 0.17, scale: 1.05 });
+      if (id) { // 사진 딜러: 손을 6cm 몸 쪽에 두고, 팔이 거의 펴지면 몸을 더 숙여 팔꿈치가 굽은 채 닿게
+        dressDealer(body, res);
+        d.rest.r.z -= 0.06; d.rest.l.z -= 0.06;
+        d.leanGain = 8; d.leanCap = 0.6; d.reachComfort = 0.85;
+      }
+      d.attachBody(body);
+    };
+    const go = res => {
+      if (done || seq !== this.croupierSeq) return;
+      done = true;
+      d = this.makeDealer(res?.meta?.look || null);
+      dress(res);
+      const old = this.dealer;
+      this.dealer = d;
+      this.dealerOld?.root.removeFromParent();
+      this.dealerOld = null;
+      if (walk && old.root.visible) {
+        this.dealerOld = old;
+        old.walk = { t: 0, dur: 3.3, dir: -1, dx: 1.5, done: () => { if (this.dealerOld === old) this.dealerOld = null; old.root.removeFromParent(); } };
+        d.setFade(0);
+        later(1.6, () => { if (this.dealer === d) d.walk = { t: 0, dur: 3.6, dir: 1, dx: -1.5 }; });
+      } else {
+        old.root.removeFromParent();
+        d.startEnter(0);
+      }
+    };
+    load.then(res => { if (done) { if (seq === this.croupierSeq) dress(res); } else go(res); }).catch(e => { console.warn('dealer', id, e); go(null); });
+    later(8, () => go(null));
   }
   deckWorld() { return this.deck.position.clone().add(v3(0, 1, 0).applyQuaternion(this.deck.quaternion).multiplyScalar(0.011 * this.deck.scale.y + 0.003)); } // 덱 윗면 (손바닥 기울기를 따라)
   dLocal(w) { this.dealer.root.updateMatrixWorld(true); return this.dealer.root.worldToLocal(w.clone()); }
@@ -1187,15 +1233,15 @@ export class World {
     const Y = TABLE_Y + 0.065, loc = w => w.clone().sub(b);
     const lerp = (a, c, w) => a.clone().lerp(c, sm(Math.min(1, Math.max(0, w))));
     const homeR = loc(C.clone().add(v3(-0.065, 0.065, -0.02))), homeL = loc(C.clone().add(v3(0.065, 0.065, -0.02))); // 덱 양옆을 감싼 자리
-    const q = { lean: 0.32, look: 0.18, rCurl: 0.45, lCurl: 0.45, rRoll: 0, lRoll: 0 };
-    if (s.k === 'down') { q.r = lerp(restR, homeR, u * 1.2); q.l = lerp(restL, homeL, u * 1.2); }
+    const q = { lean: 0.32, look: 0.18, rCurl: 0.45, lCurl: 0.45, rRoll: 0, lRoll: 0, elbowOut: 0.3 }; // elbowOut: 팔꿈치를 옆으로 벌린 정도 (팔이 접혀 덜 뻣뻣함)
+    if (s.k === 'down') { q.r = lerp(restR, homeR, u * 1.2); q.l = lerp(restL, homeL, u * 1.2); q.elbowOut = 0.3 * sm(Math.min(1, u * 1.2)); }
     else if (s.k === 'wash') { // 손바닥을 펴서 카드 위를 서로 반대 방향으로 휘휘 돌림
       const e = Math.sin(Math.PI * seg(u, 0.05, 0.95)), sw = u * Math.PI * 2 * 1.4;
       q.r = loc(C.clone().add(v3(-0.05 + Math.cos(sw) * 0.04 * e, 0.06, -0.025 + Math.sin(sw) * 0.035 * e)));
       q.l = loc(C.clone().add(v3(0.05 + Math.cos(-sw + Math.PI) * 0.04 * e, 0.06, -0.025 + Math.sin(-sw + Math.PI) * 0.035 * e)));
       if (u < 0.12) { q.r = lerp(homeR, q.r, u / 0.12); q.l = lerp(homeL, q.l, u / 0.12); }
       if (u > 0.88) { q.r = lerp(q.r, homeR, (u - 0.88) / 0.12); q.l = lerp(q.l, homeL, (u - 0.88) / 0.12); }
-      q.rCurl = q.lCurl = 0.1; q.lean = 0.38;
+      q.rCurl = q.lCurl = 0.1; q.lean = 0.38; q.elbowOut = 0.45 + 0.15 * Math.sin(u * Math.PI * 2 * 1.4); // 휘저을 때 팔꿈치도 따라 움직임
     } else if (s.k === 'riffle') {
       const L = C.clone().add(v3(0.054, 0, 0)), R = C.clone().add(v3(-0.054, 0, 0));
       const outR = loc(R.clone().add(v3(-0.045, 0.062, -0.025))), outL = loc(L.clone().add(v3(0.045, 0.062, -0.025)));
@@ -1204,6 +1250,7 @@ export class World {
       else if (u < 0.72) { const p = (u - 0.28) / 0.44; q.r = outR.clone().add(v3(0.012 * p, 0.008 * Math.sin(Math.PI * p), 0)); q.l = outL.clone().add(v3(-0.012 * p, 0.008 * Math.sin(Math.PI * p), 0)); q.thumb = 0.8; q.rRoll = -0.25; q.lRoll = 0.25; }
       else { const p = (u - 0.72) / 0.28; q.r = lerp(outR, pushR, p * 1.6); q.l = lerp(outL, pushL, p * 1.6); }
       q.rCurl = q.lCurl = 0.55;
+      q.elbowOut = 0.3 + 0.55 * Math.sin(Math.PI * seg(u, 0.05, 0.85)); // 리플: 팔꿈치를 옆으로 벌렸다가 브리지하며 모음
     } else if (s.k === 'box') { // 왼손은 덱 옆을 받치고, 오른손이 위에서 뭉치를 떼어 오른쪽에 쌓음
       const pre = 0.06 / s.D, per = 0.13 / s.D, j = Math.min(s.sizes.length - 1, Math.floor((u - pre) / per)), w = seg(u, pre + per * Math.max(0, j), pre + per * (Math.max(0, j) + 1));
       const top = loc(C.clone().add(v3(-0.01, 0.07, -0.03))), pile = loc(sh.B.clone().add(v3(0, 0.072, -0.03)));
@@ -1229,7 +1276,7 @@ export class World {
       const Kl = loc(sh.K.clone().add(v3(0.03, 0.065, -0.03)));
       q.l = u < 0.4 ? lerp(homeL, Kl, u / 0.4) : lerp(Kl, restL, (u - 0.4) / 0.6);
       q.r = lerp(loc(sh.K.clone().add(v3(-0.06, 0.07, -0.03))), restR, u);
-      q.lean = 0.32 * (1 - u); q.look = 0.18 * (1 - u); delete q.lCurl; delete q.lRoll; delete q.rRoll;
+      q.lean = 0.32 * (1 - u); q.look = 0.18 * (1 - u); q.elbowOut = 0.3 * (1 - sm(u)); delete q.lCurl; delete q.lRoll; delete q.rRoll;
     }
     if (!this.dealer.body) { // 도형 몸(화질 낮음)은 손 기준점이 손목이라 손가락이 더 나감 → 조금 뒤·바깥으로 (두 손이 덱 위에서 겹치지 않게)
       const f = s.k === 'down' ? sm(u) : s.k === 'up' ? 1 - sm(u) : 1;
@@ -1378,6 +1425,8 @@ export class World {
     let prev = this.state;
     this.state = st;
     if (!prev || prev.bb !== st.bb) setChipScale(st.bb);
+    // 딜러: 서버가 정한 사진 딜러(1~10). 교대 중(swap)이면 걸어 나가고 들어오는 연출. 예전 서버(정보 없음)는 예전 딜러
+    { const id = st.croupier ? st.croupier.id : null; if (id !== this.croupierId) this.setCroupier(id, { walk: !!prev && !!st.croupier?.swap }); }
     const remap = this.mySeat !== st.you;
     this.mySeat = st.you;
     if (remap) { this.remapSeats(); prev = null; }
@@ -2427,6 +2476,11 @@ export class World {
     this.lastDt = dt;
     updateAnims(dt);
     this.dealer.update(dt, t);
+    this.dealerOld?.update(dt, t); // 교대: 걸어 나가는 앞 딜러
+    for (const d of [this.dealer, this.dealerOld]) { // 자리에 있을 때(앉기·일어서기 포함, 걸을 때만 끔): 치마 앞자락이 테이블 위로 솟지 않게 (dealers.js clipUnderTable)
+      const c = d?.body?.skirtClip; if (!c) continue;
+      c.value.set(0, NOTCH_R0 - 0.01, -NOTCH_CY, d.walk ? 99 : TABLE_Y - 0.03);
+    }
     this.placeDeck();
     const prog = this.turnEnd ? Math.max(0, (this.turnEnd - Date.now()) / TURN_MS) : null;
     let turnSeat = -1;
