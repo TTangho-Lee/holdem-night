@@ -5,15 +5,78 @@ const RANKS = '23456789TJQKA';
 const HAND_NAMES = ['하이카드', '원페어', '투페어', '트리플', '스트레이트', '플러시', '풀하우스', '포카드', '스트레이트 플러시'];
 const MAX_SEATS = 9;
 
-function newDeck() {
+// ---------- 카드 섞기: 실제 딜러 순서 ----------
+// 카지노 포커룸의 기본 순서: 워시(테이블에 펼쳐 휘젓기) → 리플 → 리플 → 박스(위에서 몇 뭉치씩 떼어 옮겨 쌓기) → 리플 → 컷(기리)
+// 첫 워시는 암호학적 난수로 완전히 무작위로 섞음(피셔-예이츠) → 그 뒤 단계는 같은 난수로 순서를 더 흔들 뿐이라 공정성은 그대로
+// (완전 무작위 덱에 어떤 무작위 순열을 더해도 결과는 여전히 완전 무작위)
+// 덱 배열은 [0]이 맨 아래, 끝이 맨 위 (pop 으로 위에서 한 장씩 돌림)
+// 단계마다 화면 연출 시간(ms): 서버가 판 시작 대기 시간을 이걸로 계산하고, 화면은 이 시간대로 딜러 동작을 보여 줌
+const SHUFFLE_MS = { down: 200, wash: 900, riffle: 650, box: 150, boxPacket: 130, cut: 500, up: 250 };
+const SHUFFLE_ORDER = ['wash', 'riffle', 'riffle', 'box', 'riffle', 'cut'];
+
+function orderedDeck() {
   const d = [];
   for (const s of 'shdc') for (const r of RANKS) d.push(r + s);
+  return d;
+}
+// 워시: 완전 무작위 (피셔-예이츠, 암호학적 난수)
+function wash(d) {
   for (let i = d.length - 1; i > 0; i--) {
     const j = crypto.randomInt(i + 1);
     [d[i], d[j]] = [d[j], d[i]];
   }
   return d;
 }
+// 리플 한 번 (길버트-섀넌-리즈 모델): 반쯤(이항분포)에서 나누고, 남은 장수에 비례한 확률로 두 뭉치 바닥에서 한 장씩 떨어뜨림
+function riffle(d) {
+  const n = d.length, bits = crypto.randomBytes(Math.ceil(n / 8));
+  let k = 0;
+  for (let i = 0; i < n; i++) k += (bits[i >> 3] >> (i & 7)) & 1;
+  const bottom = d.slice(0, n - k), top = d.slice(n - k), out = [];
+  let a = 0, b = 0;
+  while (a < bottom.length || b < top.length) {
+    const ra = bottom.length - a, rb = top.length - b;
+    if (crypto.randomInt(ra + rb) < ra) out.push(bottom[a++]); else out.push(top[b++]);
+  }
+  return out;
+}
+// 박스(스트립): 위에서 packets 뭉치를 차례로 떼어 옆에 쌓음 (먼저 뗀 맨 위 뭉치가 새 더미의 맨 아래로)
+function box(d, packets) {
+  const n = d.length, sizes = [];
+  let left = n;
+  for (let i = 0; i < packets - 1; i++) {
+    const base = Math.round(left / (packets - i)), s = Math.max(5, base - 3 + crypto.randomInt(7));
+    sizes.push(s); left -= s;
+  }
+  sizes.push(left);
+  const out = [];
+  let end = n;
+  for (const s of sizes) { out.push(...d.slice(end - s, end)); end -= s; }
+  return out;
+}
+// 컷(기리): 위쪽 뭉치(4분의 1 ~ 4분의 3 사이)를 떼어 내려놓고, 남은 아래 뭉치를 그 위에 얹음
+function cut(d) {
+  const n = d.length, c = Math.floor(n / 4) + crypto.randomInt(Math.floor(n / 2) + 1);
+  return [...d.slice(n - c), ...d.slice(0, n - c)];
+}
+// 이번 판에 섞는 순서와 화면 시간. 박스 뭉치 수는 실제 딜러처럼 판마다 3~4개
+function shufflePlan() {
+  const packets = 3 + crypto.randomInt(2);
+  const steps = [{ k: 'down', ms: SHUFFLE_MS.down }];
+  for (const k of SHUFFLE_ORDER) steps.push(k === 'box' ? { k, n: packets, ms: SHUFFLE_MS.box + packets * SHUFFLE_MS.boxPacket } : { k, ms: SHUFFLE_MS[k] });
+  steps.push({ k: 'up', ms: SHUFFLE_MS.up });
+  return { steps, ms: steps.reduce((a, s) => a + s.ms, 0) };
+}
+function shuffleDeck(d, plan) {
+  for (const s of plan.steps) {
+    if (s.k === 'wash') d = wash(d);
+    else if (s.k === 'riffle') d = riffle(d);
+    else if (s.k === 'box') d = box(d, s.n);
+    else if (s.k === 'cut') d = cut(d);
+  }
+  return d;
+}
+function newDeck(plan = shufflePlan()) { return shuffleDeck(orderedDeck(), plan); }
 
 function eval5(cards) {
   const vals = cards.map(c => RANKS.indexOf(c[0]) + 2).sort((a, b) => b - a);
@@ -129,7 +192,8 @@ class Game {
       p.inHand = eligible.includes(p);
     }
     this.handNo++;
-    this.deck = newDeck();
+    this.shufflePlan = shufflePlan(); // 화면에 보여 줄 섞는 순서 (워시 → 리플 2번 → 박스 → 리플 → 컷)
+    this.deck = newDeck(this.shufflePlan);
     this.board = [];
     this.pot = 0;
     this.dead = [];
@@ -327,4 +391,4 @@ class Game {
   }
 }
 
-module.exports = { Game, eval5, best7, handName, cmp, MAX_SEATS };
+module.exports = { Game, eval5, best7, handName, cmp, MAX_SEATS, shuffle: { orderedDeck, wash, riffle, box, cut, shufflePlan, shuffleDeck, newDeck, SHUFFLE_MS, SHUFFLE_ORDER } };
