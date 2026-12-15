@@ -7,9 +7,25 @@ const https = require('https');
 const BOARD_FILE = 'holdem-night.md';
 const ID_RE = /^[0-9a-f]{20,40}$/;
 const HTML_RE = /^https:\/\/gist\.github\.com\/[\w-]+\/[0-9a-f]+$/;
-// 고정 링크 (GitHub Pages, pages/ 폴더): 알림판에서 지금 서버 주소를 읽어 그리로 넘겨 주는 페이지. client/js/invite.js 의 PAGES_HOME 과 같아야 함
+// 고정 링크 (GitHub Pages, pages/ 폴더): 번호 없는 링크 하나. 페이지에 미리 넣어 둔 알림판 번호(board.json)로 지금 서버 주소를 읽어 그리로 넘겨 줌
+// client/js/invite.js 의 PAGES_HOME 과 같아야 함. 방 링크는 PAGES_HOME?r=방번호
 const PAGES_HOME = 'https://ttangho-lee.github.io/holdem-night/';
-const fixedUrl = id => (typeof id === 'string' && ID_RE.test(id) ? `${PAGES_HOME}#${id}` : '');
+const PAGES_FILE = PAGES_HOME + 'board.json';
+
+// 고정 링크 페이지가 어느 알림판을 읽는지 (board.json). 결과: 알림판 번호, 없으면 '' (페이지가 아직 없거나 번호를 안 넣음), 못 읽으면 null
+function fetchPagesBoard(ua = 'HoldemNight') {
+  return new Promise(resolve => {
+    const req = https.get(PAGES_FILE, { timeout: 15000, headers: { 'User-Agent': ua, 'Cache-Control': 'no-cache' } }, res => {
+      if (res.statusCode === 404) { res.resume(); return resolve(''); }
+      if (res.statusCode !== 200) { res.resume(); return resolve(null); }
+      let t = ''; res.setEncoding('utf8');
+      res.on('data', c => { if (t.length < 10000) t += c; });
+      res.on('end', () => { try { const j = JSON.parse(t); resolve(j && typeof j.board === 'string' && ID_RE.test(j.board.toLowerCase()) ? j.board.toLowerCase() : ''); } catch (e) { resolve(''); } });
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', () => resolve(null));
+  });
+}
 
 function boardText(url, now = new Date(), fixed = '') {
   return [
@@ -40,19 +56,21 @@ function ghRequest(token, ua) {
   });
 }
 
-// opts: { token, id, ua, log(msg), onId(id) 새 알림판을 만들었을 때, onUrl(url) 적기에 성공했을 때, onError(why) , retryMs, maxFails, request(token) 시험용 }
+// opts: { token, id, ua, log(msg), onId(id) 새 알림판을 만들었을 때, onUrl(url) 적기에 성공했을 때, onError(why) , retryMs, maxFails, request(token) 시험용,
+//         onPages(on) 고정 링크 페이지가 이 알림판을 읽는지 바뀌었을 때, pagesRetryMs 안 맞으면 다시 볼 간격, fetchPages() 시험용 }
 class Board {
   constructor(o = {}) {
-    this.o = { ua: 'HoldemNight', log: () => {}, onId: () => {}, onUrl: () => {}, onError: () => {}, retryMs: 60000, maxFails: 10, ...o };
+    this.o = { ua: 'HoldemNight', log: () => {}, onId: () => {}, onUrl: () => {}, onError: () => {}, retryMs: 60000, maxFails: 10, onPages: () => {}, pagesRetryMs: 5 * 60000, ...o };
     this.token = typeof o.token === 'string' ? o.token.trim() : '';
     this.id = typeof o.id === 'string' && ID_RE.test(o.id) ? o.id : '';
     this.url = '';      // 알림판 링크 (gist.github.com)
-    // 고정 링크는 fixed (알림판 번호로 만듦)
     this.posted = '';   // 마지막으로 적은 서버 주소
-    this.fails = 0; this.timer = null; this.busy = null;
+    this.pages = false; // 고정 링크 페이지(board.json)가 이 알림판 번호를 가리킴 → 고정 링크(fixed)를 친구에게 줘도 됨
+    this.pagesSeen = undefined; // 고정 링크 페이지에 적힌 번호 ('' 없음, null 못 읽음)
+    this.fails = 0; this.timer = null; this.busy = null; this.pagesTimer = null;
   }
   get on() { return !!this.token; }
-  get fixed() { return this.url ? fixedUrl(this.id) : ''; }
+  get fixed() { return this.url && this.pages ? PAGES_HOME : ''; }
   // 토큰이 바뀌면(새로 연결·끊기) 다시 적음
   setToken(token, id = this.id) {
     this.stop();
@@ -60,8 +78,29 @@ class Board {
     this.id = typeof id === 'string' && ID_RE.test(id) ? id : '';
     this.posted = ''; this.fails = 0;
     if (!this.token) this.url = '';
+    this._setPages(false);
   }
-  stop() { clearTimeout(this.timer); this.timer = null; }
+  stop() { clearTimeout(this.timer); this.timer = null; clearTimeout(this.pagesTimer); this.pagesTimer = null; }
+  _setPages(on) {
+    if (on === this.pages) return;
+    this.pages = on;
+    this.o.log(on ? `고정 링크가 이 알림판과 연결됐어요: ${PAGES_HOME}` : '고정 링크가 이 알림판과 연결돼 있지 않아요');
+    this.o.onPages(on);
+  }
+  // 고정 링크 페이지가 이 알림판 번호를 읽는지 확인. 안 맞으면 조금 뒤 다시 봄 (저장소 변수를 넣고 페이지를 다시 올리는 사이)
+  async checkPages() {
+    clearTimeout(this.pagesTimer); this.pagesTimer = null;
+    if (!this.token || !this.id || !this.url) return false;
+    const seen = await (this.o.fetchPages || fetchPagesBoard)(this.o.ua);
+    if (!this.token || !this.id) return false;
+    this.pagesSeen = seen;
+    const was = this.pages;
+    if (seen !== null) this._setPages(seen === this.id); // 못 읽었으면 그대로 둠
+    // 이제 맞으면 알림판 글에도 고정 링크를 적음
+    if (this.pages && !was && this.posted) { const url = this.posted; this.posted = ''; this.post(url); }
+    if (!this.pages) this.pagesTimer = setTimeout(() => this.checkPages(), this.o.pagesRetryMs);
+    return this.pages;
+  }
   // 새 서버 주소를 적음 (같은 주소면 건너뜀). 결과 true/false
   post(url) {
     if (!this.token || !url || url === this.posted) return Promise.resolve(!!this.token && url === this.posted);
@@ -74,7 +113,7 @@ class Board {
     this.stop();
     const { log } = this.o;
     const gh = (this.o.request || ghRequest)(this.token, this.o.ua);
-    const files = { [BOARD_FILE]: { content: boardText(url, new Date(), fixedUrl(this.id)) } };
+    const files = { [BOARD_FILE]: { content: boardText(url, new Date(), this.pages ? PAGES_HOME : '') } };
     let r = this.id ? await gh('PATCH', `/gists/${this.id}`, { files }) : null;
     if (!r || r.status === 404) {
       if (r) log('알림판을 찾지 못해서 새로 만들어요');
@@ -86,6 +125,7 @@ class Board {
       this.url = (r.json && typeof r.json.html_url === 'string' && HTML_RE.test(r.json.html_url)) ? r.json.html_url : `https://gist.github.com/${this.id}`;
       log(`주소 알림판에 새 주소를 적었어요: ${this.url}`);
       this.o.onUrl(this.url);
+      if (!this.pages && !this.pagesTimer) this.checkPages();
       return true;
     }
     this.fails++;
@@ -98,4 +138,4 @@ class Board {
   }
 }
 
-module.exports = { Board, boardText, BOARD_FILE, PAGES_HOME, fixedUrl };
+module.exports = { Board, boardText, BOARD_FILE, PAGES_HOME, fetchPagesBoard };

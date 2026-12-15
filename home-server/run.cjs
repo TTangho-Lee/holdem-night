@@ -92,7 +92,8 @@ let boardUrl = '';
 const board = new Board({
   token: cfg.boardToken, id: cfg.boardId, ua: 'HoldemNight-HomeServer', log,
   onId: id => { cfg.boardId = id; saveBoardId(id); },
-  onUrl: url => { boardUrl = url; try { srv?.connected && srv.send({ type: 'board', url }); } catch (e) {} writeStatus(); },
+  onUrl: url => { boardUrl = url; try { srv?.connected && srv.send({ type: 'board', url, pages: board.pages }); } catch (e) {} writeStatus(); },
+  onPages: on => { try { boardUrl && srv?.connected && srv.send({ type: 'board', url: boardUrl, pages: on }); } catch (e) {} writeStatus(); },
 });
 const postBoard = url => board.post(url);
 
@@ -136,7 +137,7 @@ function sendTunnel() {
   try {
     if (tunnel?.proc?.pid) srv.send({ type: 'tunnelPid', pid: tunnel.proc.pid });
     srv.send({ type: 'tunnel', ...tunnelInfo });
-    if (boardUrl) srv.send({ type: 'board', url: boardUrl });
+    if (boardUrl) srv.send({ type: 'board', url: boardUrl, pages: board.pages });
   } catch (e) {}
 }
 
@@ -210,7 +211,8 @@ function writeStatus() {
     '',
     `인터넷 주소: ${tunnelInfo.state === 'ready' ? tunnelInfo.url : cfg.mode === 'none' ? '(끔: 같은 와이파이만)' : `(준비 중: ${tunnelInfo.state}${tunnelInfo.error ? ', ' + (ERR[tunnelInfo.error] || tunnelInfo.error) : ''})`}`,
     ...(cfg.mode === 'quick' ? ['  ※ 빠른 터널 주소는 PC를 다시 켜거나 연결이 끊기면 바뀌어요. 고정 주소가 필요하면 안내서의 "고정 주소" 를 보세요'] : []),
-    ...(board.fixed ? [`고정 링크: ${board.fixed}  (친구에게 이 링크 하나만 주면 돼요. 주소가 바뀌어도 브라우저·앱 모두 지금 주소로 들어가요)`] : []),
+    ...(board.fixed ? [`고정 링크: ${board.fixed}  (친구에게 이 링크 하나만 주면 돼요. 방을 만들면 방 링크는 이 링크 뒤에 방 번호가 붙어요)`]
+      : board.id && boardUrl ? [`고정 링크 연결하기: 저장소 변수 HN_BOARD_ID 에 알림판 번호 ${board.id} 를 넣고 "고정 링크 페이지" 작업을 다시 돌려 주세요 (안내서 5장)`] : []),
     ...(boardUrl ? [`주소 알림판: ${boardUrl}`] : []),
     ...lan.map(u => `같은 와이파이: ${u}`),
     `이 PC에서: http://localhost:${cfg.port}`,

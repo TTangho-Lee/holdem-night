@@ -108,7 +108,7 @@ function startServer() {
     let up = false;
     srv.on('message', m => {
       if (!m || typeof m !== 'object') return;
-      if (m.type === 'listening') { up = true; port = m.port; sendTunnel(); sendDesk(); if (board?.url) srv.postMessage({ type: 'board', url: board.url }); resolve(); }
+      if (m.type === 'listening') { up = true; port = m.port; sendTunnel(); sendDesk(); if (board?.url) srv.postMessage({ type: 'board', url: board.url, pages: board.pages }); resolve(); }
       else if (m.type === 'error') { if (!up) reject(new Error(m.code)); }
       else if (m.type === 'conns') { others = Math.max(0, m.others | 0); log('다른 기기 접속', others); updateTray(); }
       else if (m.type === 'tunnelRetry') { log('방장이 외부 링크 다시 시도'); tunnel?.retry(); }
@@ -336,7 +336,8 @@ app.whenReady().then(async () => {
   board = new Board({
     token: boardToken(), id: settings.boardId, ua: 'HoldemNight-Desktop', log: s => log('[알림판]', s),
     onId: id => { settings.boardId = id; saveSettings(); },
-    onUrl: url => { boardErr = ''; srv?.postMessage({ type: 'board', url }); sendDesk(); updateTray(); },
+    onUrl: url => { boardErr = ''; srv?.postMessage({ type: 'board', url, pages: board.pages }); sendDesk(); updateTray(); },
+    onPages: on => { if (board.url) srv?.postMessage({ type: 'board', url: board.url, pages: on }); updateTray(); },
     onError: why => { boardErr = `주소 알림판에 적지 못했어요: ${why}`; sendDesk(); },
   });
   hardenSession();

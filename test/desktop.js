@@ -201,6 +201,21 @@ async function serverTests() {
     ok(await until(() => ops().some(m => m.op === 'board' && m.token === '')), '알림판 끊기 → 앱에 전달');
     ok(!JSON.stringify(host.last).includes('A1b_A1b_'), '토큰을 화면에 다시 보내지 않음');
 
+    // 고정 링크: 앱이 '페이지가 이 알림판을 읽는다'고 확인했을 때만 모든 화면에 알림 (초대 링크 앞부분)
+    const GB = 'https://gist.github.com/me/' + 'b'.repeat(32), PH = 'https://ttangho-lee.github.io/holdem-night/';
+    host.last.netinfo = null; remote.last.netinfo = null;
+    srv.send({ type: 'board', url: GB, pages: false });
+    ok(await until(() => host.last.netinfo?.board === GB), '알림판 링크는 이 PC 방장 화면에');
+    ok(host.last.netinfo.fixed === '' && remote.last.netinfo == null, '연결 안 된 고정 링크는 아무에게도 안 알림');
+    srv.send({ type: 'board', url: GB, pages: true });
+    ok(await until(() => host.last.netinfo?.fixed === PH && remote.last.netinfo?.fixed === PH), '연결되면 고정 링크를 모든 화면에 알림');
+    ok(remote.last.netinfo.board === undefined, '터널로 온 화면에는 알림판 링크는 안 보냄');
+    const h3 = cl({ 'cf-connecting-ip': '203.0.113.10' });
+    ok(await until(() => h3.last.hello) && h3.last.hello.fixed === PH, '새로 들어온 화면 hello 에도 고정 링크');
+    h3.close();
+    srv.send({ type: 'board', url: '', pages: true });
+    ok(await until(() => remote.last.netinfo?.fixed === ''), '알림판을 끊으면 고정 링크도 거둠');
+
     remote.close();
     ok(await until(() => msgs.filter(m => m.type === 'conns').pop()?.others === 0), '다른 기기가 나가면 0');
     host.close();

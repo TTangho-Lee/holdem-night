@@ -66,7 +66,13 @@ const ok = (c, msg) => { n++; if (c) console.log('  ✓ ' + msg); else { fails++
   ok(r.ok && r.kind === 'board' && r.board === '0123456789abcdef0123456789abcdef', '주소 알림판 링크 (gist.github.com/아이디/번호)');
   ok(boardId('https://gist.github.com/0123456789abcdef0123') === '0123456789abcdef0123', '아이디 없는 알림판 링크');
   r = pickLink('집 서버 고정 링크야 https://ttangho-lee.github.io/holdem-night/#0123456789abcdef0123456789abcdef');
-  ok(r.ok && r.kind === 'board' && r.board === '0123456789abcdef0123456789abcdef', '고정 링크(GitHub Pages)를 넣어도 알림판으로 받음');
+  ok(r.ok && r.kind === 'board' && r.board === '0123456789abcdef0123456789abcdef', '예전 모양 고정 링크(# 뒤 알림판 번호)도 알림판으로 받음');
+  const PH = 'https://ttangho-lee.github.io/holdem-night/';
+  r = pickLink(`집 서버 고정 링크야 ${PH}`);
+  ok(r.ok && r.kind === 'board' && r.board === PH && !r.room, '번호 없는 고정 링크 → 페이지 주소를 저장해 두고 거기서 알림판 번호를 읽음');
+  r = pickLink(`홀덤 나잇 · 방 AB12 ${PH}?r=ab12#v=1&token=${T}`);
+  ok(r.ok && r.kind === 'board' && r.board === PH && r.room === 'AB12' && r.token === T, '고정 링크의 방 링크 → 지금 주소의 그 방으로');
+  ok(pickLink(`${PH}?r=AB12#v=1&token=${T.slice(0, 20)}`).error === 'bad', '잘린 방 링크');
   ok(!boardId('https://gist.github.com.evil.example/u/0123456789abcdef0123') && !boardId('http://gist.github.com/u/0123456789abcdef0123') && !boardId('https://gist.github.com/u/not-a-gist-id'), '알림판 링크가 아닌 것');
   ok(boardApi('0123456789abcdef0123') === 'https://api.github.com/gists/0123456789abcdef0123' && boardApi('../x') === null, '알림판 읽는 주소는 GitHub API 의 gist 번호로만');
   const md = u => ({ files: { 'holdem-night.md': { content: `# 홀덤 나잇 서버 주소\n\n지금 주소: [${u}](${u})\n\n<!-- hn-server: ${u} -->\n` } } });
@@ -80,7 +86,7 @@ const ok = (c, msg) => { n++; if (c) console.log('  ✓ ' + msg); else { fails++
   ok(serverFromBoard(written) === 'https://home-pc.trycloudflare.com', '집 PC 실행기·PC 앱이 알림판에 쓴 글을 앱이 그대로 읽음');
   ok(fs.readFileSync(path.join(ROOT, 'home-server/run.cjs'), 'utf8').includes("require('../src/board.cjs')") && fs.readFileSync(path.join(ROOT, 'desktop/main.cjs'), 'utf8').includes("require('../src/board.cjs')"), '집 PC 실행기와 PC 앱이 같은 알림판 코드를 씀');
   const html = fs.readFileSync(path.join(LAUNCHER, 'index.html'), 'utf8');
-  ok(/connect-src https:\/\/api\.github\.com;?["; ]/.test(html), '시작 화면이 연결할 수 있는 곳은 GitHub API 뿐');
+  ok(/connect-src https:\/\/api\.github\.com https:\/\/\*\.github\.io;?["; ]/.test(html), '시작 화면이 연결할 수 있는 곳은 GitHub API 와 고정 링크 페이지(board.json) 뿐');
 
   console.log('PC 방장 화면의 QR → 앱의 QR 읽기');
   const qrcode = require(path.join(ROOT, 'client/vendor/qrcode.js'));

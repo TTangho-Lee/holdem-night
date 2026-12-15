@@ -1,16 +1,16 @@
 // 앱 시작 화면: 초대 링크 붙여넣기 / QR 찍기 / 공유받은 링크 → 방장 서버의 게임 화면으로 이동
 // 이동할 수 있는 주소는 앱(GameUrls.java)도 한 번 더 막음
-import { pickLink, ERR_TEXT, boardApi, serverFromBoard } from './link.js';
+import { pickLink, ERR_TEXT, boardApi, serverFromBoard, pagesLink, pagesBoardFile, boardFromPages, makeInviteLink } from './link.js';
 
 const $ = s => document.querySelector(s);
 const LAST_KEY = 'hn_last';
 const LAST_MS = 12 * 3600 * 1000; // 무료 터널 주소는 게임마다 바뀌어서 오래된 건 안 보여 줌
-const BOARD_KEY = 'hn_board'; // 집 PC 서버의 주소 알림판 번호 (서버 주소가 바뀌어도 여기서 새 주소를 읽음)
+const BOARD_KEY = 'hn_board'; // 집 PC 서버의 주소 알림판 번호, 또는 고정 링크 페이지 주소 (서버 주소가 바뀌어도 여기서 새 주소를 읽음)
 
 function showErr(msg) { $('#err').textContent = msg || ''; }
 
 function go(r) {
-  if (r.kind === 'board') { try { localStorage.setItem(BOARD_KEY, r.board); } catch (e) {} showBoard(); openBoard(); return; }
+  if (r.kind === 'board') { try { localStorage.setItem(BOARD_KEY, r.board); } catch (e) {} showBoard(); openBoard(null, r.room ? { room: r.room, token: r.token } : null); return; }
   try { localStorage.setItem(LAST_KEY, JSON.stringify({ href: r.href, room: r.room || '', label: r.label, at: Date.now() })); } catch (e) {}
   showErr('');
   $('#goBtn').disabled = true; $('#goBtn').textContent = `${r.label} 연결 중…`;
@@ -44,11 +44,21 @@ function showBoard() {
   $('#board').classList.toggle('hidden', !id);
 }
 async function readBoard() {
-  const api = boardApi(boardOf());
-  if (!api) return { error: 'none' };
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), 10000);
   try {
+    let id = boardOf();
+    const pg = /^https:/.test(id) ? pagesLink(id) : null;
+    if (pg) {
+      // 번호 없는 고정 링크: 페이지에 넣어 둔 알림판 번호(board.json)를 먼저 읽음
+      const p = await fetch(pagesBoardFile(pg.base), { signal: ctl.signal, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
+      if (p.status === 404) return { error: 'unset' };
+      if (!p.ok) return { error: 'net' };
+      id = boardFromPages(await p.json().catch(() => null));
+      if (!id) return { error: 'unset' };
+    }
+    const api = boardApi(id);
+    if (!api) return { error: 'none' };
     const res = await fetch(api, { signal: ctl.signal, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', headers: { Accept: 'application/vnd.github+json' } });
     if (res.status === 404) return { error: 'gone' };
     if (res.status === 403 || res.status === 429) return { error: 'limit' };
@@ -64,8 +74,10 @@ const BOARD_ERR = {
   limit: 'GitHub에 너무 자주 물어봐서 잠시 막혔어요. 조금 뒤에 다시 눌러 주세요',
   net: '주소 알림판을 읽지 못했어요. 인터넷 연결을 확인해 주세요',
   empty: '알림판에 아직 서버 주소가 없어요. 집 PC 서버가 켜져 있는지 확인해 주세요',
+  unset: '고정 링크가 아직 집 서버와 연결되지 않았어요. 방장에게 알려 주세요',
 };
-async function openBoard(failedHost) {
+// room: 고정 링크의 방 링크였으면 { room, token } → 지금 주소의 그 방으로
+async function openBoard(failedHost, room) {
   showErr('');
   $('#boardBtn').disabled = true; $('#boardBtn').textContent = '새 주소 확인 중…';
   const r = await readBoard();
@@ -73,7 +85,8 @@ async function openBoard(failedHost) {
   if (r.error) { showErr(BOARD_ERR[r.error] || BOARD_ERR.net); return false; }
   const label = r.server.replace(/^https?:\/\//, '');
   if (failedHost && label === failedHost) { showErr(`집 서버(${label})에 연결하지 못했어요. 집 PC가 켜져 있는지, 서버가 돌고 있는지 확인해 주세요`); return false; }
-  go({ href: r.server + '/', room: '', label });
+  const href = !room ? r.server + '/' : room.token ? makeInviteLink(r.server, room.room, room.token) : `${r.server}/r/${room.room}`;
+  go({ href, room: room ? room.room : '', label });
   return true;
 }
 $('#boardBtn').onclick = () => openBoard();

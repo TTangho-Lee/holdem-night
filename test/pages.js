@@ -1,8 +1,8 @@
 // 고정 링크 페이지(GitHub Pages, pages/ 폴더) 시험 — 주소 규칙과 묶은 결과물
 // node test/pages.js
-// - 고정 링크 https://ttangho-lee.github.io/holdem-night/#<알림판 번호> 를 앱(PC·안드로이드)이 알림판으로 알아봄
-// - PC 앱·집 PC 실행기(src/board.cjs)와 화면(client/js/invite.js)이 같은 고정 링크를 만듦
-// - 묶은 페이지(dist/pages)에 필요한 파일이 다 있고, 연결할 수 있는 곳이 GitHub API 뿐
+// - 고정 링크는 번호 없는 https://ttangho-lee.github.io/holdem-night/ 하나, 방 링크는 그 뒤 ?r=방번호
+// - 페이지는 board.json 에 미리 넣어 둔 알림판 번호로 지금 서버를 찾음. PC 앱·집 실행기(src/board.cjs)는 그 번호가 자기 알림판일 때만 고정 링크를 알려 줌
+// - 묶은 페이지(dist/pages)에 필요한 파일이 다 있고, 연결할 수 있는 곳이 이 사이트와 GitHub API 뿐
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -14,6 +14,7 @@ const ok = (c, msg) => { console.log((c ? '  ok  ' : '  FAIL') + ' ' + msg); if 
 const ID = '0123456789abcdef0123456789abcdef';
 const TUN = 'https://happy-tiger.trycloudflare.com';
 
+const sleep0 = ms => new Promise(r => setTimeout(r, ms));
 (async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hn-pages-'));
   fs.writeFileSync(path.join(tmp, 'package.json'), '{"type":"module"}');
@@ -22,53 +23,96 @@ const TUN = 'https://happy-tiger.trycloudflare.com';
   const brd = require('../src/board.cjs');
 
   console.log('고정 링크 알아보기');
-  const F = `https://ttangho-lee.github.io/holdem-night/#${ID}`;
-  ok(inv.PAGES_HOME === 'https://ttangho-lee.github.io/holdem-night/' && brd.PAGES_HOME === inv.PAGES_HOME, '화면과 PC 앱·집 실행기의 고정 링크가 같음');
-  ok(inv.fixedLink(ID) === F && brd.fixedUrl(ID) === F, '알림판 번호 → 고정 링크');
-  ok(inv.fixedLink(`https://gist.github.com/me/${ID}`) === F, '알림판 링크 → 고정 링크');
-  ok(inv.fixedLink('nope') === null && brd.fixedUrl('../x') === '', '알림판 번호가 아니면 고정 링크 없음');
-  ok(inv.boardId(F) === ID, '고정 링크에서 알림판 번호를 꺼냄');
-  ok(inv.boardId(`https://ttangho-lee.github.io/holdem-night/#b=${ID}`) === ID && inv.boardId(`https://ttangho-lee.github.io/holdem-night/index.html#${ID}`) === ID && inv.boardId(`https://ttangho-lee.github.io/holdem-night#${ID}`) === ID, '#b=번호, index.html, 끝 / 없음도 받음');
-  ok(inv.boardId(`https://someone.github.io/my-fork/#${ID}`) === ID, '다른 사람이 올린 같은 페이지(포크)도 받음 (어차피 알림판 번호만 씀)');
-  ok(!inv.boardId(`http://ttangho-lee.github.io/holdem-night/#${ID}`) && !inv.boardId(`https://ttangho-lee.github.io.evil.example/holdem-night/#${ID}`) && !inv.boardId('https://ttangho-lee.github.io/holdem-night/') && !inv.boardId('https://ttangho-lee.github.io/holdem-night/#xyz') && !inv.boardId(`https://ttangho-lee.github.io/holdem-night/?q=1#${ID}`), '고정 링크가 아닌 것은 거절');
+  const H = 'https://ttangho-lee.github.io/holdem-night/';
+  const F = `${H}#${ID}`; // 예전 모양 (# 뒤 알림판 번호)
+  const TOK = 'A'.repeat(43);
+  ok(inv.PAGES_HOME === H && brd.PAGES_HOME === H, '화면과 PC 앱·집 실행기의 고정 링크가 같음');
+  ok(fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8').includes(`const PAGES_HOME = '${H}'`), '서버가 알려 주는 고정 링크도 같음');
+  ok(inv.fixedLink === undefined, '알림판 번호가 붙은 고정 링크는 더 만들지 않음');
+  ok(JSON.stringify(inv.pagesLink(H)) === JSON.stringify({ base: H, room: null }), '번호 없는 링크 하나가 고정 링크');
+  ok(JSON.stringify(inv.pagesLink('https://ttangho-lee.github.io/holdem-night')) === JSON.stringify({ base: H, room: null }) && inv.pagesLink(`${H}index.html`).base === H, '끝 / 없음, index.html 도 받음');
+  ok(JSON.stringify(inv.pagesLink(`${H}?r=ab12#v=1&token=${TOK}`)) === JSON.stringify({ base: H, room: 'AB12' }), '방 링크는 고정 링크 + ?r=방번호');
+  ok(inv.fixedRoomLink(H, 'AB12', TOK) === `${H}?r=AB12#v=1&token=${TOK}` && inv.fixedRoomLink(H, 'AB12') === `${H}?r=AB12`, '방 링크 만들기 (초대 토큰은 # 뒤에)');
+  ok(!inv.pagesLink(`http://ttangho-lee.github.io/holdem-night/`) && !inv.pagesLink('https://ttangho-lee.github.io.evil.example/holdem-night/') && !inv.pagesLink(`${H}?r=ABCDE`) && !inv.pagesLink(`${H}?x=1`) && !inv.pagesLink(`${H}a/b`) && !inv.pagesLink('https://ttangho-lee.github.io:8443/holdem-night/'), '고정 링크가 아닌 것은 거절');
+  ok(!inv.pagesLink(F) && inv.boardId(F) === ID, '예전 모양(# 뒤 알림판 번호)은 그대로 알림판으로 받음');
+  ok(inv.boardId(`${H}#b=${ID}`) === ID && inv.boardId(`${H}index.html#${ID}`) === ID, '#b=번호, index.html 도 받음 (예전 모양)');
+  ok(inv.boardFromPages({ board: ID.toUpperCase() }) === ID && inv.boardFromPages({ board: '../x' }) === null && inv.boardFromPages(null) === null, 'board.json 에서 알림판 번호를 꺼냄');
 
   console.log('PC 앱의 "집 서버로 들어가기"에 고정 링크');
-  const md = u => ({ files: { 'holdem-night.md': { content: brd.boardText(u, new Date(), F) } } });
-  let asked = '';
-  let r = await inv.resolveHome(`${F}`, async u => { asked = u; return md(TUN); });
-  ok(asked === `https://api.github.com/gists/${ID}` && r.url === TUN, '고정 링크를 넣으면 알림판에서 지금 주소를 읽어 들어감');
-  r = await inv.resolveHome(`고정 링크: ${F}.`, async () => md(TUN));
+  const md = u => ({ files: { 'holdem-night.md': { content: brd.boardText(u, new Date(), H) } } });
+  let asked = [];
+  const fj = (pagesJson, gistJson) => async u => { asked.push(u); if (u.endsWith('board.json')) { if (pagesJson === 'fail') throw new Error('404'); return pagesJson; } return gistJson; };
+  let r = await inv.resolveHome(H, fj({ board: ID }, md(TUN)));
+  ok(asked[0] === `${H}board.json` && asked[1] === `https://api.github.com/gists/${ID}` && r.url === TUN, '번호 없는 링크를 넣으면 페이지의 알림판 번호 → 알림판에서 지금 주소');
+  asked = [];
+  r = await inv.resolveHome(`고정 링크: ${H}.`, fj({ board: ID }, md(TUN)));
   ok(r.url === TUN, '글 속에 섞여 있거나 끝에 마침표가 붙어도 됨');
-  r = await inv.resolveHome(F, async () => md('https://evil.example.com'));
+  r = await inv.resolveHome(`${H}?r=AB12#v=1&token=${TOK}`, fj({ board: ID }, md(TUN)));
+  ok(r.url === TUN, '방 링크를 넣어도 그 서버로 들어감');
+  r = await inv.resolveHome(H, fj('fail', md(TUN)));
+  ok(r.error === 'pages', '페이지에 알림판 번호가 없으면 "아직 연결되지 않았어요"');
+  r = await inv.resolveHome(H, fj({ board: ID }, md('https://evil.example.com')));
   ok(r.error === 'noServer', '알림판에 다른 사이트가 적혀 있으면 안 감');
+  r = await inv.resolveHome(F, fj(null, md(TUN)));
+  ok(r.url === TUN, '예전 모양 링크도 그대로 들어감');
 
-  console.log('알림판 글');
-  const t = brd.boardText(TUN, new Date(), F);
-  ok(t.includes(`늘 같은 고정 링크: [${F}](${F})`) && inv.serverFromBoard(md(TUN)) === TUN, '알림판 글에 고정 링크도 적고, 앱은 그대로 지금 주소를 읽음');
-  ok(!brd.boardText(TUN).includes('고정 링크:'), '알림판 번호를 모를 때(처음 만들 때)는 고정 링크 줄 없음');
-  const calls = [];
-  const b = new brd.Board({ token: 'tok', request: () => (m, p, body) => { calls.push({ m, body }); return Promise.resolve(m === 'POST' ? { status: 201, json: { id: ID, html_url: `https://gist.github.com/me/${ID}` } } : { status: 200, json: { id: ID, html_url: `https://gist.github.com/me/${ID}` } }); } });
-  ok(b.fixed === '', '알림판에 적기 전에는 고정 링크 없음');
-  await b.post('https://one.trycloudflare.com');
-  ok(b.fixed === F, '알림판을 만들면 고정 링크가 생김');
-  await b.post('https://two.trycloudflare.com');
-  ok(calls[1].m === 'PATCH' && calls[1].body.files['holdem-night.md'].content.includes(F), '다음에 적을 때부터 알림판 글에 고정 링크가 들어감');
+  console.log('알림판 글과 고정 링크 확인 (PC 앱·집 실행기)');
+  const t = brd.boardText(TUN, new Date(), H);
+  ok(t.includes(`늘 같은 고정 링크: [${H}](${H})`) && inv.serverFromBoard(md(TUN)) === TUN, '알림판 글에 고정 링크도 적고, 앱은 그대로 지금 주소를 읽음');
+  ok(!brd.boardText(TUN).includes('고정 링크:'), '고정 링크가 연결되지 않았으면 고정 링크 줄 없음');
+  const mk = (seen, extra = {}) => {
+    const calls = [], pagesCalls = [];
+    const b = new brd.Board({ token: 'tok', pagesRetryMs: 30, ...extra,
+      fetchPages: async () => { pagesCalls.push(1); return typeof seen === 'function' ? seen(pagesCalls.length) : seen; },
+      request: () => (m, p, body) => { calls.push({ m, body }); return Promise.resolve({ status: m === 'POST' ? 201 : 200, json: { id: ID, html_url: `https://gist.github.com/me/${ID}` } }); } });
+    return { b, calls, pagesCalls };
+  };
+  let on = [];
+  let k = mk(ID, { onPages: v => on.push(v) });
+  ok(k.b.fixed === '', '알림판에 적기 전에는 고정 링크 없음');
+  await k.b.post('https://one.trycloudflare.com');
+  await sleep0(20);
+  ok(k.b.pages && k.b.fixed === H && on.join() === 'true', '고정 링크 페이지가 이 알림판 번호를 가리키면 고정 링크가 생김');
+  ok(k.calls.length === 2 && k.calls[1].m === 'PATCH' && k.calls[1].body.files['holdem-night.md'].content.includes(H), '연결되면 알림판 글에도 고정 링크를 다시 적음');
+  k.b.stop();
+  k = mk('ffffffffffffffffffffffffffffffff');
+  await k.b.post('https://one.trycloudflare.com');
+  await sleep0(100);
+  ok(!k.b.pages && k.b.fixed === '' && k.pagesCalls.length >= 2, '다른 알림판을 가리키면 고정 링크를 안 주고, 조금 뒤 다시 확인함');
+  ok(!k.calls[0].body.files['holdem-night.md'].content.includes('고정 링크'), '연결 안 된 고정 링크는 알림판 글에도 안 적음');
+  k.b.stop();
+  k = mk(n => (n < 3 ? '' : ID));
+  await k.b.post('https://one.trycloudflare.com');
+  await sleep0(150);
+  ok(k.b.pages && k.b.fixed === H, '나중에 저장소 변수를 넣고 페이지를 다시 올리면 알아서 연결됨');
+  k.b.stop();
+  k = mk(n => (n === 1 ? ID : null));
+  await k.b.post('https://one.trycloudflare.com');
+  await sleep0(20);
+  ok(k.b.pages, '연결된 뒤 잠깐 못 읽어도 그대로 둠');
+  k.b.setToken('');
+  ok(!k.b.pages && k.b.fixed === '', '알림판을 끊으면 고정 링크도 없음');
+  k.b.stop();
 
   console.log('묶은 페이지');
   ok(fs.readFileSync(path.join(ROOT, 'pages/invite.js'), 'utf8') === fs.readFileSync(path.join(ROOT, 'client/js/invite.js'), 'utf8'), 'pages/invite.js 가 게임 화면의 invite.js 와 같음 (다르면 node scripts/build-pages.cjs)');
   ok(fs.readFileSync(path.join(ROOT, 'pages/icon-192.png')).equals(fs.readFileSync(path.join(ROOT, 'client/icons/icon-192.png'))), 'pages/icon-192.png 가 게임 아이콘과 같음');
   const out = path.join(tmp, 'site');
-  execFileSync(process.execPath, [path.join(ROOT, 'scripts/build-pages.cjs'), '--out', out], { stdio: 'ignore' }); // pages/ 의 복사본도 다시 맞춤
-  for (const f of ['index.html', 'go.js', 'style.css', 'invite.js', 'icon-192.png', 'og.png', '.nojekyll']) ok(fs.existsSync(path.join(out, f)), `${f} 있음`);
+  const build = (env, o = out) => { try { execFileSync(process.execPath, [path.join(ROOT, 'scripts/build-pages.cjs'), '--out', o], { stdio: 'ignore', env: { ...process.env, HN_BOARD_ID: '', ...env } }); return true; } catch (e) { return false; } };
+  ok(build({ HN_BOARD_ID: `https://gist.github.com/me/${ID.toUpperCase()}` }) && JSON.parse(fs.readFileSync(path.join(out, 'board.json'), 'utf8')).board === ID, '저장소 변수 HN_BOARD_ID(번호나 알림판 링크) → board.json');
+  ok(!build({ HN_BOARD_ID: 'nope' }, path.join(tmp, 'bad')), '알림판 번호가 이상하면 페이지를 안 올림');
+  build({}, path.join(tmp, 'none'));
+  ok(!fs.existsSync(path.join(tmp, 'none', 'board.json')) || fs.existsSync(path.join(ROOT, 'pages/board.json')), '번호가 없으면 board.json 도 없음');
+  for (const f of ['index.html', 'go.js', 'style.css', 'invite.js', 'icon-192.png', 'og.png', '.nojekyll', 'board.json']) ok(fs.existsSync(path.join(out, f)), `${f} 있음`);
   const html = fs.readFileSync(path.join(out, 'index.html'), 'utf8');
   const csp = (html.match(/Content-Security-Policy" content="([^"]+)"/) || [])[1] || '';
-  ok(/default-src 'none'/.test(csp) && /connect-src https:\/\/api\.github\.com;/.test(csp) && /script-src 'self';/.test(csp), '연결할 수 있는 곳은 GitHub API 뿐, 스크립트는 이 사이트 것만');
+  ok(/default-src 'none'/.test(csp) && /connect-src 'self' https:\/\/api\.github\.com;/.test(csp) && /script-src 'self';/.test(csp), '연결할 수 있는 곳은 이 사이트(board.json)와 GitHub API 뿐, 스크립트는 이 사이트 것만');
   ok(/img-src 'self' https:\/\/\*\.trycloudflare\.com;/.test(csp), '서버가 살아 있는지 보는 그림은 터널 주소에서만');
   const go = fs.readFileSync(path.join(out, 'go.js'), 'utf8');
   const names = (go.match(/import \{([^}]+)\} from '\.\/invite\.js'/) || [])[1] || '';
   const missing = names.split(',').map(s => s.trim()).filter(n => n && !(n in inv));
   ok(names && !missing.length, `페이지가 쓰는 규칙이 invite.js 에 다 있음${missing.length ? ' (없음: ' + missing.join(', ') + ')' : ''}`);
-  ok(/location\.replace\(srv \+ '\/'\)/.test(go) && /serverFromBoard\(/.test(go), '넘겨 주는 곳은 알림판에서 검사한 서버 주소뿐');
+  ok(/location\.replace\(target\(srv, room\)\)/.test(go) && /serverFromBoard\(/.test(go) && /const target = \(srv, room\) => !room \? srv \+ '\/' : room\.token \? makeInviteLink\(srv, room\.room, room\.token\) : `\$\{srv\}\/r\/\$\{room\.room\}`/.test(go), '넘겨 주는 곳은 알림판에서 검사한 서버 주소(로비나 그 서버의 방)뿐');
   ok(fs.existsSync(path.join(ROOT, 'client/icons/icon-192.png')), '살아 있는지 보는 그림(서버의 icons/icon-192.png)이 게임 화면에 있음');
 
   console.log('페이지 흐름 (가짜 브라우저: 알림판·서버를 흉내 냄)');
@@ -76,16 +120,17 @@ const TUN = 'https://happy-tiger.trycloudflare.com';
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   let caseNo = 0;
   // opts: hash, board(호출 횟수 → { status, json }), alive(그림 주소 → true/false)
-  async function page({ hash, board, alive = () => false, waitFor, ms = 1500 }) {
+  // pages: board.json 응답 (기본은 이 알림판 번호), search: ?r=방번호
+  async function page({ hash = '', search = '', pages = () => ({ status: 200, json: { board: ID } }), board, alive = () => false, waitFor, ms = 1500 }) {
     const els = {};
     const el = () => ({ textContent: '', innerHTML: '', classes: new Set(), classList: { toggle(c, on) { on ? this.o.classes.add(c) : this.o.classes.delete(c); } } });
     for (const k of ['msg', 'sub', 'spin', 'acts', 'help', 'again', 'copy']) { const e = el(); e.classList.o = e; els['#' + k] = e; }
-    const S = { replaced: null, asked: [], pinged: [] };
+    const S = { replaced: null, asked: [], pinged: [], pagesAsked: 0 };
     globalThis.document = { querySelector: s => els[s], body: { dataset: {} } };
     globalThis.window = { __HN_PAGES_TEST: { warmMs: 60, pingMs: 200, pingEvery: 10, offEvery: 15, boardEvery: 40, limitMs: 20, giveUpMs: 600 }, addEventListener() {} };
-    globalThis.location = { hash, href: 'https://ttangho-lee.github.io/holdem-night/' + hash, replace(u) { S.replaced = u; } };
+    globalThis.location = { hash, search, href: H + search + hash, replace(u) { S.replaced = u; } };
     let n = 0;
-    globalThis.fetch = async (u) => { S.asked.push(u); const r = board(++n); return { status: r.status, ok: r.status >= 200 && r.status < 300, json: async () => r.json }; };
+    globalThis.fetch = async (u) => { if (u === 'board.json') { S.pagesAsked++; const r = pages(); if (r === 'net') throw new Error('net'); return { status: r.status, ok: r.status === 200, json: async () => r.json }; } S.asked.push(u); const r = board(++n); return { status: r.status, ok: r.status >= 200 && r.status < 300, json: async () => r.json }; };
     globalThis.Image = class { set src(v) { if (!v) return; S.pinged.push(v); setTimeout(() => (alive(v) ? this.onload : this.onerror)?.(), 2); } };
     await import(pathToFileURL(path.join(out, 'go.js')).href + '?case=' + (++caseNo));
     const t0 = Date.now();
@@ -126,10 +171,23 @@ const TUN = 'https://happy-tiger.trycloudflare.com';
   S = await page({ hash: '#' + ID, board: n => (n === 1 ? { status: 403, json: {} } : gist(TUN)), alive: () => true });
   ok(S.replaced === TUN + '/' && S.asked.length === 2, 'GitHub가 잠시 막으면 기다렸다 다시 읽음');
 
-  S = await page({ hash: '', board: () => gist(TUN), waitFor: () => true, ms: 50 });
-  ok(!S.asked.length && !S.replaced && S.msg === '링크 끝부분이 잘린 것 같아요', '# 뒤 번호가 없으면 잘린 링크라고 안내');
-  S = await page({ hash: '#1234', board: () => gist(TUN), waitFor: () => true, ms: 50 });
-  ok(!S.asked.length && S.msg === '링크 끝부분이 잘린 것 같아요', '번호가 이상해도 잘린 링크로 봄');
+  console.log('번호 없는 링크 하나 (페이지에 넣어 둔 알림판 번호)');
+  S = await page({ board: () => gist(TUN), alive: u => u.startsWith(TUN + '/') });
+  ok(S.pagesAsked === 1 && S.asked[0] === `https://api.github.com/gists/${ID}` && S.replaced === TUN + '/', '번호 없는 링크를 열면 board.json 의 알림판으로 지금 서버 로비에 넘어감');
+  S = await page({ search: '?r=ab12', hash: `#v=1&token=${TOK}`, board: () => gist(TUN), alive: () => true });
+  ok(S.replaced === `${TUN}/r/AB12#v=1&token=${TOK}` && S.msg === '방 AB12에 들어가는 중…', '방 링크(?r=방번호 # 초대 토큰)는 지금 서버의 그 방으로');
+  S = await page({ search: '?r=AB12', board: () => gist(TUN), alive: () => true });
+  ok(S.replaced === `${TUN}/r/AB12`, '초대 토큰 없는 방 링크도 그 방으로 (초대가 필요 없는 서버)');
+  S = await page({ search: '?r=AB12', hash: `#v=1&token=${TOK}`, board: () => gist('http://192.168.0.7:3000') });
+  ok(S.replaced === `http://192.168.0.7:3000/r/AB12#v=1&token=${TOK}`, '같은 와이파이 서버여도 그 방으로');
+  S = await page({ search: '?r=AB', board: () => gist(TUN), waitFor: () => true, ms: 50 });
+  ok(!S.asked.length && !S.pagesAsked && !S.replaced && S.msg === '방 링크가 잘린 것 같아요' && S.sub.includes(H), '방 번호가 잘리면 안내하고 로비 링크를 보여 줌');
+  S = await page({ pages: () => ({ status: 404, json: null }), board: () => gist(TUN), waitFor: s => s.pagesAsked > 0, ms: 300 });
+  ok(!S.asked.length && !S.replaced && S.msg === '고정 링크가 아직 집 서버와 연결되지 않았어요' && !S.spin, '알림판 번호를 아직 안 넣었으면 연결 안 됐다고 안내');
+  S = await page({ pages: () => 'net', board: () => gist(TUN), waitFor: s => s.pagesAsked > 0, ms: 300 });
+  ok(!S.asked.length && S.msg === '페이지 설정을 읽지 못했어요' && S.again, 'board.json 을 못 읽으면 다시 확인 버튼');
+  S = await page({ hash: '#1234', board: () => gist(TUN), alive: () => true });
+  ok(S.pagesAsked === 1 && S.replaced === TUN + '/', '# 뒤가 알림판 번호가 아니면 무시하고 페이지의 알림판을 씀');
 
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(fails ? `\n${fails}개 실패` : '\n모두 통과');

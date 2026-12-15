@@ -4,7 +4,7 @@ import { PLAYER_AVATARS, avatarsEnabled, QUALITY } from './avatar.js';
 import { handLabel, cardChip } from './handeval.js';
 import { connect, inviteUrl, roomFromLocation, goToRoom, showRoom, showLobby, lobbyUrl, isLoopbackPage, SERVER_ORIGIN, REMOTE } from './net.js';
 import { PROTOCOL, APP_VERSION } from './version.js';
-import { parseInvite, makeInviteLink, serverLabel, resolveHome, fixedLink } from './invite.js';
+import { parseInvite, makeInviteLink, serverLabel, resolveHome, fixedRoomLink, PAGES_HOME } from './invite.js';
 import { HeadTracker, cameraSupport, sensFromPct, DEFAULT_SENS_PCT } from './headtrack.js';
 import { bindCameraSelect, currentCamera } from './camera.js';
 import { isAndroidBrowser, openInApp, autoOpen, appMissing } from './openapp.js';
@@ -487,10 +487,13 @@ let tunnel = null;
 const TUNNEL_RE = /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 let board = ''; // 집 PC 서버의 주소 알림판 (GitHub Gist)
 const BOARD_RE = /^https:\/\/gist\.github\.com\/(?:[A-Za-z0-9-]+\/)?[0-9a-f]{20,40}$/;
+// 고정 링크 (번호 없는 링크 하나, GitHub Pages): 서버가 '페이지가 이 서버의 알림판을 읽는다'고 확인했을 때만 받음. 방 링크는 이 링크 + ?r=방번호
+let fixedHome = '';
 // PC 앱 설정 (Electron 앱으로 띄운 서버를 이 PC에서 열었을 때만): 집 서버 주소, 상시 서버, 주소 알림판
 let desk = null;
 function setNet(h) {
   if (typeof h.board === 'string') board = BOARD_RE.test(h.board) ? h.board : '';
+  if (typeof h.fixed === 'string') { const f = h.fixed === PAGES_HOME ? h.fixed : ''; if (f !== fixedHome) { fixedHome = f; lanPick = 0; renderHostNet(); if (!$('#inviteModal').classList.contains('hidden')) renderInvite(true); } }
   if (h.desk && typeof h.desk === 'object') {
     const d = h.desk;
     desk = { home: String(d.home || ''), homeErr: String(d.homeErr || ''), board: d.board === true, boardErr: String(d.boardErr || ''), alwaysOn: d.alwaysOn === true, autostart: d.autostart === true };
@@ -538,6 +541,7 @@ function bindDeskRows(box) {
 const HOME_ERR = {
   bad: '서버 주소(https://…)나 고정 링크(https://ttangho-lee.github.io/…), 주소 알림판 링크(https://gist.github.com/…)를 넣어 주세요',
   board: '주소 알림판을 읽지 못했어요. 인터넷 연결과 링크를 확인해 주세요',
+  pages: '고정 링크가 아직 집 서버와 연결되지 않았어요. 방장 PC의 로비 화면에 나오는 "고정 링크 연결하기"를 따라 해 주세요',
   noServer: '알림판에 아직 서버 주소가 없어요. 집 PC 서버가 켜져 있는지 확인해 주세요',
   fail: '집 서버에 들어가지 못했어요. 집 PC가 켜져 있고 서버가 돌고 있는지 확인해 주세요',
 };
@@ -583,9 +587,10 @@ function renderHostNet() {
   const lan = lanUrls.length ? esc(serverLabel(lanUrls[0])) : '<span class="dim">이 PC의 내부 네트워크 주소를 찾지 못했어요</span>';
   // 서버 주소 자체(로비): 방을 만들지 않은 친구도 들어와 방 목록에서 고르거나 자기 방을 만들 수 있음
   const srvRow = st === 'ready' ? `<div class="srvLink"><input readonly value="${esc(tunnel.url)}"><button data-copy="${esc(tunnel.url)}">주소 복사</button></div>` : '';
-  // 고정 링크(GitHub Pages): 알림판에서 지금 주소를 읽어 넘겨 주는 페이지. 친구에게는 이 링크 하나만 주면 됨
-  const fixed = board ? fixedLink(board) : '';
-  const boardRow = fixed ? `<div>🔗 고정 링크: <a href="${esc(fixed)}" target="_blank" rel="noopener">${esc(fixed.replace(/^https:\/\//, ''))}</a> <button data-copy="${esc(fixed)}">복사</button><div class="dim">친구에게 이 링크 하나만 주면 돼요. 서버 주소가 바뀌어도 브라우저로 열면 지금 주소로 넘어가고, 안드로이드 앱·PC 앱에 넣어 두면 알아서 따라가요</div></div>` : '';
+  // 고정 링크(GitHub Pages, 번호 없는 링크 하나): 페이지가 이 알림판을 읽으면 그 링크를, 아직이면 연결 방법(알림판 번호)을 보여 줌
+  const bid = board ? board.split('/').pop() : '';
+  const boardRow = fixedHome ? `<div>🔗 고정 링크: <a href="${esc(fixedHome)}" target="_blank" rel="noopener">${esc(fixedHome.replace(/^https:\/\//, ''))}</a> <button data-copy="${esc(fixedHome)}">복사</button><div class="dim">친구에게 이 링크 하나만 주면 돼요. 열면 지금 주소의 로비로 가고, 방을 만들면 초대 링크는 이 링크 뒤에 방 번호가 붙어요</div></div>`
+    : bid ? `<div>🔗 고정 링크: <span class="dim">아직 연결 안 됨</span> · 알림판 번호 <code>${esc(bid)}</code> <button data-copy="${esc(bid)}">번호 복사</button><div class="dim">GitHub 저장소 Settings → Secrets and variables → Actions → Variables 에 HN_BOARD_ID 로 이 번호를 넣고, Actions 의 "고정 링크 페이지"를 다시 돌리면 몇 분 안에 연결돼요</div></div>` : '';
   box.innerHTML = `<div>🌐 인터넷 주소: ${net}</div>${srvRow}${boardRow}<div>📶 같은 와이파이: ${lan}</div><div class="dim">방을 만들면 초대 링크와 QR이 나와요</div>${deskRows()}`;
   box.classList.remove('hidden');
   box.querySelectorAll('button[data-copy]').forEach(b => b.onclick = () => navigator.clipboard?.writeText(b.dataset.copy).then(() => toast('복사됨'), () => toast('길게 눌러 복사해 주세요')));
@@ -606,16 +611,17 @@ function hostInvite() {
 // 링크 앞부분: 보통은 이 서버 주소. 방장이 서버 PC에서 localhost 로 열었으면 같은 와이파이 주소를 고를 수 있게
 function inviteBases() {
   const list = [];
+  if (fixedHome) list.push({ base: fixedHome, label: '고정 링크', fixed: true });
   if (isLoopbackPage() && tunnel?.state === 'ready') list.push({ base: tunnel.url, label: `인터넷 (${serverLabel(tunnel.url)})` });
   if (isLoopbackPage()) lanUrls.forEach(u => list.push({ base: u, label: `같은 와이파이 (${serverLabel(u)})` }));
   list.push({ base: SERVER_ORIGIN, label: isLoopbackPage() ? `이 PC만 (${serverLabel(SERVER_ORIGIN)})` : serverLabel(SERVER_ORIGIN) });
   return list;
 }
 function currentInviteLink() {
-  const iv = state?.invite, b = inviteBases()[Math.min(lanPick, inviteBases().length - 1)].base;
-  if (iv && !iv.required) return b + '/r/' + state.code; // 서버가 초대 토큰을 요구하지 않음 (HN_REQUIRE_INVITE=0·테스트 방)
+  const bases = inviteBases(), { base: b, fixed } = bases[Math.min(lanPick, bases.length - 1)];
+  if (iv && !iv.required) return fixed ? fixedRoomLink(b, state.code) : b + '/r/' + state.code; // 서버가 초대 토큰을 요구하지 않음 (HN_REQUIRE_INVITE=0·테스트 방)
   const t = hostInvite();
-  return t ? makeInviteLink(b, state.code, t) : null;
+  return t ? (fixed ? fixedRoomLink(b, state.code, t) : makeInviteLink(b, state.code, t)) : null;
 }
 function drawQR(text) {
   const cv = $('#inviteQR'), g = cv.getContext('2d');

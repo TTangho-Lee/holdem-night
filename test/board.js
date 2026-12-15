@@ -20,7 +20,7 @@ function fake(script) {
   // 처음: 알림판이 없으면 새로 만듦
   let f = fake((m) => m === 'POST' ? { status: 201, json: { id: ID, html_url: `https://gist.github.com/me/${ID}` } } : { status: 500 });
   let ids = [], urls = [];
-  let b = new Board({ token: ' tok ', request: f.request, onId: i => ids.push(i), onUrl: u => urls.push(u) });
+  let b = new Board({ token: ' tok ', request: f.request, fetchPages: async () => null, onId: i => ids.push(i), onUrl: u => urls.push(u) });
   ok(b.on, '토큰이 있으면 켜짐');
   ok(await b.post('https://one.trycloudflare.com') === true, '새 주소 적기 성공');
   ok(f.calls.length === 1 && f.calls[0].method === 'POST' && f.calls[0].p === '/gists' && f.calls[0].token === 'tok', '알림판이 없으면 비밀 Gist 로 새로 만듦 (토큰 앞뒤 공백 지움)');
@@ -31,7 +31,7 @@ function fake(script) {
   // 있으면 고쳐 씀, 404 면 새로 만듦
   f = fake((m) => m === 'PATCH' ? { status: 404 } : { status: 201, json: { id: ID2 } });
   ids = [];
-  b = new Board({ token: 'tok', id: ID, request: f.request, onId: i => ids.push(i) });
+  b = new Board({ token: 'tok', id: ID, request: f.request, fetchPages: async () => null, onId: i => ids.push(i) });
   await b.post('https://two.trycloudflare.com');
   ok(f.calls[0].method === 'PATCH' && f.calls[0].p === `/gists/${ID}`, '알림판이 있으면 그 Gist 를 고쳐 씀');
   ok(f.calls[1]?.method === 'POST' && ids[0] === ID2 && b.url === `https://gist.github.com/${ID2}`, '지워졌으면(404) 새로 만듦, 이상한 링크 대신 번호로 링크를 만듦');
@@ -39,12 +39,12 @@ function fake(script) {
   // 틀린 토큰: 다시 시도하지 않음 / 다른 오류: 다시 시도
   const errs = [];
   f = fake(() => ({ status: 401 }));
-  b = new Board({ token: 'bad', id: ID, request: f.request, retryMs: 20, onError: w => errs.push(w) });
+  b = new Board({ token: 'bad', id: ID, request: f.request, fetchPages: async () => null, retryMs: 20, onError: w => errs.push(w) });
   ok(await b.post('https://three.trycloudflare.com') === false, '토큰이 틀리면 실패');
   await new Promise(r => setTimeout(r, 80));
   ok(f.calls.length === 1 && /토큰/.test(errs[0]), '틀린 토큰이면 다시 시도하지 않고 이유를 알려 줌');
   f = fake((m, p, n) => n < 3 ? { status: 502 } : { status: 200, json: { id: ID } });
-  b = new Board({ token: 'tok', id: ID, request: f.request, retryMs: 20 });
+  b = new Board({ token: 'tok', id: ID, request: f.request, fetchPages: async () => null, retryMs: 20 });
   await b.post('https://four.trycloudflare.com');
   await new Promise(r => setTimeout(r, 150));
   ok(f.calls.length === 3 && b.posted === 'https://four.trycloudflare.com', 'GitHub 오류면 조금 뒤 다시 적음');

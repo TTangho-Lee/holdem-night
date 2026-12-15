@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- 이 페이지가 하는 일: 주소 알림판(GitHub Gist)을 읽고, 집 서버가 살아 있으면 그 주소로 넘겨 줌.
-     연결: GitHub API(알림판 읽기)만. 그림은 이 사이트 것과 집 서버 살아 있는지 확인용(터널 주소) -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://*.trycloudflare.com; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
+<!-- 이 페이지가 하는 일: board.json 의 알림판 번호로 주소 알림판(GitHub Gist)을 읽고, 집 서버가 살아 있으면 그 로비(방 링크면 그 방)로 넘겨 줌.
+     연결: 이 사이트(board.json)와 GitHub API(알림판 읽기)만. 그림은 이 사이트 것과 집 서버 살아 있는지 확인용(터널 주소) -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://*.trycloudflare.com; connect-src 'self' https://api.github.com; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>홀덤 나잇 · 집 서버로 들어가기</title>
 <meta property="og:title" content="홀덤 나잇 · 집 서버로 들어가기">

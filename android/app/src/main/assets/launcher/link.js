@@ -1,9 +1,9 @@
 // 시작 화면에서 받은 글(붙여넣기·QR·공유하기)에서 초대 링크를 찾아 검사
 // 규칙은 게임 화면과 같은 client/js/invite.js 를 그대로 씀 (빌드할 때 이 폴더로 복사됨)
 // 거기에 더해 같은 와이파이 주소(http://192.168.x.x:3000 등)도 받음 — PC 앱 초대 화면에서 고를 수 있는 주소
-import { parseInvite, makeInviteLink, serverLabel, allowedServer, isLanOrigin, boardId } from './invite.js';
+import { parseInvite, makeInviteLink, serverLabel, allowedServer, isLanOrigin, boardId, pagesLink } from './invite.js';
 // 같은 와이파이 주소·주소 알림판 규칙은 게임 화면(PC 앱의 '집 서버로 들어가기')과 같이 쓰려고 invite.js 에 둠
-export { isLanOrigin, boardId, boardApi, serverFromBoard } from './invite.js';
+export { isLanOrigin, boardId, boardApi, serverFromBoard, pagesLink, pagesBoardFile, boardFromPages, makeInviteLink } from './invite.js';
 
 // 카톡 메시지처럼 글 속에 섞인 링크에서 첫 번째 주소만 꺼냄
 export function findUrl(text) {
@@ -14,6 +14,7 @@ export function findUrl(text) {
 // 결과: { ok:true, room, server, token, lan, href, label } 또는 { ok:false, error }
 //  서버 주소만 (집 PC 상시 서버): { ok:true, kind:'server', server, lan, href, label } → 그 서버의 로비(열린 방 목록)
 //  주소 알림판 (GitHub Gist): { ok:true, kind:'board', board } → 알림판에서 지금 주소를 읽어 들어감
+//  고정 링크 (번호 없는 링크, GitHub Pages): { ok:true, kind:'board', board: 페이지 주소, room, token } → 페이지에 넣어 둔 알림판으로 지금 주소를 읽고, 방 링크면 그 방으로
 // error: 'empty' | 'code'(방 코드만 넣음) | 'bad' | 'version' | 'server'
 export function pickLink(text) {
   const s = String(text || '').trim();
@@ -27,6 +28,13 @@ export function pickLink(text) {
   const extra = isLanOrigin(origin) ? [origin] : [];
   const board = boardId(url);
   if (board) return { ok: true, kind: 'board', board, label: '주소 알림판' };
+  const pg = pagesLink(url);
+  if (pg) {
+    if (!pg.room) return { ok: true, kind: 'board', board: pg.base, room: null, token: null, label: '고정 링크' };
+    const r = /#./.test(url) ? parseInvite(url.slice(url.indexOf('#')), { room: pg.room }) : null;
+    if (r && !r.ok) return r;
+    return { ok: true, kind: 'board', board: pg.base, room: pg.room, token: r ? r.token : null, label: '고정 링크' };
+  }
   const srv = plainServer(url, extra);
   if (srv) return { ok: true, kind: 'server', server: srv, lan: isLanOrigin(srv), href: srv + '/', label: serverLabel(srv) };
   if (srv === null) return { ok: false, error: 'server' };

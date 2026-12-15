@@ -1,9 +1,11 @@
-// 고정 링크 페이지 (GitHub Pages): https://ttangho-lee.github.io/holdem-night/#<알림판 번호>
-// 1) 주소 알림판(GitHub 비밀 Gist)에서 집 서버의 지금 주소를 읽고
+// 고정 링크 페이지 (GitHub Pages): https://ttangho-lee.github.io/holdem-night/  (링크 하나)
+//   방 초대 링크: https://ttangho-lee.github.io/holdem-night/?r=ABCD#v=1&token=<초대 토큰>
+// 1) 이 페이지의 board.json 에 넣어 둔 알림판 번호로 주소 알림판(GitHub Gist)을 읽어 집 서버의 지금 주소를 알고
+//    (예전 모양 #<알림판 번호> 링크면 그 번호를 씀)
 // 2) 그 서버가 살아 있는지 확인한 뒤 (서버의 작은 그림 하나를 불러 봄)
-// 3) 살아 있으면 그 서버 로비로 넘겨 줌. 꺼져 있으면 안내를 보여 주고, 창을 열어 두면 켜지는 대로 알아서 넘어감
+// 3) 살아 있으면 그 서버 로비로, 방 링크면 그 방으로 넘겨 줌. 꺼져 있으면 안내를 보여 주고, 창을 열어 두면 켜지는 대로 알아서 넘어감
 // 알림판을 읽고 주소를 검사하는 규칙은 앱과 같은 invite.js 를 그대로 씀 (터널 주소·같은 와이파이 주소만, 다른 사이트로는 안 넘김)
-import { boardId, boardApi, serverFromBoard, isLanOrigin, PAGES_HOME } from './invite.js';
+import { boardApi, serverFromBoard, isLanOrigin, parseInvite, makeInviteLink, boardFromPages, PAGES_HOME } from './invite.js';
 
 const $ = s => document.querySelector(s);
 const T = {
@@ -31,11 +33,32 @@ const ui = {
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const host = u => { try { return new URL(u).host; } catch (e) { return ''; } };
 
-// # 뒤의 알림판 번호 (#번호 또는 #b=번호)
+// 예전 모양 링크: # 뒤의 알림판 번호 (#번호 또는 #b=번호)
 function idFromHash() {
   const h = location.hash.replace(/^#/, '').replace(/^b=/, '').trim().toLowerCase();
   return /^[0-9a-f]{20,40}$/.test(h) ? h : null;
 }
+// 이 페이지에 넣어 둔 알림판 번호 (board.json). 결과 { id } 또는 { error: 'unset' | 'net' }
+async function idFromPage() {
+  try {
+    const res = await fetch('board.json', { cache: 'no-store', credentials: 'omit' });
+    if (res.status === 404) return { error: 'unset' };
+    if (!res.ok) return { error: 'net' };
+    const id = boardFromPages(await res.json());
+    return id ? { id } : { error: 'unset' };
+  } catch (e) { return { error: 'net' }; }
+}
+// 방 링크(?r=ABCD, # 뒤 초대 토큰)면 { room, token }. 방 번호가 이상하면 { bad: true }
+function roomFromUrl() {
+  const r = new URLSearchParams(location.search).get('r');
+  if (r === null) return null;
+  if (!/^[A-Za-z0-9]{4}$/.test(r)) return { bad: true };
+  const room = r.toUpperCase();
+  const inv = location.hash.length > 1 ? parseInvite(location.hash, { room }) : null;
+  return { room, token: inv && inv.ok ? inv.token : '' };
+}
+// 넘어갈 곳: 서버 로비, 또는 그 서버의 방 주소 (토큰은 # 뒤 그대로)
+const target = (srv, room) => !room ? srv + '/' : room.token ? makeInviteLink(srv, room.room, room.token) : `${srv}/r/${room.room}`;
 
 async function readBoard(id) {
   const ctl = new AbortController();
@@ -77,14 +100,30 @@ async function start() {
   const me = ++run;
   const alive = () => me === run;
   const wait = ms => new Promise(r => setTimeout(r, ms));
-  const id = idFromHash();
-  if (!id) {
-    ui.set('링크 끝부분이 잘린 것 같아요', `방장에게 고정 링크 전체(<b>${esc(PAGES_HOME.replace(/^https:\/\//, ''))}#…</b> 처럼 # 뒤까지)를 다시 받아 주세요`, { spin: false, bad: true });
+  const room = roomFromUrl();
+  if (room && room.bad) {
+    ui.set('방 링크가 잘린 것 같아요', `방 번호는 영어·숫자 4자리예요. 방장에게 링크 전체를 다시 받거나, <a href="${esc(PAGES_HOME)}">로비로 들어가</a> 방 목록에서 골라 주세요`, { spin: false, bad: true });
     return;
+  }
+  let id = idFromHash();
+  if (!id) {
+    ui.set(room ? `방 ${room.room} 찾는 중…` : '집 서버 주소를 확인하고 있어요…');
+    const p = await idFromPage();
+    if (!alive()) return;
+    if (p.error === 'unset') {
+      ui.set('고정 링크가 아직 집 서버와 연결되지 않았어요', '방장이 집 서버의 알림판 번호를 이 페이지에 넣어야 해요 (안내서의 "고정 링크 연결하기")', { spin: false, bad: true });
+      return;
+    }
+    if (p.error) {
+      ui.set('페이지 설정을 읽지 못했어요', '인터넷 연결을 확인하고 <b>다시 확인</b>을 눌러 주세요', { spin: false, again: true, bad: true });
+      return;
+    }
+    id = p.id;
   }
   const began = Date.now();
   let srv = null, boardAt = 0, tries = 0;
-  ui.set('집 서버 주소를 확인하고 있어요…');
+  if (!room) ui.set('집 서버 주소를 확인하고 있어요…');
+  const where = room ? `방 ${room.room}` : '집 서버';
   while (alive()) {
     const now = Date.now();
     if (now - began > T.giveUpMs) {
@@ -108,23 +147,23 @@ async function start() {
       srv = r.server;
     }
     // 같은 와이파이 주소(http)는 이 https 페이지에서 확인할 수 없음 → 바로 넘김
-    if (isLanOrigin(srv)) { go(srv); return; }
-    if (!tries) ui.set('집 서버에 연결하는 중…', `<b>${esc(host(srv))}</b>`);
+    if (isLanOrigin(srv)) { go(srv, room); return; }
+    if (!tries) ui.set(`${where}에 연결하는 중…`, `<b>${esc(host(srv))}</b>`);
     tries++;
     const ok = await ping(srv);
     if (!alive()) return;
-    if (ok) { go(srv); return; }
+    if (ok) { go(srv, room); return; }
     const warm = Date.now() - began < T.warmMs;
-    if (warm) ui.set('집 서버에 연결하는 중…', '서버가 막 켜졌으면 주소가 퍼지는 데 1분쯤 걸려요. 잠시만요');
+    if (warm) ui.set(`${where}에 연결하는 중…`, '서버가 막 켜졌으면 주소가 퍼지는 데 1분쯤 걸려요. 잠시만요');
     else ui.set('집 서버가 꺼져 있는 것 같아요', '방장 PC가 켜져 있고 홀덤 나잇이 돌고 있는지 물어봐 주세요.<br>이 창을 열어 두면 서버가 켜지는 대로 알아서 들어가요.', { again: true, help: true, bad: true });
     await wait(warm ? T.pingEvery : T.offEvery);
   }
 }
 
-function go(srv) {
-  ui.set('들어가는 중…', `<b>${esc(host(srv))}</b>`);
+function go(srv, room) {
+  ui.set(room ? `방 ${room.room}에 들어가는 중…` : '들어가는 중…', `<b>${esc(host(srv))}</b>`);
   run++; // 더 확인하지 않음
-  location.replace(srv + '/');
+  location.replace(target(srv, room));
 }
 
 $('#again').onclick = () => start();

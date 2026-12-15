@@ -86,8 +86,10 @@ export function isLanOrigin(origin) {
 
 // 집 PC 서버의 주소 알림판: https://gist.github.com/<아이디>/<번호> (번호는 16진수)
 const BOARD_RE = /^https:\/\/gist\.github\.com\/(?:[A-Za-z0-9-]{1,39}\/)?([0-9a-f]{20,40})\/?$/;
-// 고정 링크 (GitHub Pages): https://ttangho-lee.github.io/holdem-night/#<알림판 번호>
-// 이 페이지는 알림판에서 지금 서버 주소를 읽어 그리로 넘겨 줌 (pages/ 폴더). 앱은 # 뒤의 알림판 번호만 꺼내 씀
+// 고정 링크 (GitHub Pages, pages/ 폴더): https://ttangho-lee.github.io/holdem-night/  ← 번호 없는 링크 하나
+//   열면 집 서버의 주소 알림판에서 지금 서버 주소를 읽어 그 로비로 넘겨 줌 (알림판 번호는 페이지의 board.json 에 미리 넣어 둠)
+//   방 초대 링크는 그 뒤에 방 번호: https://ttangho-lee.github.io/holdem-night/?r=ABCD#v=1&token=<초대 토큰>
+//   예전 모양(# 뒤에 알림판 번호)도 그대로 받음
 export const PAGES_HOME = 'https://ttangho-lee.github.io/holdem-night/';
 const PAGES_RE = /^https:\/\/[a-z0-9-]{1,39}\.github\.io\/[A-Za-z0-9._-]{1,100}\/?(?:index\.html)?#(?:b=)?([0-9a-f]{20,40})$/i;
 export function boardId(url) {
@@ -97,10 +99,29 @@ export function boardId(url) {
   const m = BOARD_RE.exec(s.split('#')[0]);
   return m ? m[1] : null;
 }
-// 알림판 번호(또는 알림판 링크) → 고정 링크
-export function fixedLink(idOrUrl) {
-  const id = /^[0-9a-f]{20,40}$/.test(String(idOrUrl || '')) ? idOrUrl : boardId(idOrUrl);
-  return id ? `${PAGES_HOME}#${id}` : null;
+// 번호 없는 고정 링크(또는 그 방 링크)인지: 결과 { base, room } 또는 null. base 는 페이지 주소(끝 /), room 은 ?r= 의 방 번호
+export function pagesLink(url) {
+  let u; try { u = new URL(String(url || '').trim()); } catch (e) { return null; }
+  if (u.protocol !== 'https:' || u.port || u.username || u.password) return null;
+  if (!/^[a-z0-9-]{1,39}\.github\.io$/.test(u.hostname)) return null;
+  const m = /^\/([A-Za-z0-9._-]{1,100})\/?(?:index\.html)?$/.exec(u.pathname);
+  if (!m) return null;
+  const q = new URLSearchParams(u.search);
+  if ([...q.keys()].some(k => k !== 'r')) return null;
+  const r = q.get('r');
+  if (r !== null && !/^[A-Za-z0-9]{4}$/.test(r)) return null;
+  if (boardId(u.origin + u.pathname + u.hash)) return null; // 예전 모양(# 뒤 알림판 번호)은 boardId 로
+  return { base: `${u.origin}/${m[1]}/`, room: r ? r.toUpperCase() : null };
+}
+// 방 초대 링크를 고정 링크 모양으로: 기본 링크 + ?r=방번호 (+ # 뒤 초대 토큰)
+export function fixedRoomLink(base, code, token) {
+  return `${base}?r=${code}` + (token ? `#v=${LINK_VERSION}&token=${encodeURIComponent(token)}` : '');
+}
+// 고정 링크 페이지에 넣어 둔 알림판 번호 (board.json: { "board": "<번호>" })
+export const pagesBoardFile = base => `${base}board.json`;
+export function boardFromPages(json) {
+  const id = json && typeof json === 'object' && typeof json.board === 'string' ? json.board.trim().toLowerCase() : '';
+  return /^[0-9a-f]{20,40}$/.test(id) ? id : null;
 }
 export const boardApi = id => /^[0-9a-f]{20,40}$/.test(id) ? `https://api.github.com/gists/${id}` : null;
 
@@ -124,7 +145,14 @@ export async function resolveHome(text, fetchJson) {
   const v = String(text || '').trim();
   const m = v.match(/https?:\/\/[^\s"'<>]+/i);
   if (!m) return { error: 'bad' };
-  const id = boardId(m[0].replace(/[)\]}.,!?。]+$/, ''));
+  const link = m[0].replace(/[)\]}.,!?。]+$/, '');
+  let id = boardId(link);
+  const pg = id ? null : pagesLink(link);
+  if (pg) {
+    // 번호 없는 고정 링크: 페이지에 넣어 둔 알림판 번호를 먼저 읽음
+    try { id = boardFromPages(await fetchJson(pagesBoardFile(pg.base))); } catch (e) { return { error: 'pages' }; }
+    if (!id) return { error: 'pages' };
+  }
   if (id) {
     let gist;
     try { gist = await fetchJson(boardApi(id)); } catch (e) { return { error: 'board' }; }

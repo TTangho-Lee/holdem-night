@@ -1,6 +1,9 @@
-# 고정 링크 페이지를 GitHub Pages 에 올림: https://ttangho-lee.github.io/holdem-night/#<알림판 번호>
+# 고정 링크 페이지를 GitHub Pages 에 올림: https://ttangho-lee.github.io/holdem-night/
 # 이 페이지는 집 서버의 주소 알림판(Gist)에서 지금 서버 주소를 읽어 그리로 넘겨 줌 (pages/ 폴더)
-# 처음 한 번: 저장소 Settings → Pages → Build and deployment → Source 를 "GitHub Actions" 로 바꿔 주세요
+# 처음 한 번:
+#   1) 저장소 Settings → Pages → Build and deployment → Source 를 "GitHub Actions" 로
+#   2) 저장소 Settings → Secrets and variables → Actions → Variables 에 HN_BOARD_ID = 알림판 번호 (PC 앱 방장 칸에 나옴)
+#   3) Actions 에서 이 작업을 Run workflow (변수를 바꿀 때마다 다시)
 name: 고정 링크 페이지 (GitHub Pages)
 
 on:
@@ -31,6 +34,8 @@ jobs:
         with:
           node-version: 22
       - name: 페이지 묶기
+        env:
+          HN_BOARD_ID: ${{ vars.HN_BOARD_ID }}
         run: node scripts/build-pages.cjs
       - name: 주소 규칙 시험
         run: node test/pages.js
