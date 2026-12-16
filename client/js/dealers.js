@@ -102,19 +102,174 @@ function materials(tex) {
       side: part === 'shell' ? THREE.DoubleSide : THREE.FrontSide })
     : new THREE.MeshStandardMaterial({ map, roughness: part === 'head' ? 0.55 : 0.8, metalness: 0, side: part === 'shell' ? THREE.DoubleSide : THREE.FrontSide });
   return {
-    body: mk(tex.body, 'body'), head: mk(tex.head, 'head'),
-    hair: new THREE.MeshStandardMaterial({ map: tex.hair, roughness: 0.8, alphaTest: 0.35, side: THREE.DoubleSide, alphaToCoverage: true, ...(QUALITY === 'mid' && dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.3 } : {}) }),
-    skirt: tex.skirt && mk(tex.skirt, 'shell'), hat: tex.hat && mk(tex.hat, 'shell'),
+    body: rim(mk(tex.body, 'body')), head: rim(mk(tex.head, 'head')),
+    hair: rim(new THREE.MeshStandardMaterial({ map: tex.hair, roughness: 0.8, alphaTest: 0.35, side: THREE.DoubleSide, alphaToCoverage: true, ...(QUALITY === 'mid' && dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.3 } : {}) }), 1.25),
+    skirt: tex.skirt && rim(mk(tex.skirt, 'shell')), hat: tex.hat && rim(mk(tex.hat, 'shell')),
     // 눈알(원래 모델의 따로 있는 3D 안구): 화질 높음에서만 따로 매끈한 재질 (각막 광택, 작은 반사점)
     eye: QUALITY === 'mid' ? new THREE.MeshPhysicalMaterial({ map: tex.head, roughness: 0.3, metalness: 0, specularIntensity: 0.6, clearcoat: 1, clearcoatRoughness: 0.05,
       ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.22 } : {}) }) : null,
   };
 }
 
+// 윤곽광: 머리·어깨·팔 가장자리(카메라에서 비스듬히 보이는 면)에 위쪽 뒤에서 오는 은은한 빛을 더해 어두운 벽돌·선반 배경과 떼어 냄
+// 실제 빛을 하나 더 두면 테이블·손님까지 밝아져서, 딜러 재질에만 넣는 계산(가장자리 정도 × 위를 향한 정도)으로 함. 픽셀마다 몇 줄이라 저사양도 부담 없음
+// 그림자 쪽(빛을 덜 받는 쪽)에서 더 보이도록 밝은 곳은 덜 더함. k: 재질별 세기 배율 (머리카락은 조금 더)
+export const RIM = { color: new THREE.Color('#ffe9d2'), strength: QUALITY === 'low' ? 0.16 : 0.22, power: 2.6 };
+function rim(mat, k = 1) {
+  const prev = mat.onBeforeCompile, prevKey = mat.customProgramCacheKey?.bind(mat);
+  const u = { uRim: { value: RIM.color.clone().multiplyScalar(RIM.strength * k) }, uRimPow: { value: RIM.power } };
+  mat.userData.rim = u;
+  mat.onBeforeCompile = (sh, r) => {
+    if (prev && prev !== THREE.Material.prototype.onBeforeCompile) prev(sh, r);
+    Object.assign(sh.uniforms, u);
+    sh.fragmentShader = 'uniform vec3 uRim;\nuniform float uRimPow;\n' + sh.fragmentShader.replace('#include <opaque_fragment>', `{
+        vec3 rn = normalize(normal), rv = normalize(vViewPosition);
+        float edge = pow(1.0 - clamp(abs(dot(rn, rv)), 0.0, 1.0), uRimPow);
+        float upw = smoothstep(-0.25, 0.55, (vec4(rn, 0.0) * viewMatrix).y);
+        float lum = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
+        outgoingLight += uRim * edge * upw * (0.45 + 0.55 * diffuseColor.rgb) * (1.0 - 0.6 * clamp(lum, 0.0, 1.0));
+      }
+      #include <opaque_fragment>`);
+  };
+  mat.customProgramCacheKey = () => 'dealerRim' + (prevKey ? prevKey() : '');
+  return mat;
+}
+
+// 어깨 접힘 줄이기: 이 모델은 위팔 비틀림 뼈가 없고 어깨 피부가 쇄골·위팔 두 뼈에 거의 반반 끊어져 붙어 있어서,
+// 팔을 앞으로 뻗으면(바인드 자세는 팔을 옆으로 편 T자) 어깨 위·앞이 각지게 꺾이고 접힌 자국이 남음.
+// 위팔 관절 둘레(반지름 r0까지 다, r1에서 0)의 뼈 가중치를 이웃 점과 여러 번 섞어 경계를 넓게 풀어 줌 (한 번만 계산, 같은 몸이라 10명이 같이 씀)
+const smoothCache = new Map();
+export const SHOULDER = { r0: 7, r1: 13, iters: 8, a: 0.55, t0: 2.5, t1: 11.5, maxPush: 1.2 };
+function smoothShoulders(mesh) {
+  const g0 = mesh.geometry, pos = g0.attributes.position, si0 = g0.attributes.skinIndex, sw0 = g0.attributes.skinWeight;
+  const bones = mesh.skeleton.bones, n = pos.count;
+  const key = n + ':' + bones.length;
+  let res = smoothCache.get(key);
+  if (!res) {
+    const joint = S => { const k = bones.findIndex(b => b.name.endsWith(`${S}_UpperArm`)); return k < 0 ? null : new THREE.Vector3().setFromMatrixPosition(mesh.skeleton.boneInverses[k].clone().invert()); };
+    const J = ['L', 'R'].map(joint).filter(Boolean);
+    if (!J.length) return;
+    // 같은 자리 점끼리 묶기 (UV 이음새로 나뉜 점)
+    const wid = new Int32Array(n), keyOf = i => `${Math.round(pos.getX(i) * 100)},${Math.round(pos.getY(i) * 100)},${Math.round(pos.getZ(i) * 100)}`, ids = new Map();
+    for (let i = 0; i < n; i++) { const k = keyOf(i); let w = ids.get(k); if (w === undefined) { w = ids.size; ids.set(k, w); } wid[i] = w; }
+    // P: 메시 자체 좌표(평활은 여기서), Bp: 뼈 바인드 좌표(관절까지 거리는 여기서). FBX 메시는 Z가 위라 bindMatrix로 돌려야 뼈와 맞음
+    const m = ids.size, fall = new Float32Array(m), P = new Float32Array(m * 3), Bp = new Float32Array(m * 3), tv = new THREE.Vector3();
+    for (let i = 0; i < n; i++) {
+      const w = wid[i]; P[w * 3] = pos.getX(i); P[w * 3 + 1] = pos.getY(i); P[w * 3 + 2] = pos.getZ(i);
+      tv.fromBufferAttribute(pos, i).applyMatrix4(mesh.bindMatrix); Bp[w * 3] = tv.x; Bp[w * 3 + 1] = tv.y; Bp[w * 3 + 2] = tv.z;
+    }
+    const dist = (w, j) => Math.hypot(Bp[w * 3] - j.x, Bp[w * 3 + 1] - j.y, Bp[w * 3 + 2] - j.z);
+    for (let w = 0; w < m; w++) {
+      let f = 0;
+      for (const j of J) { const d = dist(w, j); f = Math.max(f, d <= SHOULDER.r0 ? 1 : d >= SHOULDER.r1 ? 0 : 1 - (d - SHOULDER.r0) / (SHOULDER.r1 - SHOULDER.r0)); }
+      fall[w] = f;
+    }
+    // 가중치: 묶은 점마다 뼈 → 값 (바꾸는 건 어깨 둘레 점만, 바깥 점은 이웃 값으로만 씀)
+    const W = new Array(m).fill(null);
+    for (let i = 0; i < n; i++) {
+      const w = wid[i]; if (W[w]) continue;
+      const o = new Map(); for (let j = 0; j < 4; j++) { const v = sw0.getComponent(i, j); if (v > 0) o.set(si0.getComponent(i, j), (o.get(si0.getComponent(i, j)) || 0) + v); }
+      W[w] = o;
+    }
+    const nb = Array.from({ length: m }, () => new Set()), idx = g0.index ? g0.index.array : null, cnt = idx ? idx.length : n;
+    for (let t = 0; t < cnt; t += 3) {
+      const a = wid[idx ? idx[t] : t], b = wid[idx ? idx[t + 1] : t + 1], c = wid[idx ? idx[t + 2] : t + 2];
+      if (fall[a] <= 0 && fall[b] <= 0 && fall[c] <= 0) continue;
+      nb[a].add(b); nb[a].add(c); nb[b].add(a); nb[b].add(c); nb[c].add(a); nb[c].add(b);
+    }
+    const act = []; for (let w = 0; w < m; w++) if (fall[w] > 0 && nb[w].size) act.push(w);
+    for (let it = 0; it < SHOULDER.iters; it++) {
+      const next = new Map();
+      for (const w of act) {
+        const acc = new Map();
+        for (const q of nb[w]) for (const [b, v] of W[q]) acc.set(b, (acc.get(b) || 0) + v / nb[w].size);
+        const a = SHOULDER.a * fall[w], o = new Map();
+        for (const [b, v] of W[w]) o.set(b, v * (1 - a));
+        for (const [b, v] of acc) o.set(b, (o.get(b) || 0) + v * a);
+        next.set(w, o);
+      }
+      for (const [w, o] of next) W[w] = o;
+    }
+    // 위팔 띠의 모양도 고름: 원래 모델은 반팔 티셔츠였던 몸이라 위팔 위쪽 1/4쯤(관절에서 5~8cm)에 둘레가 0.5~1cm 안으로 꺾인 고리가 있음
+    // → 딜러 옷(민소매·오프숄더·긴소매)에서는 그게 팔에 접힌 자국처럼 보임. 팔 축 기준으로 같은 방향의 위(t0)·아래(t1) 둘레를 이어
+    // 그보다 안으로 들어간 점만 밖으로 채워 줌 (안으로는 절대 안 밈, 위팔에 주로 붙은 점만)
+    const mv = new Float32Array(m * 3), bandV = [];
+    const inv = mesh.bindMatrix.clone().invert(), SEC = 8, { t0, t1 } = SHOULDER;
+    for (const S of ['L', 'R']) {
+      const k0 = bones.findIndex(b => b.name.endsWith(`${S}_UpperArm`)), k1 = bones.findIndex(b => b.name.endsWith(`${S}_Forearm`));
+      if (k0 < 0 || k1 < 0) continue;
+      const Jp = new THREE.Vector3().setFromMatrixPosition(mesh.skeleton.boneInverses[k0].clone().invert());
+      const ax = new THREE.Vector3().setFromMatrixPosition(mesh.skeleton.boneInverses[k1].clone().invert()).sub(Jp).normalize();
+      const u1 = new THREE.Vector3(0, 1, 0).addScaledVector(ax, -ax.y).normalize(), u2 = ax.clone().cross(u1);
+      const cyl = new Array(m), ring = { lo: new Float32Array(SEC), hi: new Float32Array(SEC), nl: new Float32Array(SEC), nh: new Float32Array(SEC) };
+      for (let w = 0; w < m; w++) {
+        let u = 0; for (const [b, v] of W[w]) if (bones[b].name.endsWith(`${S}_UpperArm`)) u += v;
+        if (u < 0.3) continue;
+        tv.set(Bp[w * 3] - Jp.x, Bp[w * 3 + 1] - Jp.y, Bp[w * 3 + 2] - Jp.z);
+        const t = tv.dot(ax); tv.addScaledVector(ax, -t); const r = tv.length();
+        if (t < t0 - 1.5 || t > t1 + 1.5 || r > 9) continue;
+        const th = Math.atan2(tv.dot(u2), tv.dot(u1)), s = ((Math.round(th / (2 * Math.PI) * SEC) % SEC) + SEC) % SEC;
+        cyl[w] = { t, r, s, u };
+        if (Math.abs(t - t0) < 1.5) { ring.lo[s] += r; ring.nl[s]++; }
+        if (Math.abs(t - t1) < 1.5) { ring.hi[s] += r; ring.nh[s]++; }
+      }
+      for (let w = 0; w < m; w++) {
+        const c = cyl[w]; if (!c || c.t <= t0 || c.t >= t1 || !ring.nl[c.s] || !ring.nh[c.s]) continue;
+        const f = (c.t - t0) / (t1 - t0), want = (ring.lo[c.s] / ring.nl[c.s]) * (1 - f) + (ring.hi[c.s] / ring.nh[c.s]) * f;
+        const push = Math.min(SHOULDER.maxPush, want - c.r) * Math.min(1, (c.u - 0.3) / 0.3);
+        if (push <= 0.02) continue;
+        tv.set(Bp[w * 3] - Jp.x, Bp[w * 3 + 1] - Jp.y, Bp[w * 3 + 2] - Jp.z); const t = tv.dot(ax); tv.addScaledVector(ax, -t).normalize();
+        const q = new THREE.Vector3(Bp[w * 3], Bp[w * 3 + 1], Bp[w * 3 + 2]).addScaledVector(tv, push).applyMatrix4(inv);
+        mv[w * 3] = q.x - P[w * 3]; mv[w * 3 + 1] = q.y - P[w * 3 + 1]; mv[w * 3 + 2] = q.z - P[w * 3 + 2];
+        bandV.push(w);
+      }
+    }
+    // 법선은 옮긴 점과 그 이웃 한 겹까지 다시 (이웃 점 법선에 남은 옛 턱 그늘이 줄처럼 보이지 않게)
+    const band = new Set(bandV), nset = new Set(bandV);
+    for (let t = 0; t < cnt; t += 3) {
+      const tri = [wid[idx ? idx[t] : t], wid[idx ? idx[t + 1] : t + 1], wid[idx ? idx[t + 2] : t + 2]];
+      if (tri.some(w => band.has(w))) tri.forEach(w => nset.add(w));
+    }
+    res = { wid, act: new Set(act), W, mv, band, nset };
+    smoothCache.set(key, res);
+  }
+  const si = si0.clone(), sw = sw0.clone();
+  for (let i = 0; i < n; i++) {
+    const w = res.wid[i]; if (!res.act.has(w)) continue;
+    const top = [...res.W[w]].sort((x, y) => y[1] - x[1]).slice(0, 4), tot = top.reduce((s, x) => s + x[1], 0) || 1;
+    for (let j = 0; j < 4; j++) { si.setComponent(i, j, top[j] ? top[j][0] : 0); sw.setComponent(i, j, top[j] ? top[j][1] / tot : 0); }
+  }
+  const g = mesh.geometry = g0.clone();
+  g.setAttribute('skinIndex', si); g.setAttribute('skinWeight', sw);
+  if (res.band.size) { // 옮긴 점의 법선은 같은 자리 점끼리 면 법선을 모아 다시 (UV 이음새에 선이 생기지 않게 옮긴 곳만)
+    const p = g.attributes.position, nr = g.attributes.normal, ix = g.index ? g.index.array : null, cn = ix ? ix.length : n;
+    for (let i = 0; i < n; i++) { const w = res.wid[i]; if (res.band.has(w)) p.setXYZ(i, p.getX(i) + res.mv[w * 3], p.getY(i) + res.mv[w * 3 + 1], p.getZ(i) + res.mv[w * 3 + 2]); }
+    if (nr) {
+      const acc = new Map(), A = new THREE.Vector3(), Bv = new THREE.Vector3(), Cv = new THREE.Vector3();
+      for (let t = 0; t < cn; t += 3) {
+        const a = ix ? ix[t] : t, b = ix ? ix[t + 1] : t + 1, c = ix ? ix[t + 2] : t + 2;
+        const wa = res.wid[a], wb = res.wid[b], wc = res.wid[c];
+        if (!res.nset.has(wa) && !res.nset.has(wb) && !res.nset.has(wc)) continue;
+        A.fromBufferAttribute(p, a); Bv.fromBufferAttribute(p, b).sub(A); Cv.fromBufferAttribute(p, c).sub(A); Bv.cross(Cv);
+        for (const w of [wa, wb, wc]) { const o = acc.get(w) || [0, 0, 0]; o[0] += Bv.x; o[1] += Bv.y; o[2] += Bv.z; acc.set(w, o); }
+      }
+      for (let i = 0; i < n; i++) {
+        const w = res.wid[i]; if (!res.nset.has(w)) continue;
+        const o = acc.get(w), l = Math.hypot(...o) || 1;
+        nr.setXYZ(i, o[0] / l, o[1] / l, o[2] / l);
+      }
+      nr.needsUpdate = true;
+    }
+    p.needsUpdate = true; g.computeBoundingSphere();
+  }
+}
+
 // 앉으면 허벅지를 따라 앞으로 눕는 퍼진 치마 앞자락이 위로 솟아 테이블 펠트를 뚫음 → 테이블 밑(딜러 자리 파임 원 바깥)에서는 높이를 테이블 아래로 눌러 둠
 // clip: x,z = 파임 원 중심, y = 반지름, w = 누를 높이 (99면 끔). 월드가 매 프레임 앉아 있을 때만 켬
 function clipUnderTable(mat, clip) {
-  mat.onBeforeCompile = sh => {
+  const prev = mat.onBeforeCompile, prevKey = mat.customProgramCacheKey?.bind(mat), own = prev && prev !== THREE.Material.prototype.onBeforeCompile;
+  mat.onBeforeCompile = (sh, r) => {
+    if (own) prev(sh, r); // 가장자리 빛(rim)처럼 먼저 붙은 수정도 그대로
     sh.uniforms.uClip = clip;
     sh.vertexShader = 'uniform vec4 uClip;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
       {
@@ -127,7 +282,7 @@ function clipUnderTable(mat, clip) {
         }
       }`);
   };
-  mat.customProgramCacheKey = () => 'clipUnderTable';
+  mat.customProgramCacheKey = () => 'clipUnderTable' + (own && prevKey ? prevKey() : '');
   return mat;
 }
 
@@ -142,6 +297,7 @@ export function dressDealer(body, assets) {
     m.material = Array.isArray(m.material) ? m.material.map(pick) : pick(m.material);
   });
   if (!base) return body;
+  smoothShoulders(base);
   if (M.eye) splitEyes(base, M.head, M.eye);
   const hairMesh = assets.hairMesh && donorHair(base, assets.hairMesh, M.hair);
   if (hairMesh) { // 원래 머리카락(재질 묶음)은 숨기고 고른 머리를 같은 뼈에 붙임
