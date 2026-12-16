@@ -224,7 +224,13 @@ function smoothShoulders(mesh) {
         bandV.push(w);
       }
     }
-    res = { wid, act: new Set(act), W, mv, band: new Set(bandV) };
+    // 법선은 옮긴 점과 그 이웃 한 겹까지 다시 (이웃 점 법선에 남은 옛 턱 그늘이 줄처럼 보이지 않게)
+    const band = new Set(bandV), nset = new Set(bandV);
+    for (let t = 0; t < cnt; t += 3) {
+      const tri = [wid[idx ? idx[t] : t], wid[idx ? idx[t + 1] : t + 1], wid[idx ? idx[t + 2] : t + 2]];
+      if (tri.some(w => band.has(w))) tri.forEach(w => nset.add(w));
+    }
+    res = { wid, act: new Set(act), W, mv, band, nset };
     smoothCache.set(key, res);
   }
   const si = si0.clone(), sw = sw0.clone();
@@ -243,12 +249,12 @@ function smoothShoulders(mesh) {
       for (let t = 0; t < cn; t += 3) {
         const a = ix ? ix[t] : t, b = ix ? ix[t + 1] : t + 1, c = ix ? ix[t + 2] : t + 2;
         const wa = res.wid[a], wb = res.wid[b], wc = res.wid[c];
-        if (!res.band.has(wa) && !res.band.has(wb) && !res.band.has(wc)) continue;
+        if (!res.nset.has(wa) && !res.nset.has(wb) && !res.nset.has(wc)) continue;
         A.fromBufferAttribute(p, a); Bv.fromBufferAttribute(p, b).sub(A); Cv.fromBufferAttribute(p, c).sub(A); Bv.cross(Cv);
         for (const w of [wa, wb, wc]) { const o = acc.get(w) || [0, 0, 0]; o[0] += Bv.x; o[1] += Bv.y; o[2] += Bv.z; acc.set(w, o); }
       }
       for (let i = 0; i < n; i++) {
-        const w = res.wid[i]; if (!res.band.has(w)) continue;
+        const w = res.wid[i]; if (!res.nset.has(w)) continue;
         const o = acc.get(w), l = Math.hypot(...o) || 1;
         nr.setXYZ(i, o[0] / l, o[1] / l, o[2] / l);
       }
