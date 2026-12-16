@@ -7,6 +7,11 @@ name: 설치 파일 Releases 에 올리기
 
 on:
   workflow_dispatch:
+    inputs:
+      skip_net_check:
+        description: 인터넷 링크가 밖에서 열리는지 확인만 이번에 건너뛰기 (Cloudflare 임시 주소가 한동안 안 찾아질 때)
+        type: boolean
+        default: false
   push:
     branches: [main]
 
@@ -44,6 +49,7 @@ jobs:
     uses: ./.github/workflows/desktop-app.yml
     with:
       version: ${{ needs.version.outputs.version }}
+      skip_net_check: ${{ inputs.skip_net_check == true }}
 
   android:
     needs: version
@@ -91,6 +97,7 @@ jobs:
         env:
           VERSION: ${{ needs.version.outputs.version }}
           SIGNED: ${{ needs.android.outputs.signed }}
+          SKIP_NET: ${{ inputs.skip_net_check == true }}
         run: |
           when=$(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M')
           short=${GITHUB_SHA::7}
@@ -116,6 +123,9 @@ jobs:
               echo "- **안드로이드**: 서명이 고정돼 있어서 새 APK 를 예전 앱 위에 그대로 깔면 업데이트돼요. 버전 1.0.0 앱(고정 서명 전)만 한 번 지우고 깔아 주세요."
             else
               echo "- **안드로이드**: 시험판 서명이라 만들 때마다 서명이 바뀌어요. 새 APK 가 \"앱이 설치되지 않음\"으로 나오면 예전 홀덤 나잇 앱을 지우고 깔아 주세요."
+            fi
+            if [ "$SKIP_NET" = true ]; then
+              echo "- **참고**: 이번 PC 설치 파일은 인터넷 링크가 밖에서 열리는지 확인을 건너뛰고 올렸어요 (Cloudflare 임시 주소 확인이 계속 실패해서). 앱 화면·링크 만들기·종료 확인은 통과했어요."
             fi
           } > notes.md
           cat notes.md

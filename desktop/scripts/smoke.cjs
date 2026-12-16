@@ -17,6 +17,10 @@ const BIN = process.env.HN_CLOUDFLARED || path.join(ROOT, 'desktop', 'bin', `${O
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let failed = 0;
 const ok = (c, m) => { console.log(`  ${c ? 'ok  ' : 'FAIL'} ${m}`); if (!c) failed++; };
+// SMOKE_SKIP_NET=1: 인터넷 링크가 밖에서 실제로 열리는지(주소 찾기·접속)만 건너뜀. Cloudflare 임시 주소가 한동안 안 찾아질 때
+//   수동 실행(설치 파일 Releases 에 올리기 → skip_net_check)으로만 켬. 링크 만들기·앱 화면·종료 확인은 그대로 함
+const SKIP_NET = !!process.env.SMOKE_SKIP_NET;
+const netOk = (c, m) => SKIP_NET ? console.log(`  skip ${m} (${c ? '통과' : '실패'}, 이번엔 건너뜀)`) : ok(c, m);
 
 function running(name) {
   try {
@@ -37,14 +41,14 @@ async function tunnelOnly() {
   const started = Date.now();
   // 새 주소가 DNS 에 퍼지는 데 40초 넘게 걸리기도 함: 앱처럼 주소를 먼저 알리고(slow) 그 뒤 열리면 slow 를 지움 → 그때까지 기다림
   let first = null;
-  const st = await new Promise(res => { t.on('state', s => { if (s.state === 'ready' && !first) first = s; if ((s.state === 'ready' && !s.slow) || s.state === 'failed') res(s); }); t.start(); setTimeout(() => res(t.info()), 360000); });
+  const st = await new Promise(res => { t.on('state', s => { if (s.state === 'ready' && !first) first = s; if ((s.state === 'ready' && (!s.slow || SKIP_NET)) || s.state === 'failed') res(s); }); t.start(); setTimeout(() => res(t.info()), 360000); });
   ok(st.state === 'ready', `인터넷 링크 열림: ${st.url || st.error} (${((Date.now() - started) / 1000).toFixed(1)}초${first?.slow ? ', 처음엔 확인이 늦음' : ''})`);
-  ok(!st.slow, '링크로 실제 게임 화면이 열리는 것까지 확인됨');
+  netOk(!st.slow, '링크로 실제 게임 화면이 열리는 것까지 확인됨');
   if (st.state === 'ready') {
     const a = await httpsGet(st.url + '/');
-    ok(a.status === 200 && /Hold.?em Night/.test(a.body), `링크 첫 화면이 게임 (${a.status || a.error})`);
+    netOk(a.status === 200 && /Hold.?em Night/.test(a.body), `링크 첫 화면이 게임 (${a.status || a.error})`);
     const b = await httpsGet(st.url + '/socket.io/?EIO=4&transport=polling');
-    ok(b.status === 200, `실시간 연결(socket.io) 응답 ${b.status || b.error}`);
+    netOk(b.status === 200, `실시간 연결(socket.io) 응답 ${b.status || b.error}`);
   }
   t.stop();
   await sleep(3000);
@@ -81,10 +85,10 @@ async function appRun(exe) {
   ok(base?.secure && base?.lobby, `첫 화면(로비) 표시, 보안 연결로 인정됨 (${base?.url})`);
   let net = '';
   // 확인이 늦으면(늦었어요) 앱이 계속 확인하다 열리면 표시를 지움 → 그때까지 기다림
-  for (let i = 0; i < 420; i++) { net = await c.evalp(`document.querySelector('#hostNet').innerText`) || ''; if ((/준비됨/.test(net) && !/늦었어요/.test(net)) || /못 만들었어요/.test(net)) break; await sleep(1000); }
+  for (let i = 0; i < 420; i++) { net = await c.evalp(`document.querySelector('#hostNet').innerText`) || ''; if ((/준비됨/.test(net) && (!/늦었어요/.test(net) || SKIP_NET)) || /못 만들었어요/.test(net)) break; await sleep(1000); }
   console.log('    ' + net.replace(/\n/g, ' | '));
   ok(/준비됨/.test(net), '로비에 인터넷 링크 준비됨 표시');
-  ok(!/늦었어요/.test(net), '링크로 게임이 열리는 것까지 확인됨');
+  netOk(!/늦었어요/.test(net), '링크로 게임이 열리는 것까지 확인됨');
   const desk = await c.evalp(`({ home: !document.querySelector('#homeBox').classList.contains('hidden'), rows: document.querySelector('#hostNet').innerText })`);
   ok(desk?.home, "로비 맨 위에 '집 서버로 들어가기' 칸");
   ok(/상시 서버/.test(desk?.rows || '') && /주소 알림판/.test(desk?.rows || ''), "방장 서버 칸에 '이 PC를 상시 서버로'·주소 알림판 연결");
@@ -100,7 +104,8 @@ async function appRun(exe) {
   ok(inv?.qr, '초대 QR 표시');
   await c.shot('2-invite.png');
   // 친구 폰처럼 인터넷 링크로 들어가 보기
-  if (/^https:/.test(inv?.link || '')) {
+  if (SKIP_NET) console.log('  skip 인터넷 링크로 들어가기 (이번엔 건너뜀)');
+  else if (/^https:/.test(inv?.link || '')) {
     // 공용 DNS 서버마다 새 주소가 퍼지는 때가 달라서, 앱이 확인한 뒤에도 잠깐 '없는 주소'가 나올 수 있음 → 이름을 못 찾을 때만 90초까지 다시
     let r, tries = 0;
     for (const t0 = Date.now(); ; ) { r = await httpsGet(inv.link.split('#')[0]); tries++; if (r.status || !/ENOTFOUND|EAI_AGAIN/.test(r.error || '') || Date.now() - t0 > 90000) break; await sleep(5000); }

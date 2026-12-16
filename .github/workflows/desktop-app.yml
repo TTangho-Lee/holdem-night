@@ -4,12 +4,21 @@ name: PC 앱 설치 파일
 
 on:
   workflow_dispatch:
+    inputs:
+      skip_net_check:
+        description: 인터넷 링크가 밖에서 열리는지 확인만 건너뛰기
+        type: boolean
+        default: false
   workflow_call:   # main 에 합칠 때 release.yml 이 불러서 Releases 에 올림
     inputs:
       version:
         description: 앱 버전 (비우면 package.json 그대로)
         type: string
         default: ''
+      skip_net_check:
+        description: 인터넷 링크가 밖에서 열리는지 확인만 건너뛰기 (수동 실행에서만 켬)
+        type: boolean
+        default: false
   push:
     branches: [desktop-app]
     tags: ['v*']
@@ -57,6 +66,8 @@ jobs:
       - name: 진짜 인터넷 링크 + 설치된 앱 확인
         run: node desktop/scripts/smoke.cjs "$env:APP_EXE"
         shell: pwsh
+        env:
+          SMOKE_SKIP_NET: ${{ inputs.skip_net_check && '1' || '' }}
       - name: 링크 주소(holdemnight://) 등록 확인
         shell: pwsh
         run: |
@@ -101,6 +112,8 @@ jobs:
         run: plutil -p "dist/app/mac-arm64/Hold'em Night.app/Contents/Info.plist" | grep -A10 CFBundleURLTypes | grep holdemnight
       - name: 진짜 인터넷 링크 + 앱 확인
         run: node desktop/scripts/smoke.cjs "dist/app/mac-arm64/Hold'em Night.app/Contents/MacOS/Hold'em Night"
+        env:
+          SMOKE_SKIP_NET: ${{ inputs.skip_net_check && '1' || '' }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
