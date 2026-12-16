@@ -359,7 +359,7 @@ export class Character {
       // 딜러는 가만히 굳어 있지 않게 천천히 테이블을 둘러보고 몸무게를 옮김
       headYaw: this.look.yaw + (this.baseYaw || 0) + (this.dealer ? dSway + (at ? at.yaw * aw : 0) : this.isSelf ? 0 : 0.14 * Math.sin(t * 0.17 + this.seed)),
       headRoll: Math.sin(t * 0.5 + this.seed) * 0.03,
-      eyeYaw: this.gaze.yaw + (at ? at.eyeYaw * aw : 0), eyePitch: this.gaze.pitch,
+      eyeYaw: this.gaze.yaw + (at ? at.eyeYaw * aw : 0) + (this.sac?.yaw || 0), eyePitch: this.gaze.pitch + (this.sac?.pitch || 0),
       rH: this.rest.r.clone().add(v3(sway, Math.max(0, Math.sin(t * 0.29 + this.seed)) * 0.012, Math.sin(t * 0.47 + this.seed) * 0.01)),
       lH: this.rest.l.clone().add(v3(-sway, Math.max(0, Math.sin(t * 0.31 + this.seed * 1.7)) * 0.012, Math.sin(t * 0.41 + this.seed * 2) * 0.01)),
       rPitch: 0, lPitch: this.dealer ? -0.15 : 0, rRoll: 0, lRoll: this.dealer ? (this.deckRoll ?? 2.6) * (1 - (this.noDeck || 0)) + 0.4 * (this.noDeck || 0) : 0, // 딜러 왼손: 손바닥을 위로 돌려 덱을 받치고 손가락이 덱 옆을 감쌈 // 딜러 왼손은 덱을 쥐도록 손바닥을 안쪽·위로
@@ -412,9 +412,11 @@ export class Character {
     if (!this.faceW) {
       // 딜러: 웹캠이 없으니 늘 살짝 웃는 얼굴에 몇 초마다 눈을 깜빡임 (실사·도형 둘 다)
       if (this.dealer) {
+        // 깜빡임: 2~5초마다, 가끔(15%) 두 번 연달아. 시선을 크게 옮길 때도 같이 깜빡이는 일이 많음(updateEyes)
+        // 감는 쪽이 뜨는 쪽보다 빠름 (0.06초에 감고 0.12초에 뜸)
         this.dBlink = (this.dBlink ?? 3) - dt;
-        if (this.dBlink < -0.16) this.dBlink = 2.2 + Math.random() * 3.5;
-        const b = this.dBlink < 0 ? Math.sin(Math.PI * Math.min(1, -this.dBlink / 0.16)) : 0;
+        if (this.dBlink < -0.18) this.dBlink = Math.random() < 0.15 ? 0.12 : 2 + Math.random() * 3;
+        const e = -this.dBlink, b = e <= 0 ? 0 : e < 0.06 ? Math.sin(Math.PI / 2 * e / 0.06) : Math.cos(Math.PI / 2 * Math.min(1, (e - 0.06) / 0.12));
         const o = this.face || {};
         o.jaw = 0; o.frown = 0; o.pucker = 0; o.brow = 0.08; o.smile = 0.42 + 0.08 * Math.sin(t * 0.4); o.blinkL = b; o.blinkR = b;
         this.face = o; return;
@@ -424,6 +426,22 @@ export class Character {
     const src = this.faceLast, w = this.faceW, o = this.face || {};
     for (const key of FACE_KEYS) o[key] = (src[key] || 0) * w;
     this.face = o;
+  }
+
+  // 딜러 눈동자: 사람 눈은 가만히 한 점에 박혀 있지 않고 0.6~2.5초마다 짧게 툭 옮겨 봄(시선 도약, 0.05초쯤).
+  // 한 사람을 볼 때는 그 얼굴 안(눈·입)에서 작게, 쉴 때는 테이블 여기저기를 조금 더 크게. 크게 옮길 때는 30% 확률로 같이 깜빡임
+  updateEyes(dt) {
+    const S = this.sac ||= { yaw: 0, pitch: 0, ty: 0, tp: 0, next: 1 };
+    S.next -= dt;
+    if (S.next <= 0) {
+      const aw = this.attendW || 0, R = 0.13 - 0.08 * aw;
+      const ny = (Math.random() * 2 - 1) * R, np = (Math.random() * 2 - 1) * R * 0.45 + 0.01;
+      if (Math.abs(ny - S.ty) > 0.08 && Math.random() < 0.3 && (this.dBlink ?? 9) > 0.3) this.dBlink = 0;
+      S.ty = Math.random() < 0.35 ? 0 : ny; S.tp = np; // 가운데(정면)로 돌아오는 일이 잦음
+      S.next = 0.6 + Math.random() * 1.9;
+    }
+    const k = 1 - Math.exp(-dt * 45); // 도약은 빠르게
+    S.yaw += (S.ty - S.yaw) * k; S.pitch += (S.tp - S.pitch) * k;
   }
 
   // 도형 얼굴(화질 낮음): 입꼬리·입 벌림·오므림·눈썹
@@ -465,6 +483,7 @@ export class Character {
       if (v) { this.look.yaw = v.yaw; this.look.pitch = v.pitch; this.gaze.yaw = v.eyeYaw; this.gaze.pitch = v.eyePitch; }
     }
     this.updateFace(dt, t);
+    if (this.dealer) this.updateEyes(dt);
     if (this.dealer) this.attendW = Math.max(0, Math.min(1, (this.attendW || 0) + (this.attendLook && this.attendOn ? dt * 2.2 : -dt * 1.5)));
     const P = this.idlePose(t);
     const H = this.held;
