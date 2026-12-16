@@ -49,8 +49,27 @@ def stylized(src):
         STY[src] = f'/tmp/_sty_{len(STY)}.jpg'
         os.system(f'python3 -I {STY_PY} {src} {STY[src]}')
     return STY[src]
+BODY_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bodysty.py')
+NECK_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'neckmatch.py')
+CUR_N = 0
+def body_styled(src, part):
+    # 몸·치마·모자도 얼굴과 같은 그림체로 (bodysty.py: 옷감마다 한 톤 + 무늬·레이스·털 결만 사진에서, 피부는 bodysty.json 의 목 색)
+    key = (src, part, CUR_N)
+    if key not in STY:
+        STY[key] = f'/tmp/_sty_{len(STY)}.jpg'
+        os.system(f'python3 -I {BODY_PY} {CUR_N} {part} {src} {STY[key]} > /dev/null')
+    return STY[key]
+def neck_matched(src):
+    # 얼굴 아래 목 색을 몸 피부색으로 이어 줌 (neckmatch.py), 대체 얼굴·연예인 얼굴 둘 다
+    key = (src, 'neck', CUR_N)
+    if key not in STY:
+        STY[key] = f'/tmp/_sty_{len(STY)}.jpg'
+        os.system(f'python3 -I {NECK_PY} {CUR_N} {src} {STY[key]}')
+    return STY[key]
 def save(src, dst, size, q=86):
-    if '/head' in dst: src = stylized(src)
+    part = os.path.basename(dst).split('.')[0].split('_')[0]
+    if part == 'head': src = neck_matched(stylized(src))
+    if part in ('body', 'skirt', 'hat'): src = body_styled(src, part)
     im = cv2.imread(src, cv2.IMREAD_UNCHANGED)
     if '/head' in dst: im = eye_ao(im)
     if '/opacity' in dst: im = no_lower_lash(im)
@@ -59,6 +78,7 @@ def save(src, dst, size, q=86):
     else: cv2.imwrite(dst, im, [cv2.IMWRITE_JPEG_QUALITY, q])
 for n in range(1, 11):
     o, d, pk = f'/home/user/dz/out/{n}', f'{REPO}/d{n}', f'{PACK}/d{n}'
+    CUR_N = n
     os.makedirs(d, exist_ok=True); os.makedirs(pk, exist_ok=True)
     sh = json.load(open(f'/home/user/dz/in/{n}/shape.json'))
     hf = HAIR[n - 1]; CUR_HAIR = hf
