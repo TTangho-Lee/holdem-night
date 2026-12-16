@@ -109,7 +109,7 @@ function realBody(base, R) {
   const byName = {}; base.skeleton.bones.forEach((b, i) => { byName[b.name] = i; });
   const idx = R.bones.map(n => byName[n] ?? byName.Bip01_Head);
   const bones = idx.map(i => base.skeleton.bones[i]), inv = idx.map(i => base.skeleton.boneInverses[i].clone());
-  const m = new THREE.SkinnedMesh(R.g, realSkin(R.skin));
+  const m = new THREE.SkinnedMesh(R.g, rim(realSkin(R.skin)));
   m.bind(new THREE.Skeleton(bones, inv), new THREE.Matrix4());
   m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
   return m;
