@@ -41,7 +41,16 @@ def no_lower_lash(im):
     for u0, u1, v0, v1 in LOWER_LASH.get(CUR_HAIR, []):
         im[int(v0 * S):int(v1 * S), int(u0 * S):int(u1 * S), 3] = 0
     return im
+STY = {}
+STY_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'stylize.py')
+def stylized(src):
+    # 얼굴 텍스처는 게임 그림체로 다시 칠한 것을 씀 (stylize.py: 피부 한 톤, 눈썹·눈매·입술·콧구멍·점만 사진에서)
+    if src not in STY:
+        STY[src] = f'/tmp/_sty_{len(STY)}.jpg'
+        os.system(f'python3 -I {STY_PY} {src} {STY[src]}')
+    return STY[src]
 def save(src, dst, size, q=86):
+    if '/head' in dst: src = stylized(src)
     im = cv2.imread(src, cv2.IMREAD_UNCHANGED)
     if '/head' in dst: im = eye_ao(im)
     if '/opacity' in dst: im = no_lower_lash(im)
