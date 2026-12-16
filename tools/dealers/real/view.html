@@ -1,0 +1,28 @@
+<!doctype html><html><body style="margin:0">
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+const R = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); document.body.appendChild(R.domElement);
+R.outputColorSpace = THREE.SRGBColorSpace;
+const d64 = (s, T) => { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return new T(u.buffer); };
+const tl = new THREE.TextureLoader();
+window.show = async (o) => {
+  R.setSize(o.w || 800, o.h || 800);
+  const sc = new THREE.Scene(); sc.background = new THREE.Color(o.bg ?? 0x606060);
+  sc.add(new THREE.HemisphereLight(0xffffff, 0x404040, 1.2)); const dl = new THREE.DirectionalLight(0xffffff, 2.0); dl.position.set(1, 2, 3); sc.add(dl);
+  const dl2 = new THREE.DirectionalLight(0xffffff, 0.6); dl2.position.set(-2, 0.5, -1); sc.add(dl2);
+  for (const m of o.meshes) {
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(d64(m.pos, Float32Array), 3));
+    if (m.idx) g.setIndex(new THREE.BufferAttribute(d64(m.idx, Uint32Array), 1));
+    if (m.uv) g.setAttribute('uv', new THREE.BufferAttribute(d64(m.uv, Float32Array), 2));
+    g.computeVertexNormals();
+    let map = null; if (m.tex) { map = await tl.loadAsync(m.tex); map.colorSpace = THREE.SRGBColorSpace; map.flipY = m.flipY ?? true; }
+    const mat = m.wire ? new THREE.MeshBasicMaterial({ color: m.color || 0xff0000, wireframe: true }) : new THREE.MeshStandardMaterial({ color: map ? 0xffffff : (m.color ?? 0xcccccc), map, roughness: 0.7, side: THREE.DoubleSide, transparent: m.opacity < 1, opacity: m.opacity ?? 1 });
+    sc.add(new THREE.Mesh(g, mat));
+  }
+  const out = [];
+  for (const c of o.cams) { const cam = new THREE.PerspectiveCamera(c.fov || 30, (o.w || 800) / (o.h || 800), 1, 2000); cam.position.fromArray(c.pos); cam.lookAt(...c.at); R.render(sc, cam); out.push(R.domElement.toDataURL('image/png')); }
+  return out;
+};
+window.ready = true;
+</script></body></html>

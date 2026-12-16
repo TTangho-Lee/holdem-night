@@ -1,0 +1,23 @@
+<!doctype html><html><body>
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+const b64 = a => { const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+window.dump = async (dir) => {
+  const L = new FBXLoader(); L.manager.setURLModifier(u => (/\.(tga|png|jpe?g)$/i.test(u) ? 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' : u));
+  const obj = await L.loadAsync(dir + 'model.fbx'); obj.updateMatrixWorld(true);
+  const meshes = []; obj.traverse(m => { if (m.isSkinnedMesh) meshes.push(m); });
+  const mesh = meshes[0], sk = mesh.skeleton, g = mesh.geometry;
+  const bones = sk.bones.map((b, i) => ({ name: b.name, parent: b.parent && b.parent.isBone ? b.parent.name : null, world: Array.from(b.matrixWorld.elements), inv: Array.from(sk.boneInverses[i].elements) }));
+  const allBones = []; obj.traverse(o => { if (o.isBone) allBones.push({ name: o.name, parent: o.parent && o.parent.isBone ? o.parent.name : null, world: Array.from(o.matrixWorld.elements), local: [o.position.toArray(), o.quaternion.toArray(), o.scale.toArray()] }); });
+  const A = g.attributes;
+  // positions in world (bind) space
+  const n = A.position.count, P = new Float32Array(n * 3), N = new Float32Array(n * 3), v = new THREE.Vector3(), nm = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
+  for (let i = 0; i < n; i++) { v.fromBufferAttribute(A.position, i).applyMatrix4(mesh.matrixWorld); P.set([v.x, v.y, v.z], i * 3); v.fromBufferAttribute(A.normal, i).applyMatrix3(nm).normalize(); N.set([v.x, v.y, v.z], i * 3); }
+  const mats = [mesh.material].flat().map(m => m.name);
+  return { meshCount: meshes.length, mats, groups: g.groups, bones, allBones, objWorld: Array.from(obj.matrixWorld.elements), meshWorld: Array.from(mesh.matrixWorld.elements), bind: Array.from(mesh.bindMatrix.elements),
+    n, P: b64(P), N: b64(N), uv: b64(new Float32Array(A.uv.array)), si: b64(new Uint16Array(A.skinIndex.array)), sw: b64(new Float32Array(A.skinWeight.array)), ind: g.index ? b64(new Uint32Array(g.index.array)) : null };
+};
+window.ready = true;
+</script></body></html>
