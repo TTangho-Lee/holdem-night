@@ -9,8 +9,42 @@ LOOK = [('#b3121c', '#f4f1ea', '#1a1210', 'santa'), ('#f2b8c6', '#fbe3ea', '#1a1
         ('#f4f4f4', '#5f7fa8', '#1a1210', None)]
 # 딜러마다 머리 모양 (다른 Rocketbox 모델 머리, None = 기본 Female_Adult_08 긴 생머리)
 HAIR = [None, 'F15', None, 'F07', None, 'F15', 'F15', None, 'F14', None]
+import numpy as np
+def eye_ao(im):
+    # 눈알(텍스처 왼쪽 아래 원): 윗눈꺼풀이 드리우는 그림자와 눈 양끝 어둠을 흰자·홍채 위쪽에 칠함 (원래 모델 눈알 UV: 정면 중심 (0.2632, 0.9324), 1cm = 0.0355)
+    S = im.shape[0]; yy, xx = np.mgrid[0:S, 0:S] / S
+    dx = (xx - 0.2632) / 0.0355; dz = (0.9324 - yy) / 0.0355
+    disc = (xx - 0.262) ** 2 + (yy - 0.93) ** 2 < 0.065 ** 2
+    ss = lambda a, b, x: np.clip((x - a) / (b - a), 0, 1) ** 2 * (3 - 2 * np.clip((x - a) / (b - a), 0, 1))
+    f = (1 - 0.45 * ss(-0.1, 0.45, dz)) * (1 - 0.22 * ss(0.6, 1.25, np.abs(dx))) * (1 - 0.12 * ss(-0.2, -0.6, dz))
+    f = np.where(disc, f, 1.0)[..., None]
+    out = im.astype(np.float32)
+    # 홍채에 구워진 반사점(사진 반사)을 눌러 줌: 반사는 게임 조명이 만듦
+    ir = (xx - 0.2632) ** 2 + (yy - 0.9324) ** 2 < 0.0175 ** 2
+    lab = cv2.cvtColor(im[..., :3], cv2.COLOR_BGR2LAB).astype(np.float32)
+    if ir.sum() > 20:
+        med = np.median(lab[..., 0][ir]); L = lab[..., 0]
+        lab[..., 0] = np.where(ir, np.minimum(L, med + 6 + 0.25 * np.maximum(L - med - 6, 0)), L)
+        out[..., :3] = cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+    out[..., :3] *= f
+    return np.clip(out, 0, 255).astype(np.uint8)
+# 아래 속눈썹 카드가 머리카락 텍스처에서 차지하는 칸 (u0, u1, v0, v1; v는 이미지 위에서부터). 모델마다 배치가 다름 (bk/og_<모델>.json 에서 눈 아래 카드로 찾음)
+LOWER_LASH = {None: [(0.672, 0.723, 0.845, 0.972), (0.808, 0.859, 0.606, 0.733)],
+              'F07': [(0.761, 0.872, 0.687, 0.727), (0.905, 1.0, 0.758, 0.798)],
+              'F14': [(0.078, 0.131, 0.852, 0.994), (0.205, 0.251, 0.739, 0.882)],
+              'F15': [(0.946, 0.986, 0.513, 0.624), (0.957, 0.997, 0.123, 0.234)]}
+CUR_HAIR = None
+def no_lower_lash(im):
+    # 아래 속눈썹 카드는 게임 거리에서 눈 밑 점처럼 흩어져 보여 지움 (위 속눈썹은 그대로)
+    if im.shape[2] < 4: return im
+    S = im.shape[0]
+    for u0, u1, v0, v1 in LOWER_LASH.get(CUR_HAIR, []):
+        im[int(v0 * S):int(v1 * S), int(u0 * S):int(u1 * S), 3] = 0
+    return im
 def save(src, dst, size, q=86):
     im = cv2.imread(src, cv2.IMREAD_UNCHANGED)
+    if '/head' in dst: im = eye_ao(im)
+    if '/opacity' in dst: im = no_lower_lash(im)
     im = cv2.resize(im, (size, size), interpolation=cv2.INTER_AREA)
     if dst.endswith('.webp'): cv2.imwrite(dst, im, [cv2.IMWRITE_WEBP_QUALITY, 82])
     else: cv2.imwrite(dst, im, [cv2.IMWRITE_JPEG_QUALITY, q])
@@ -18,7 +52,7 @@ for n in range(1, 11):
     o, d, pk = f'/home/user/dz/out/{n}', f'{REPO}/d{n}', f'{PACK}/d{n}'
     os.makedirs(d, exist_ok=True); os.makedirs(pk, exist_ok=True)
     sh = json.load(open(f'/home/user/dz/in/{n}/shape.json'))
-    hf = HAIR[n - 1]
+    hf = HAIR[n - 1]; CUR_HAIR = hf
     if hf: os.system(f'python3 -I /home/user/dz/tools/hairtex.py {n} {hf} {o}/opacity_donor.webp > /dev/null')
     for name, src, big in [('body', 'body_color.jpg', 1024), ('head', 'head_alt.jpg', 1024), ('opacity', 'opacity_donor.webp' if hf else 'opacity.webp', 1024), ('skirt', 'skirt_color.jpg', 512), ('hat', 'hat_color.jpg', 512)]:
         if name in ('skirt', 'hat') and not sh.get(name): continue
@@ -31,6 +65,7 @@ for n in range(1, 11):
     for ph, dst in [(f'/home/user/dz/in/{n}/face_alt.png', f'{d}/morph.json'), (f'/home/user/dz/in/{n}/face.png', f'{pk}/morph_celeb.json')]:
         os.system(f'python3 -I /home/user/dz/tools/morph.py {ph} /tmp/_m2d.json 2>/dev/null | tail -1')
         os.system(f'python3 -I /home/user/dz/tools/morph3d.py {ph} {dst} 2.4 0.7 /tmp/_m2d.json 0.35 2>/dev/null | grep -v "^W0000\\|^I0000" | tail -2')
+        os.system(f'python3 -I /home/user/dz/tools/eyelid.py {ph} {dst} 2>/dev/null | grep -v "^W0000\\|^I0000" | tail -3')
         if os.path.exists(dst + '.disp.npy'): os.remove(dst + '.disp.npy')
     r = lambda rings: [[round(x, 2) for x in ring] for ring in rings]
     top, acc, hair, hat = LOOK[n - 1]
@@ -38,5 +73,8 @@ for n in range(1, 11):
     if hf: meta['hairFrom'] = hf
     if sh.get('skirt'): meta['skirt'] = r(sh['skirt'])
     if sh.get('hat'): meta['hat'] = r(sh['hat'])
+    if hat == 'santa':  # 산타 옷: 흰 털 장식을 도톰한 껍데기로 (두께 지도 trim.png, t = 가장 두꺼운 곳 cm)
+        os.system(f'python3 -I /home/user/dz/tools/trim.py {o}/body_color.jpg {d}/trim.png')
+        meta['trim'] = {'t': 1.1}
     json.dump(meta, open(f'{d}/dealer.json', 'w'), ensure_ascii=False)
     print(n, sorted(os.listdir(d)))

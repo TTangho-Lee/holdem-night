@@ -7,6 +7,7 @@ python3 -I tools/shape.py $n > /dev/null
 node tools/bake2.cjs /dz/src/Female_Adult_08/ /home/user/dz/bk/d$n in/$n/shape.json 2>&1 | grep -v "GL Dri" || true
 python3 -I tools/project.py bk/d$n in/$n out/$n "$(cat in/$n/proj.json 2>/dev/null || echo '{}')" 2>&1 | tail -1
 python3 -I tools/delight.py body out/$n/body_color.jpg out/$n/body_color.jpg > /dev/null  # 사진 그림자·광택 빼기
+python3 -I tools/seam.py body out/$n/body_color.jpg out/$n/body_color.jpg  # 목 밑 경계: 줄 없애기
 [ -f out/$n/hat_color_proj.jpg ] && python3 -I tools/hattex.py $n
 for f in face face_alt; do
   [ -f in/$n/$f.png ] || continue
@@ -15,4 +16,5 @@ for f in face face_alt; do
   cp in/$n/$f.png /tmp/face_for_iris.png
   python3 -I tools/head.py bk/d${n}_$f.png in/$n out/$n/head$suf.jpg 1024 $f 2>&1 | grep -E "iris|hair|neck" || true
   python3 -I tools/delight.py head out/$n/head$suf.jpg out/$n/head$suf.jpg > /dev/null
+  python3 -I tools/seam.py head out/$n/head$suf.jpg out/$n/body_color.jpg out/$n/head$suf.jpg  # 목 피부색을 몸에 맞춤
 done
