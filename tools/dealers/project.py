@@ -108,6 +108,9 @@ for vn, (D, r) in VIEWS.items():
     col = cv2.remap(im, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     cl = cv2.remap(cls, mx, my, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
     pmw = cv2.remap((((cls > 0) | (seg > 140)) * 255).astype(np.uint8), mx, my, cv2.INTER_LINEAR, borderValue=0)
+    # 사진 가장자리(배경과 맞닿은 몇 픽셀)는 배경 회색이 섞여 어깨·옆구리에 줄무늬로 번짐 → 안쪽만 씀
+    core = cv2.erode(((cls > 0) & (cls != 1)).astype(np.uint8), np.ones((O.get('edgeErode', 9),) * 2, np.uint8))
+    corew = cv2.remap(core * 255, mx, my, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0) > 0
     # photo forearms + hands: never painted onto the torso, legs or skirt (clasped hands on a hanbok, a hand resting on a coat)
     lm = np.zeros(cls.shape, np.uint8)
     for e, wr, fs in ((13, 15, (17, 19, 21)), (14, 16, (18, 20, 22))):
@@ -122,7 +125,7 @@ for vn, (D, r) in VIEWS.items():
     near = cv2.dilate(lm, np.ones((81, 81), np.uint8)) & np.isin(cls, [2, 5]).astype(np.uint8)
     lm = cv2.dilate(lm, np.ones((21, 21), np.uint8)) | near
     limbw = cv2.remap(lm * 255, mx, my, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0) > 0
-    warped[vn] = (col, cl, pmw, limbw)
+    warped[vn] = (col, cl, pmw, limbw, corew)
     dbg_l = col.copy(); dbg_l[limbw] = (dbg_l[limbw] * 0.4 + np.array([0, 0, 255]) * 0.6).astype(np.uint8); dbgL[vn] = dbg_l
     sh = (np.clip(V[..., 1], 0, 1) * 160 + 60).astype(np.uint8); sh[~rm] = 0
     ov = cv2.addWeighted(cv2.cvtColor(sh, cv2.COLOR_GRAY2BGR), 0.45, col, 0.55, 0)
@@ -137,7 +140,7 @@ def bake_part(name, size, base=None, keep=None, headmode=False):
     acc = np.zeros((size, size, 3), np.float32); wsum = np.zeros((size, size), np.float32); alpha = np.zeros((size, size), np.float32)
     acc2 = np.zeros((size, size, 3), np.float32); wsum2 = np.zeros((size, size), np.float32)  # grazing views, for tops of shoulders no view faces
     for vn, (D, r) in VIEWS.items():
-        col, cl, pmw, limbw = warped[vn]; V = views[vn]
+        col, cl, pmw, limbw, corew = warped[vn]; V = views[vn]
         xy = proj(P, r); x, y = xy[..., 0], xy[..., 1]
         xi = np.clip(np.round(x).astype(int), 0, W - 1); yi = np.clip(np.round(y).astype(int), 0, H - 1)
         d = P[..., 0] * D[0] + P[..., 2] * D[2]
@@ -154,6 +157,9 @@ def bake_part(name, size, base=None, keep=None, headmode=False):
         if name == 'skirt': ex &= ~limbw[yi, xi]
         if name == 'body': ex &= ~(limbw[yi, xi] & LOWB)
         if name in ('body', 'skirt'): ex &= (k != 0)  # background between the legs or beside the body
+        if name in ('body', 'skirt'): ex &= corew[yi, xi]
+        if name == 'body':  # 맨팔이면 팔에는 사진의 피부만, 소매면 옷만 (빨간 드레스·검은 옷이 팔에 번지던 것)
+            for m_, bare in ARMSEG: ex &= ~m_ | ((k == 2) if bare else ((k == 4) | (k == 5)))
         if name in ('body', 'skirt'): ex &= ~((k == 1) & ((P[..., 2] > -3) | (N[..., 2] > -0.6) | (ARMB if name == 'body' else False)))  # long hair over the back and shoulders belongs to the hair, not the clothes
         # skin seen in a photo is never painted onto the skirt, hat or lower torso (that skin is a hand or arm in front of it)
         if name == 'body': ex &= ~(TORSO & (P[..., 1] < 112) & (k == 2))
@@ -191,6 +197,24 @@ TORSO = np.isin(bi, [i for i, n in enumerate(BN) if n in ('Bip01_Spine', 'Bip01_
 ARMB = np.isin(bi, [i for i, n in enumerate(BN) if any(t in n for t in ['UpperArm', 'Forearm', 'Hand', 'Finger', 'Clavicle'])])
 LOWB = np.isin(bi, [i for i, n in enumerate(BN) if n in ('Bip01_Spine', 'Bip01_Spine1', 'Bip01_Pelvis') or 'Thigh' in n or 'Calf' in n])
 HANDS = cv2.dilate(HAND.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+def bareFrac(a, b):  # front photo: fraction of skin along shoulder->elbow or elbow->wrist
+    im_, cl_, seg_, K_ = photos['front']
+    if K_[a, 2] < 0.3 or K_[b, 2] < 0.3: return None
+    m = np.zeros(cl_.shape, np.uint8); A_, B_ = K_[a, :2], K_[b, :2]
+    cv2.line(m, tuple(map(int, A_ + (B_ - A_) * 0.15)), tuple(map(int, A_ + (B_ - A_) * 0.85)), 1, max(3, int(np.linalg.norm(B_ - A_) * 0.18)))
+    c = cl_[m > 0]; sk_, cl4 = (c == 2).sum(), ((c == 4) | (c == 5)).sum()
+    return sk_ / max(1, sk_ + cl4)
+ARMSEG = []
+for side, (sh_, el_, wr_) in (('L', (11, 13, 15)), ('R', (12, 14, 16))):
+    for bn, (a, b) in ((f'Bip01_{side}_UpperArm', (sh_, el_)), (f'Bip01_{side}_Forearm', (el_, wr_))):
+        f = bareFrac(a, b)
+        if f is None: continue
+        bare = f > 0.6; cloth = f < 0.25
+        if not bare and not cloth: continue
+        ARMSEG.append((bi == BN.index(bn), bare)); print('arm', bn, 'skin', round(float(f), 2), 'bare' if bare else 'sleeve')
+ARMBARE = np.zeros(bi.shape, bool)
+for m_, bare in ARMSEG:
+    if bare: ARMBARE |= m_
 body, got, valid, al = bake_part('body', 1024, keep=HANDS)
 basebody = cv2.resize(cv2.imread('src/Female_Adult_08/body_color.png'), (1024, 1024), interpolation=cv2.INTER_AREA).astype(np.float32)
 # skin tone from the photos (body skin class)
@@ -214,6 +238,18 @@ lb = cv2.cvtColor(basebody.astype(np.uint8), cv2.COLOR_BGR2LAB).astype(np.float3
 handcol = cv2.cvtColor(np.clip(lb, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR).astype(np.float32)
 filled = fill(body, got)
 res = np.where(got[..., None], body, filled)
+skinbgr = cv2.cvtColor(np.uint8([[lab_p]]), cv2.COLOR_LAB2BGR)[0, 0].astype(np.float32)
+hole = ARMBARE & ~got
+if hole.any():  # 사진에서 안 보인 맨팔: 피부색 (주변 칠과 부드럽게)
+    hb_ = cv2.GaussianBlur(hole.astype(np.float32), (0, 0), 3)[..., None]
+    res = res * (1 - hb_) + skinbgr * hb_
+if ARMBARE.any():  # 맨팔에 남은 옷 색 얼룩(빨강·검정)은 피부로 메움
+    rl = cv2.cvtColor(np.clip(res, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB).astype(np.float32)
+    bad = ARMBARE & ((np.abs(rl[..., 1] - lab_p[1]) > 16) | (np.abs(rl[..., 2] - lab_p[2]) > 22) | (rl[..., 0] < lab_p[0] - 55))
+    bad = cv2.dilate(bad.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool) & ARMBARE
+    if bad.any():
+        r8 = np.clip(res, 0, 255).astype(np.uint8); res = cv2.inpaint(r8, bad.astype(np.uint8) * 255, 6, cv2.INPAINT_TELEA).astype(np.float32)
+        print('arm stains fixed px', int(bad.sum()))
 res = np.where(HAND[..., None], handcol, res)
 # soften the seam around the hands
 hm = cv2.GaussianBlur(HAND.astype(np.float32), (9, 9), 2)[..., None]

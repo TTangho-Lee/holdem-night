@@ -3,6 +3,7 @@
 // 딜러를 처음 볼 때 그 딜러 것만 받음 (휴대폰 데이터·메모리 아낌)
 import * as THREE from 'three';
 import { loadRawModel, QUALITY } from './avatar.js';
+const isMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
 import { shellMesh } from './dealer-shell.js';
 
 // ── 얼굴 묶음 스위치 (여기 한 곳) ──
@@ -32,29 +33,81 @@ function headUrl(id) {
   const c = dir(id) + (small ? 'head_celeb_s.jpg' : 'head_celeb.jpg');
   return fetch(c, { method: 'HEAD' }).then(r => (r.ok && /image/.test(r.headers.get('content-type') || '') ? c : dir(id) + n)).catch(() => dir(id) + n);
 }
+// 얼굴 모양(사진 비율로 눈 사이·턱선·코·입술 위치를 옮기는 값): 얼굴 텍스처와 짝. 연예인 얼굴이면 morph_celeb.json(얼굴 폴더), 아니면 morph.json
+function headMorph(id, hu) {
+  const u = dir(id) + (/head_celeb/.test(hu) ? 'morph_celeb.json' : 'morph.json');
+  return fetch(u).then(r => (r.ok && /json/.test(r.headers.get('content-type') || '') ? r.json() : null)).catch(() => null);
+}
+// 딜러마다 고른 머리 모양 (다른 Rocketbox 여자 모델의 머리카락·속눈썹): avatars/dealers/hair/<이름>/hair.json + hair.bin
+const hairCache = {};
+function loadHair(name) {
+  if (!name) return Promise.resolve(null);
+  return hairCache[name] ||= Promise.all([fetch(`avatars/dealers/hair/${name}/hair.json`).then(r => r.json()), fetch(`avatars/dealers/hair/${name}/hair.bin`).then(r => r.arrayBuffer())])
+    .then(([j, buf]) => {
+      const at = (k, T) => { const [o, n] = j.layout[k]; return new T(buf, o, n / T.BYTES_PER_ELEMENT); };
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(at('pos', Float32Array), 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(at('nrm', Float32Array), 3));
+      g.setAttribute('uv', new THREE.BufferAttribute(at('uv', Float32Array), 2));
+      g.setAttribute('skinWeight', new THREE.BufferAttribute(at('sw', Float32Array), 4));
+      g.setAttribute('skinIndex', new THREE.BufferAttribute(at('si', Uint16Array), 4));
+      g.setIndex(new THREE.BufferAttribute(at('ind', Uint32Array), 1));
+      return { g, bones: j.bones, inv: j.inv.map(e => new THREE.Matrix4().fromArray(e)), bind: new THREE.Matrix4().fromArray(j.bind), shell: j.shell };
+    }).catch(e => { delete hairCache[name]; throw e; });
+}
 // 딜러 하나의 텍스처·모양 (한 번 받으면 다시 쓰는 동안 재사용)
 export function loadDealerAssets(id) {
   if (texCache[id]) return texCache[id];
   const s = small ? '_s' : '';
   texCache[id] = Promise.all([loadRawModel(DEALER_BASE), dealerMeta(id), headUrl(id)]).then(async ([src, meta, hu]) => {
-    const [body, head, hair, skirt, hat] = await Promise.all([
+    const [body, head, hair, skirt, hat, morph, hairMesh, skin, trim] = await Promise.all([
       texture(dir(id) + `body${s}.jpg`), texture(hu), texture(dir(id) + `opacity${s}.webp`),
-      meta.skirt ? texture(dir(id) + `skirt${s}.jpg`) : null, meta.hat ? texture(dir(id) + `hat${s}.jpg`) : null]);
-    return { src, meta, tex: { body, head, hair, skirt, hat } };
+      meta.skirt ? texture(dir(id) + `skirt${s}.jpg`) : null, meta.hat ? texture(dir(id) + `hat${s}.jpg`) : null,
+      headMorph(id, hu), loadHair(meta.hairFrom).catch(() => null), skinMaps(),
+      meta.trim && QUALITY === 'mid' ? texture(dir(id) + 'trim.png', false).then(pixels).catch(() => null) : null]);
+    return { src, meta, tex: { body, head, hair, skirt, hat, ...skin }, morph, hairMesh, trim };
   });
   texCache[id].catch(() => { delete texCache[id]; });
   return texCache[id];
 }
 
+// PC 화질 높음: 얼굴 잔주름(원래 모델의 노멀맵)과 부위별 거칠기(입술·코끝은 매끈, 볼은 덜)를 열 명이 같이 씀. 휴대폰·저사양은 안 받음
+let skinCache = null;
+function skinMaps() {
+  if (QUALITY !== 'mid' || isMobile) return Promise.resolve({});
+  skinCache ??= Promise.all([texture(`avatars/${DEALER_BASE}/head_normal.jpg`, false), texture('avatars/dealers/head_rough.jpg', false)])
+    .then(([headNormal, headRough]) => ({ headNormal, headRough }))
+    .catch(() => { skinCache = null; return {}; });
+  return skinCache;
+}
+
+// 작은 회색 지도 이미지를 픽셀 값(0~1)으로
+function pixels(t) {
+  const im = t.image, w = im.width, h = im.height, c = document.createElement('canvas');
+  c.width = w; c.height = h; const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(im, 0, 0);
+  const d = x.getImageData(0, 0, w, h).data, v = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) v[i] = d[i * 4] / 255;
+  t.dispose(); return { w, h, v };
+}
+
+// 화질 높음에서 딜러에만 두르는 부드러운 주변광 (world.js가 렌더러로 한 번 만들어 넘김)
+let dealerEnv = null;
+export function setDealerEnvironment(env) { dealerEnv = env; }
 function materials(tex) {
+  const env = part => dealerEnv ? { envMap: dealerEnv, envMapIntensity: part === 'head' ? 0.38 : 0.32 } : { envMapIntensity: 2 };
   const mk = (map, part) => QUALITY === 'mid'
-    ? new THREE.MeshPhysicalMaterial({ map, roughness: part === 'head' ? 0.5 : 0.8, metalness: 0, envMapIntensity: 2, specularIntensity: part === 'head' ? 0.45 : 0.4,
-      sheen: part === 'head' ? 0.45 : 0.35, sheenRoughness: part === 'head' ? 0.55 : 0.8, sheenColor: part === 'head' ? '#c9563c' : '#6f6a64', side: part === 'shell' ? THREE.DoubleSide : THREE.FrontSide })
+    ? new THREE.MeshPhysicalMaterial({ map, roughness: part === 'head' ? (tex.headRough ? 1 : 0.5) : 0.8,
+      ...(part === 'head' && tex.headNormal ? { normalMap: tex.headNormal, normalScale: new THREE.Vector2(0.6, 0.6), roughnessMap: tex.headRough } : {}), metalness: 0, ...env(part), specularIntensity: part === 'head' ? 0.4 : 0.4,
+      sheen: part === 'head' ? 0.22 : 0.35, sheenRoughness: part === 'head' ? 0.6 : 0.8, sheenColor: part === 'head' ? '#ffffff' : '#6f6a64', sheenColorMap: part === 'head' ? map : null, // 머리 피부 광택은 텍스처 색을 따라감(머리카락 쪽은 어두워 광택 거의 없음)
+      side: part === 'shell' ? THREE.DoubleSide : THREE.FrontSide })
     : new THREE.MeshStandardMaterial({ map, roughness: part === 'head' ? 0.55 : 0.8, metalness: 0, side: part === 'shell' ? THREE.DoubleSide : THREE.FrontSide });
   return {
     body: mk(tex.body, 'body'), head: mk(tex.head, 'head'),
-    hair: new THREE.MeshStandardMaterial({ map: tex.hair, roughness: 0.8, alphaTest: 0.35, side: THREE.DoubleSide, alphaToCoverage: true }),
+    hair: new THREE.MeshStandardMaterial({ map: tex.hair, roughness: 0.8, alphaTest: 0.35, side: THREE.DoubleSide, alphaToCoverage: true, ...(QUALITY === 'mid' && dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.3 } : {}) }),
     skirt: tex.skirt && mk(tex.skirt, 'shell'), hat: tex.hat && mk(tex.hat, 'shell'),
+    // 눈알(원래 모델의 따로 있는 3D 안구): 화질 높음에서만 따로 매끈한 재질 (각막 광택, 작은 반사점)
+    eye: QUALITY === 'mid' ? new THREE.MeshPhysicalMaterial({ map: tex.head, roughness: 0.3, metalness: 0, specularIntensity: 0.6, clearcoat: 1, clearcoatRoughness: 0.05,
+      ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.22 } : {}) }) : null,
   };
 }
 
@@ -89,6 +142,18 @@ export function dressDealer(body, assets) {
     m.material = Array.isArray(m.material) ? m.material.map(pick) : pick(m.material);
   });
   if (!base) return body;
+  if (M.eye) splitEyes(base, M.head, M.eye);
+  const hairMesh = assets.hairMesh && donorHair(base, assets.hairMesh, M.hair);
+  if (hairMesh) { // 원래 머리카락(재질 묶음)은 숨기고 고른 머리를 같은 뼈에 붙임
+    const hide = new THREE.MeshBasicMaterial({ visible: false });
+    base.material = [base.material].flat().map(x => (x === M.hair ? hide : x));
+    base.parent.add(hairMesh);
+    if (assets.hairMesh.shell) fitShell(base, assets.hairMesh.shell, x => x === M.head);
+  }
+  if (assets.morph) {
+    morphHead(base, assets.morph, x => x === M.head || x === M.eye || x === M.hair, x => x === M.hair);
+    if (hairMesh) morphHead(hairMesh, assets.morph, () => true, () => true);
+  }
   for (const kind of ['skirt', 'hat']) {
     if (!assets.meta[kind] || !M[kind]) continue;
     const sh = shellMesh(kind, assets.meta[kind], base, model, M[kind]);
@@ -100,5 +165,173 @@ export function dressDealer(body, assets) {
     }
     base.parent.add(sh);
   }
+  if (assets.trim && assets.meta.trim) {
+    const tm = trimMesh(base, assets.trim, assets.meta.trim.t || 1, M.body);
+    if (tm) base.parent.add(tm);
+  }
   return body;
+}
+
+// 털 장식(산타 옷 흰 털): 몸 삼각형 중 두께 지도(trim.png, 몸 텍스처 좌표)가 있는 곳을 잘게 나눠 지도 값 × t(cm)만큼 바깥으로 띄운 껍데기.
+// 몸과 같은 텍스처·뼈 가중치를 써서 같이 움직이고, 가장자리는 두께 0이라 몸 표면에 붙어 둥글게 말린 털처럼 보임
+function trimMesh(base, mask, t, bodyMat) {
+  const g = base.geometry, pos = g.attributes.position, nrm = g.attributes.normal, uv = g.attributes.uv;
+  const si = g.attributes.skinIndex, sw = g.attributes.skinWeight, idx = g.index ? g.index.array : null, mats = [base.material].flat();
+  if (!nrm || !uv || !si) return null;
+  const at = (u, v) => { // 겹선형 보간
+    const x = Math.min(Math.max(u * mask.w - 0.5, 0), mask.w - 1.001), y = Math.min(Math.max((1 - v) * mask.h - 0.5, 0), mask.h - 1.001);
+    const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, V = mask.v, w = mask.w;
+    return (V[y0 * w + x0] * (1 - fx) + V[y0 * w + x0 + 1] * fx) * (1 - fy) + (V[(y0 + 1) * w + x0] * (1 - fx) + V[(y0 + 1) * w + x0 + 1] * fx) * fy;
+  };
+  const N = 4, P = [], U = [], SI = [], SW = [];
+  const groups = g.groups.length ? g.groups : [{ start: 0, count: idx ? idx.length : pos.count, materialIndex: 0 }];
+  const pt = (c, b) => { // 삼각형 안 한 점(무게 b)
+    const p = [0, 0, 0], n = [0, 0, 0], q = [0, 0];
+    for (let k = 0; k < 3; k++) {
+      const v = c[k], w = b[k];
+      p[0] += pos.getX(v) * w; p[1] += pos.getY(v) * w; p[2] += pos.getZ(v) * w;
+      n[0] += nrm.getX(v) * w; n[1] += nrm.getY(v) * w; n[2] += nrm.getZ(v) * w;
+      q[0] += uv.getX(v) * w; q[1] += uv.getY(v) * w;
+    }
+    const l = Math.hypot(n[0], n[1], n[2]) || 1, m = at(q[0], q[1]), o = m * t;
+    // 뼈 가중치도 세 꼭짓점 것을 무게대로 섞어 위 4개만 (어깨처럼 크게 구부러지는 곳에서 조각이 벌어지지 않게)
+    const acc = new Map();
+    for (let k = 0; k < 3; k++) for (let j = 0; j < 4; j++) {
+      const bw = sw.getComponent(c[k], j) * b[k]; if (bw <= 0) continue;
+      const bi = si.getComponent(c[k], j); acc.set(bi, (acc.get(bi) || 0) + bw);
+    }
+    const top = [...acc].sort((x, y) => y[1] - x[1]).slice(0, 4), tot = top.reduce((a, x) => a + x[1], 0) || 1;
+    while (top.length < 4) top.push([0, 0]);
+    return { p: [p[0] + n[0] / l * o, p[1] + n[1] / l * o, p[2] + n[2] / l * o], q, m, si: top.map(x => x[0]), sw: top.map(x => x[1] / tot) };
+  };
+  for (const gr of groups) {
+    if (mats[gr.materialIndex] !== bodyMat) continue;
+    for (let i = gr.start; i < gr.start + gr.count; i += 3) {
+      const c = [0, 1, 2].map(k => (idx ? idx[i + k] : i + k));
+      let hit = false;
+      for (let a = 0; a <= N && !hit; a++) for (let b = 0; a + b <= N && !hit; b++) if (at(...[0, 1].map(j => (uv.getComponent(c[0], j) * (N - a - b) + uv.getComponent(c[1], j) * a + uv.getComponent(c[2], j) * b) / N)) > 0.03) hit = true;
+      if (!hit) continue;
+      const grid = [];
+      for (let a = 0; a <= N; a++) { grid[a] = []; for (let b = 0; a + b <= N; b++) grid[a][b] = pt(c, [(N - a - b) / N, a / N, b / N]); }
+      const tri = (x, y, z) => {
+        if (Math.max(x.m, y.m, z.m) < 0.08) return; // 털 가장자리 밖(두께 거의 0)은 몸 표면 그대로라 버림
+        for (const v of [x, y, z]) { P.push(...v.p); U.push(...v.q); SI.push(...v.si); SW.push(...v.sw); }
+      };
+      for (let a = 0; a < N; a++) for (let b = 0; a + b < N; b++) {
+        tri(grid[a][b], grid[a + 1][b], grid[a][b + 1]);
+        if (a + b < N - 1) tri(grid[a + 1][b], grid[a + 1][b + 1], grid[a][b + 1]);
+      }
+    }
+  }
+  if (!P.length) return null;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2));
+  geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(SI, 4));
+  geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(SW, 4));
+  smoothNormals(geo);
+  const mat = bodyMat.clone();
+  Object.assign(mat, { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
+  if (mat.isMeshPhysicalMaterial) Object.assign(mat, { sheen: 0.8, sheenRoughness: 0.9, sheenColor: new THREE.Color('#ffffff'), roughness: 0.95 });
+  const m = new THREE.SkinnedMesh(geo, mat);
+  m.bind(base.skeleton, base.bindMatrix);
+  m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
+  return m;
+}
+// 같은 자리 점끼리 면 법선을 모아 부드럽게 (삼각형마다 따로 만든 점이라)
+function smoothNormals(geo) {
+  const p = geo.attributes.position.array, n = new Float32Array(p.length), acc = new Map(), key = i => `${Math.round(p[i] * 50)},${Math.round(p[i + 1] * 50)},${Math.round(p[i + 2] * 50)}`;
+  for (let i = 0; i < p.length; i += 9) {
+    const ax = p[i + 3] - p[i], ay = p[i + 4] - p[i + 1], az = p[i + 5] - p[i + 2], bx = p[i + 6] - p[i], by = p[i + 7] - p[i + 1], bz = p[i + 8] - p[i + 2];
+    const f = [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx];
+    for (let k = 0; k < 9; k += 3) { const s = key(i + k), a = acc.get(s) || [0, 0, 0]; a[0] += f[0]; a[1] += f[1]; a[2] += f[2]; acc.set(s, a); }
+  }
+  for (let i = 0; i < p.length; i += 3) { const a = acc.get(key(i)), l = Math.hypot(...a) || 1; n[i] = a[0] / l; n[i + 1] = a[1] / l; n[i + 2] = a[2] / l; }
+  geo.setAttribute('normal', new THREE.BufferAttribute(n, 3));
+}
+
+// 머리 재질 묶음에서 눈알 삼각형(텍스처 왼쪽 아래 눈알 원)을 떼어 eye 재질 묶음으로
+function splitEyes(mesh, head, eye) {
+  const mats = [mesh.material].flat(), hi = mats.indexOf(head);
+  if (hi < 0 || !mesh.geometry.index) return;
+  const g = mesh.geometry = mesh.geometry.clone(), ia = g.index.array, uv = g.attributes.uv, ei = mats.length;
+  const inEye = v => { const du = uv.getX(v) - 0.262, dv = 1 - uv.getY(v) - 0.93; return du * du + dv * dv < 0.065 * 0.065; };
+  const groups = g.groups.length ? g.groups : [{ start: 0, count: ia.length, materialIndex: 0 }], out = [];
+  for (const gr of groups) {
+    if (gr.materialIndex !== hi) { out.push(gr); continue; }
+    const a = [], b = [];
+    for (let i = gr.start; i < gr.start + gr.count; i += 3) (inEye(ia[i]) && inEye(ia[i + 1]) && inEye(ia[i + 2]) ? b : a).push(ia[i], ia[i + 1], ia[i + 2]);
+    ia.set(a, gr.start); ia.set(b, gr.start + a.length);
+    out.push({ start: gr.start, count: a.length, materialIndex: hi });
+    if (b.length) out.push({ start: gr.start + a.length, count: b.length, materialIndex: ei });
+  }
+  g.clearGroups(); for (const x of out) g.addGroup(x.start, x.count, x.materialIndex);
+  g.index.needsUpdate = true;
+  mesh.material = [...mats, eye];
+}
+// 다른 모델 머리카락을 딜러 뼈대에 묶음: 그 모델의 바인드(뼈 역행렬)를 그대로 써서 딜러 뼈를 따라 움직임 (Rocketbox 여자 모델은 뼈 이름·머리 위치가 같음)
+function donorHair(base, H, mat) {
+  const byName = {}; for (const b of base.skeleton.bones) byName[b.name] = b;
+  const head = byName.Bip01_Head; if (!head) return null;
+  const bones = H.bones.map(n => byName[n] || head);
+  mat = mat.clone(); mat.color.setScalar(0.9); // 가닥은 빛을 더 받아 머리 덩어리보다 떠 보여서 살짝 어둡게
+  const m = new THREE.SkinnedMesh(H.g.clone(), mat);
+  m.bind(new THREE.Skeleton(bones, H.inv.map(x => x.clone())), H.bind);
+  m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
+  return m;
+}
+// 원래 머리 덩어리(얼굴 메시에 붙은 머리카락 모양)를 고른 머리 모양 안쪽으로 줄임: 점 위치(cm, 0.01 반올림)마다 옮길 양
+function fitShell(mesh, sh, use) {
+  const map = new Map(), k = (x, y, z) => `${Math.round(x * 100)},${Math.round(y * 100)},${Math.round(z * 100)}`;
+  for (let i = 0; i < sh.p.length; i += 3) map.set(k(sh.p[i], sh.p[i + 1], sh.p[i + 2]), i);
+  const g = mesh.geometry = mesh.geometry.clone(), pos = g.attributes.position, mats = [mesh.material].flat();
+  const idx = g.index ? g.index.array : null, done = new Uint8Array(pos.count);
+  for (const gr of g.groups) {
+    if (!use(mats[gr.materialIndex])) continue;
+    for (let i = gr.start; i < gr.start + gr.count; i++) {
+      const v = idx ? idx[i] : i; if (done[v]) continue; done[v] = 1;
+      const j = map.get(k(pos.getX(v), pos.getY(v), pos.getZ(v))); if (j === undefined) continue;
+      pos.setXYZ(v, pos.getX(v) + sh.d[j], pos.getY(v) + sh.d[j + 1], pos.getZ(v) + sh.d[j + 2]);
+    }
+  }
+  pos.needsUpdate = true; g.computeBoundingSphere();
+}
+// 얼굴 모양 맞추기: 사진 비율로 얼굴 점을 옮김 (가우스 RBF, 모델 좌표 cm). 텍스처 좌표는 그대로라 눈·코·입 그림이 같이 따라감
+// mo.e(있으면): 눈꺼풀 테두리를 사진 눈매에 맞춘 점별 이동 (원래 점 위치 0.01cm 반올림 → 이동량). 속눈썹처럼 목록에 없는 점(near)은 가장 가까운 눈꺼풀 점을 따라감
+function morphHead(mesh, mo, use, near = () => false) {
+  const g = mesh.geometry = mesh.geometry.clone(), pos = g.attributes.position, mats = [mesh.material].flat();
+  const c = mo.c, w = mo.w, n = c.length / 3, is2 = 1 / (mo.s * mo.s), done = new Uint8Array(pos.count);
+  const idx = g.index ? g.index.array : null;
+  const groups = g.groups.length ? g.groups : [{ start: 0, count: idx ? idx.length : pos.count, materialIndex: 0 }];
+  const E = mo.e, ek = E ? E.k : [], ed = E ? E.d : [], en = ek.length / 3, emap = new Map();
+  const key = (x, y, z) => `${Math.round(x * 100)},${Math.round(y * 100)},${Math.round(z * 100)}`;
+  for (let k = 0; k < en; k++) emap.set(key(ek[k * 3], ek[k * 3 + 1], ek[k * 3 + 2]), k);
+  let lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+  for (let k = 0; k < en; k++) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], ek[k * 3 + a] - 0.5); hi[a] = Math.max(hi[a], ek[k * 3 + a] + 0.5); }
+  const eyeDelta = (x, y, z, nearOk) => {
+    if (!en || x < lo[0] || x > hi[0] || y < lo[1] || y > hi[1] || z < lo[2] || z > hi[2]) return -1;
+    const k = emap.get(key(x, y, z)); if (k !== undefined) return k;
+    if (!nearOk) return -1;
+    let best = -1, bd = 0.16; // 0.4cm 안
+    for (let j = 0; j < en; j++) { const ex = x - ek[j * 3], ey = y - ek[j * 3 + 1], ez = z - ek[j * 3 + 2], q = ex * ex + ey * ey + ez * ez; if (q < bd) { bd = q; best = j; } }
+    return best;
+  };
+  for (const gr of groups) {
+    const mat = mats[gr.materialIndex] || mats[0];
+    if (!use(mat)) continue;
+    const nearOk = near(mat);
+    for (let i = gr.start; i < gr.start + gr.count; i++) {
+      const v = idx ? idx[i] : i; if (done[v]) continue; done[v] = 1;
+      const x = pos.getX(v), y = pos.getY(v), z = pos.getZ(v); let dx = 0, dy = 0, dz = 0;
+      for (let k = 0; k < n; k++) {
+        const ex = x - c[k * 3], ey = y - c[k * 3 + 1], ez = z - c[k * 3 + 2], q = (ex * ex + ey * ey + ez * ez) * is2;
+        if (q > 9) continue;
+        const f = Math.exp(-q); dx += w[k * 3] * f; dy += w[k * 3 + 1] * f; dz += w[k * 3 + 2] * f;
+      }
+      const k = eyeDelta(x, y, z, nearOk);
+      if (k >= 0) { dx += ed[k * 3]; dy += ed[k * 3 + 1]; dz += ed[k * 3 + 2]; }
+      pos.setXYZ(v, x + dx, y + dy, z + dz);
+    }
+  }
+  pos.needsUpdate = true; g.computeBoundingSphere();
 }

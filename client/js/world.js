@@ -6,8 +6,8 @@ import * as TX from './textures.js';
 import { sfx } from './sound.js';
 import { loadAvatar, AvatarBody, PLAYER_AVATARS, DEALER_AVATAR, avatarsEnabled, QUALITY, setAnisotropy, customizeBody } from './avatar.js';
 import { AVATAR_LOOKS } from './makechar-core.js';
-import { DEALER_COUNT, loadDealerAssets, dressDealer } from './dealers.js';
-import { PostFX, AutoTier, FX_TIERS, initialTier, backroomEnvironment } from './graphics.js';
+import { DEALER_COUNT, loadDealerAssets, dressDealer, setDealerEnvironment } from './dealers.js';
+import { PostFX, AutoTier, FX_TIERS, initialTier, backroomEnvironment, softEnvironment } from './graphics.js';
 
 const softKnee = x => x - 0.04 * (1 - Math.exp(-x / 0.04)); // 0에서 기울기 0으로 시작해 점점 x-0.04에 가까워짐
 const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -680,7 +680,7 @@ export class World {
     this.mySeat = -1;
     this.glowMat = this.makeGlowMat();
     // 주변 반사광 (실사 재질용, 한 번만 계산)
-    if (this.hq) { s.environment = backroomEnvironment(r); s.environmentIntensity = 0.9; }
+    if (this.hq) { s.environment = backroomEnvironment(r); s.environmentIntensity = 0.9; setDealerEnvironment(softEnvironment(r)); }
     this.buildRoom();
     this.buildTable();
     this.seats = Array.from({ length: NSEAT }, (_, i) => new SeatView(this, i));
@@ -800,6 +800,10 @@ export class World {
       cord.position.set(x, 3.95, 0); s.add(cord); this.lamps.push(cord);
     }
     const fill = new THREE.PointLight(hq ? '#ffd2a8' : '#ffb070', hq ? 2.0 : 0.6, hq ? 4 : 5, 2); fill.position.set(0, hq ? 1.3 : 1.7, 0); // 화질 높음: 펠트에서 튀어 올라 얼굴을 비추는 빛 느낌 s.add(fill); this.lights.fill = fill;
+    // 딜러 얼굴·옷 보조등: 바 조명이 붉어서 검은 코트가 갈색, 짙은 머리가 빨갛게 보였음 → 앞 위에서 흰빛으로 딜러만 좁게 비춤
+    const dk = new THREE.SpotLight('#fff3e6', hq ? 3.2 : 1.6, 3.2, 0.36, 0.7, 2);
+    dk.position.set(0.25, 2.05, DEALER_POS.z + 1.25); dk.target.position.set(0, 1.12, DEALER_POS.z);
+    dk.castShadow = false; s.add(dk, dk.target); this.lights.dealerKey = dk;
     // 지금 차례인 사람 칸을 비추는 불빛 (처음부터 넣어 두고 밝기만 바꿈 — 빛 개수가 바뀌면 모든 재질을 다시 만들어 화면이 멈칫함)
     this.turnLight = new THREE.SpotLight('#ffc768', 0, 2.2, 0.42, 0.55, 1.2); this.turnLightI = 7;
     this.turnLight.castShadow = false; s.add(this.turnLight, this.turnLight.target);

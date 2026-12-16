@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 export const FX_TIERS = ['full', 'lite', 'plain'];
 const isMobile = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
@@ -163,6 +164,13 @@ export class AutoTier {
 }
 
 // 방 안 반사광: 어두운 뒷방 + 테이블 위 램프 2개 + 네온·선반 조명 (실제 사진 대신 코드로 만듦 → 내려받을 파일 없음)
+// 딜러 얼굴·옷용 부드러운 주변광: 코드로 만든 밝은 방(외부 HDRI 파일 없음). 사진 그림자를 뺀 텍스처에 고르게 빛을 둘러 줌
+export function softEnvironment(renderer) {
+  const pm = new THREE.PMREMGenerator(renderer), room = new RoomEnvironment();
+  const env = pm.fromScene(room, 0.04).texture;
+  pm.dispose(); room.dispose?.();
+  return env;
+}
 export function backroomEnvironment(renderer) {
   const s = new THREE.Scene();
   const L = (r, g, b, k = 1) => new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b).multiplyScalar(k), side: THREE.DoubleSide });
