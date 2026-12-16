@@ -65,10 +65,77 @@ export function loadDealerAssets(id) {
       meta.skirt ? texture(dir(id) + `skirt${s}.jpg`) : null, meta.hat ? texture(dir(id) + `hat${s}.jpg`) : null,
       headMorph(id, hu), loadHair(meta.hairFrom).catch(() => null), skinMaps(),
       meta.trim && QUALITY === 'mid' ? texture(dir(id) + 'trim.png', false).then(pixels).catch(() => null) : null]);
-    return { src, meta, tex: { body, head, hair, skirt, hat, ...skin }, morph, hairMesh, trim };
+    const real = REAL && meta.real ? await loadReal(dir(id) + meta.real).catch(e => { console.warn('real dealer', e); return null; }) : null;
+    return { src, meta, tex: { body, head, hair, skirt, hat, ...skin }, morph, hairMesh, trim, real };
   });
   texCache[id].catch(() => { delete texCache[id]; });
   return texCache[id];
+}
+
+// 실사풍 몸 (PC 화질 높음에서만, dealer.json의 real 폴더가 있는 딜러): MakeHuman 기본 몸(CC0)을 Rocketbox 뼈에 맞춰 얹은 촘촘한 메시 + 그 몸에 옮겨 그린 사진 텍스처
+// 위치는 Rocketbox 바인드 자세 좌표(cm)라 원래 모델의 뼈 역행렬을 그대로 씀. 얼굴 근육 뼈(입·눈꺼풀·눈썹)도 같이 묶여 웃음·깜빡임이 따라감
+const REAL = QUALITY === 'mid' && !isMobile;
+function loadReal(u) {
+  return Promise.all([fetch(u + 'body.json').then(r => r.json()), fetch(u + 'body.bin').then(r => { if (!r.ok) throw new Error('body.bin ' + r.status); return r.arrayBuffer(); }), texture(u + 'skin.jpg')])
+    .then(([j, buf, skin]) => {
+      const at = (k, T) => { const [o, n] = j.layout[k]; return new T(buf, o, n / T.BYTES_PER_ELEMENT); };
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(at('pos', Float32Array), 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(at('nrm', Float32Array), 3));
+      g.setAttribute('uv', new THREE.BufferAttribute(at('uv', Float32Array), 2));
+      g.setAttribute('skinWeight', new THREE.BufferAttribute(at('sw', Float32Array), 4));
+      g.setAttribute('skinIndex', new THREE.BufferAttribute(at('si', Uint16Array), 4));
+      g.setIndex(new THREE.BufferAttribute(at('ind', Uint32Array), 1));
+      return { g, bones: j.bones, skin, keep: new Set(j.keep || []) };
+    });
+}
+// 실사풍 피부: 빛이 살짝 속으로 번지는 느낌(그림자 쪽 경계를 붉게 감쌈)과 피부 결 광택
+function realSkin(map) {
+  const m = new THREE.MeshPhysicalMaterial({ map, roughness: 0.52, metalness: 0, specularIntensity: 0.35, sheen: 0.25, sheenRoughness: 0.55, sheenColor: '#ffd8c8',
+    ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.35 } : {}) });
+  m.onBeforeCompile = sh => {
+    sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+      { // 그림자 경계의 붉은 번짐 (간단한 피부 속 산란 흉내)
+        vec3 a = diffuseColor.rgb;
+        float l = dot(reflectedLight.directDiffuse, vec3(0.333));
+        reflectedLight.directDiffuse += a * vec3(0.20, 0.05, 0.03) * smoothstep(0.0, 0.25, l) * (1.0 - smoothstep(0.25, 0.9, l));
+        reflectedLight.indirectDiffuse *= vec3(1.04, 0.98, 0.96);
+      }`);
+  };
+  m.customProgramCacheKey = () => 'realSkin';
+  return m;
+}
+function realBody(base, R) {
+  const byName = {}; base.skeleton.bones.forEach((b, i) => { byName[b.name] = i; });
+  const idx = R.bones.map(n => byName[n] ?? byName.Bip01_Head);
+  const bones = idx.map(i => base.skeleton.bones[i]), inv = idx.map(i => base.skeleton.boneInverses[i].clone());
+  const m = new THREE.SkinnedMesh(R.g, rim(realSkin(R.skin)));
+  m.bind(new THREE.Skeleton(bones, inv), new THREE.Matrix4());
+  m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
+  return m;
+}
+// 원래 몸·얼굴은 숨기고 눈알·입안(이·혀)·머리카락 묶음과 머리 덩어리(긴 머리 모양 껍데기)만 남김
+function hideOldSkin(base, M, keep) {
+  const hide = new THREE.MeshBasicMaterial({ visible: false }), mats = [base.material].flat();
+  const g = base.geometry = base.geometry.clone(), seq = !g.index; // 인덱스 없는 원래 모델: 삼각형 번호 = 점 번호 / 3 (keep: 남길 긴 머리 덩어리 삼각형)
+  if (!g.index) g.setIndex(Array.from({ length: g.attributes.position.count }, (_, i) => i));
+  const ia = g.index.array, uv = g.attributes.uv, out = [];
+  const inEye = (u, w) => { const du = u - 0.262, dv = 1 - w - 0.93; return du * du + dv * dv < 0.065 * 0.065; };
+  const mouth = v => { const u = uv.getX(v), w = uv.getY(v); return (u < 0.105 && w < 0.37) || (u < 0.3 && w < 0.185) || inEye(u, w); };
+  const groups = g.groups.length ? g.groups : [{ start: 0, count: ia.length, materialIndex: 0 }];
+  const hi = mats.length; mats.push(hide);
+  for (const gr of groups) {
+    const mt = mats[gr.materialIndex];
+    if (mt === M.eye || mt === M.hair) { out.push(gr); continue; }
+    if (mt !== M.head) { out.push({ ...gr, materialIndex: hi }); continue; }
+    const a = [], b = [];
+    for (let i = gr.start; i < gr.start + gr.count; i += 3) ((mouth(ia[i]) && mouth(ia[i + 1]) && mouth(ia[i + 2])) || (seq && keep.has(ia[i] / 3)) ? a : b).push(ia[i], ia[i + 1], ia[i + 2]);
+    ia.set(a, gr.start); ia.set(b, gr.start + a.length);
+    if (a.length) out.push({ start: gr.start, count: a.length, materialIndex: gr.materialIndex });
+    if (b.length) out.push({ start: gr.start + a.length, count: b.length, materialIndex: hi });
+  }
+  g.clearGroups(); for (const x of out) g.addGroup(x.start, x.count, x.materialIndex);
+  g.index.needsUpdate = true; base.material = mats;
 }
 
 // PC 화질 높음: 얼굴 잔주름(원래 모델의 노멀맵)과 부위별 거칠기(입술·코끝은 매끈, 볼은 덜)를 열 명이 같이 씀. 휴대폰·저사양은 안 받음
@@ -299,6 +366,12 @@ export function dressDealer(body, assets) {
   if (!base) return body;
   smoothShoulders(base);
   if (M.eye) splitEyes(base, M.head, M.eye);
+  if (assets.real) {
+    hideOldSkin(base, M, assets.real.keep);
+    const rm = realBody(base, assets.real);
+    base.parent.add(rm); body.realMesh = rm;
+    assets = { ...assets, morph: null }; // 얼굴 모양은 실사 몸에 이미 맞춰 둠
+  }
   const hairMesh = assets.hairMesh && donorHair(base, assets.hairMesh, M.hair);
   if (hairMesh) { // 원래 머리카락(재질 묶음)은 숨기고 고른 머리를 같은 뼈에 붙임
     const hide = new THREE.MeshBasicMaterial({ visible: false });
