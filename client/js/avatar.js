@@ -367,6 +367,15 @@ export class AvatarBody {
     rotateWorld(B.Spine, X, lean * 0.3 * sk);
     rotateWorld(B.Spine1, X, lean * 0.35 * sk);
     rotateWorld(B.Spine2, X, lean * 0.35 * sk);
+    // 딜러 숨쉬기: 가슴(Spine2)이 살짝 펴지고 양 어깨(쇄골)가 조금 올라갔다 내려옴. 들숨이 날숨보다 조금 짧은 4~5초 주기
+    // 팔은 아래에서 손 목표로 다시 풀어서 손 위치는 그대로, 고개는 아래에서 다시 방향을 정해서 흔들리지 않음
+    if (ch.dealer && !C.walkPh) {
+      const ph = (t * 0.23 + (ch.seed || 0) * 0.37) % 1, br = ph < 0.42 ? 0.5 - 0.5 * Math.cos(Math.PI * ph / 0.42) : 0.5 + 0.5 * Math.cos(Math.PI * (ph - 0.42) / 0.58);
+      const BR = this.breathK || { chest: 0.022, clav: 0.035 };
+      rotateWorld(B.Spine2, X, -BR.chest * br);
+      for (const [S, sx] of [['L', 1], ['R', -1]]) if (B[`${S}_Clavicle`]) rotateWorld(B[`${S}_Clavicle`], Z, sx * BR.clav * br);
+      this.breath = br;
+    }
     const qLean = new THREE.Quaternion().setFromAxisAngle(v3(1, 0, 0), lean);
     const headQ = (f, bone) => rq.clone().multiply(qLean).multiply(_q2.setFromEuler(_e.set(C.headPitch * f, C.headYaw * f, C.headRoll * f, 'YXZ'))).multiply(this.restRel.get(bone));
     setWorldQuat(B.Neck, headQ(0.4, B.Neck));
@@ -414,6 +423,18 @@ export class AvatarBody {
       const max = (L.ua + L.fa) * 0.995;
       // 팔이 모자라면 어깨(쇄골)를 목표 쪽으로 내밀어 조금 더 뻗음 (사람이 멀리 있는 걸 잡을 때처럼, 최대 약 25°)
       const clav = B[`${S}_Clavicle`];
+      // 딜러: 팔을 앞·위로 들수록 쇄골도 같이 조금 내밀고 들어 줌 (사람 어깨는 팔 드는 각의 1/3쯤을 어깨뼈가 맡음)
+      // → 위팔 관절에서 꺾이는 각이 줄어 어깨 위·앞이 접히는 자국이 덜 생김. 팔이 아래로 내려가 있을 때(쉴 때)는 그대로
+      if (ch.dealer && clav) {
+        const raise = d.angleTo(Y.clone().negate()), share = (this.shoulderK ?? 0.28) * Math.max(0, raise - 0.75);
+        if (share > 0.002) {
+          const Cp = clav.getWorldPosition(new THREE.Vector3()), cu = Sp.clone().sub(Cp), ct = T.clone().sub(Cp), ax = cu.clone().cross(ct);
+          if (ax.lengthSq() > 1e-8) {
+            rotateWorld(clav, ax.normalize(), Math.min(0.2, share, cu.angleTo(ct)));
+            Sp = up.getWorldPosition(new THREE.Vector3()); d = T.clone().sub(Sp); dist = d.length();
+          }
+        }
+      }
       if (dist > max && clav) {
         const Cp = clav.getWorldPosition(new THREE.Vector3()), cu = Sp.clone().sub(Cp), ct = T.clone().sub(Cp);
         const ax = cu.clone().cross(ct), cl = cu.length();
@@ -478,9 +499,14 @@ export class AvatarBody {
       const shuf = Math.min(1, C[k + 'Shuf'] || 0), grip = Math.min(1, C[k + 'Grip'] || 0), guard = Math.min(1, C[k + 'Guard'] || 0), fist = Math.min(1, C[k + 'Fist'] || 0);
       const sd = ch.seed || 0, tapW = Math.min(1, Math.max(0, (tap - 0.2) / 0.6)), live = 1 - Math.max(shuf, grip, tapW); // tapW: 톡톡 시작·끝에 손가락이 한 프레임에 툭 바뀌지 않게 섞음 (예전엔 0.5를 넘는 순간 전환)
       const GRIP = [0.95, 1.05, 1.12, 1.18], GUARD = [0.12, 0.2, 0.3, 0.42];
+      // 딜러: 손가락이 다 같은 각도로 펴지거나 굽어 갈퀴처럼 보이지 않게, 검지는 곧게·약지·새끼는 더 말리는 자연스러운 층을 더 줌
+      // (가만히 둔 사람 손은 새끼 쪽으로 갈수록 더 굽음). 덱을 쥔 손(손바닥이 위)은 손가락을 모아 덱 옆을 감쌈
+      const DC = ch.dealer ? (this.fingerK || { casc: [-0.06, 0.04, 0.14, 0.26], spread: 0.45 }) : null;
+      const deckHold = ch.dealer && k === 'l' ? Math.min(1, Math.max(0, (Math.abs(C.lRoll || 0) - 1.2) / 1)) * Math.min(1, curl / 0.5) : 0;
       for (let f = 1; f <= 4; f++) {
         // 기본: 굽힘 층 + 손가락마다 다른 속도의 미세 움직임
         let c = curl * (0.82 + 0.09 * (f - 1)) + 0.04 * (f - 1) + live * 0.05 * Math.sin(t * (0.7 + f * 0.23) + sd * 3 + f * 1.7);
+        if (DC) c += DC.casc[f - 1] * live * (1 - fist);
         // 카드 지킬 때: 손가락을 살짝 둥글게 세움
         c += (GUARD[f - 1] - c) * guard;
         // 잔 쥘 때: 네 손가락이 잔을 감쌈 (새끼 쪽이 더 깊게)
@@ -498,7 +524,8 @@ export class AvatarBody {
         let m1 = c * 1.25, m2 = c * 0.8;
         if (tapW > 0) { const tc = -Math.max(0, Math.sin(t * 16 - (f - 1) * 0.9)) * 0.7 + 0.15; c += (tc - c) * tapW; m1 += (0.2 - m1) * tapW; m2 += (0.15 - m2) * tapW; }
         // 손가락 벌림: 편 손은 살짝 벌어지고 쥔 손은 모임
-        const spread = (0.07 - 0.06 * Math.min(1, c)) * (f - 2.5) * (1 - grip);
+        let spread = (0.07 - 0.06 * Math.min(1, c)) * (f - 2.5) * (1 - grip);
+        if (DC) spread *= DC.spread * (1 - 0.8 * deckHold);
         rotateWorld(B[`${S}_Finger${f}`], ay, sx * spread);
         rotateWorld(B[`${S}_Finger${f}`], ax, c * 0.75);
         rotateWorld(B[`${S}_Finger${f}1`], ax, m1 * 0.8);
