@@ -1,0 +1,88 @@
+<!doctype html><html><body style="margin:0;background:#000">
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+const R = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); R.setSize(512, 512); document.body.appendChild(R.domElement);
+R.outputColorSpace = THREE.SRGBColorSpace;
+const tl = new THREE.TextureLoader();
+async function tex(u) { const t = await tl.loadAsync(u); t.colorSpace = THREE.SRGBColorSpace; return t; }
+window.view = async (dir) => {
+  const L = new FBXLoader(); L.manager.setURLModifier(u => (/\.(tga|png|jpe?g)$/i.test(u) && !u.includes('/dz/') ? 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' : u));
+  const obj = await L.loadAsync(dir + 'model.fbx'); obj.updateMatrixWorld(true);
+  const head = await tex(dir + 'head.png').catch(() => null), op = await tex(dir + 'opacity.png').catch(() => null);
+  const info = [];
+  obj.traverse(m => { if (!m.isMesh) return; const ms = [m.material].flat(); info.push(m.name + ':' + ms.map(x => x.name).join('|') + ':' + m.geometry.attributes.position.count);
+    const pick = x => /opacity/i.test(x.name) ? new THREE.MeshBasicMaterial({ map: op, alphaTest: 0.35, side: THREE.DoubleSide, transparent: false }) : /head/i.test(x.name) ? new THREE.MeshBasicMaterial({ map: head }) : new THREE.MeshBasicMaterial({ color: 0x555555 });
+    m.material = Array.isArray(m.material) ? m.material.map(pick) : pick(m.material); });
+  let hb; obj.traverse(o => { if (o.isBone && o.name === 'Bip01_Head') hb = o; });
+  const hp = hb.getWorldPosition(new THREE.Vector3());
+  const sc = new THREE.Scene(); sc.background = new THREE.Color(0x777777); sc.add(obj);
+  const out = [];
+  for (const a of [0, 0.9, 3.14]) {
+    const cam = new THREE.PerspectiveCamera(30, 1, 1, 1000); cam.position.set(hp.x + Math.sin(a) * 75, hp.y + 2, hp.z + Math.cos(a) * 75); cam.lookAt(hp.x, hp.y - 4, hp.z);
+    R.render(sc, cam); out.push(R.domElement.toDataURL('image/jpeg', 0.85));
+  }
+  return { out, info, hp: hp.toArray() };
+};
+
+window.extract = async (dir) => {
+  const L = new FBXLoader(); L.manager.setURLModifier(u => (/\.(tga|png|jpe?g)$/i.test(u) ? 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' : u));
+  const obj = await L.loadAsync(dir + 'model.fbx'); obj.updateMatrixWorld(true);
+  let mesh; obj.traverse(m => { if (m.isSkinnedMesh && !mesh) mesh = m; });
+  const g = mesh.geometry, mats = [mesh.material].flat(), mi = mats.findIndex(x => /opacity/i.test(x.name));
+  if (mi < 0) return null;
+  const idx = g.index ? g.index.array : null, tri = [];
+  for (const gr of g.groups) if (gr.materialIndex === mi) for (let i = gr.start; i < gr.start + gr.count; i++) tri.push(idx ? idx[i] : i);
+  const map = new Map(), vs = [];
+  for (const v of tri) if (!map.has(v)) { map.set(v, vs.length); vs.push(v); }
+  const A = g.attributes, n = vs.length, used = new Map(), bones = [];
+  const pos = new Float32Array(n * 3), nrm = new Float32Array(n * 3), uv = new Float32Array(n * 2), sw = new Float32Array(n * 4), si = new Uint16Array(n * 4);
+  vs.forEach((v, k) => {
+    for (let c = 0; c < 3; c++) { pos[k * 3 + c] = A.position.array[v * 3 + c]; nrm[k * 3 + c] = A.normal.array[v * 3 + c]; }
+    uv[k * 2] = A.uv.array[v * 2]; uv[k * 2 + 1] = A.uv.array[v * 2 + 1];
+    for (let c = 0; c < 4; c++) {
+      const w = A.skinWeight.array[v * 4 + c], b = A.skinIndex.array[v * 4 + c];
+      sw[k * 4 + c] = w; if (w <= 0) { si[k * 4 + c] = 0; continue; }
+      if (!used.has(b)) { used.set(b, bones.length); bones.push(b); }
+      si[k * 4 + c] = used.get(b);
+    }
+  });
+  const ind = new Uint32Array(tri.map(v => map.get(v)));
+  const sk = mesh.skeleton;
+  const b64 = a => { const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+  return { count: n, tris: ind.length, bones: bones.map(b => sk.bones[b].name), inv: bones.map(b => Array.from(sk.boneInverses[b].elements)), bind: Array.from(mesh.bindMatrix.elements),
+    pos: b64(pos), nrm: b64(nrm), uv: b64(uv), sw: b64(sw), si: b64(si), ind: b64(ind) };
+};
+
+window.headVerts = async (dir) => {
+  const L = new FBXLoader(); L.manager.setURLModifier(u => (/\.(tga|png|jpe?g)$/i.test(u) ? 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' : u));
+  const obj = await L.loadAsync(dir + 'model.fbx'); obj.updateMatrixWorld(true);
+  let mesh; obj.traverse(m => { if (m.isSkinnedMesh && !mesh) mesh = m; });
+  const g = mesh.geometry, mats = [mesh.material].flat(), hi = mats.findIndex(x => /head/i.test(x.name));
+  const out = [], seen = new Set(), v = new THREE.Vector3(), n = new THREE.Vector3();
+  const nm = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
+  for (const gr of g.groups) if (gr.materialIndex === hi) for (let i = gr.start; i < gr.start + gr.count; i++) {
+    const k = g.index ? g.index.array[i] : i;
+    v.fromBufferAttribute(g.attributes.position, k).applyMatrix4(mesh.matrixWorld);
+    const key = v.toArray().map(x => x.toFixed(3)).join(); if (seen.has(key)) continue; seen.add(key);
+    n.fromBufferAttribute(g.attributes.normal, k).applyMatrix3(nm).normalize();
+    out.push(+v.x.toFixed(4), +v.y.toFixed(4), +v.z.toFixed(4), +n.x.toFixed(3), +n.y.toFixed(3), +n.z.toFixed(3));
+  }
+  return { v: out, M: Array.from(mesh.matrixWorld.elements) };
+};
+window.headGeo = async (dir) => {
+  const L = new FBXLoader(); L.manager.setURLModifier(u => (/\.(tga|png|jpe?g)$/i.test(u) ? 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' : u));
+  const obj = await L.loadAsync(dir + 'model.fbx'); obj.updateMatrixWorld(true);
+  let mesh; obj.traverse(m => { if (m.isSkinnedMesh && !mesh) mesh = m; });
+  const g = mesh.geometry, mats = [mesh.material].flat(), hi = mats.findIndex(x => /head/i.test(x.name));
+  const P = [], U = [], N = [];
+  for (const gr of g.groups) if (gr.materialIndex === hi) for (let i = gr.start; i < gr.start + gr.count; i++) {
+    const k = g.index ? g.index.array[i] : i;
+    for (let a = 0; a < 3; a++) { P.push(g.attributes.position.array[k * 3 + a]); N.push(g.attributes.normal.array[k * 3 + a]); }
+    U.push(g.attributes.uv.array[k * 2], g.attributes.uv.array[k * 2 + 1]);
+  }
+  return { P, U, N };
+};
+window.ready = true;
+</script></body></html>

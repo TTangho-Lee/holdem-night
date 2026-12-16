@@ -26,6 +26,8 @@ m_p, s_p = pl.mean(0), pl.std(0) + 1e-3; m_h, s_h = hl.mean(0), hl.std(0) + 1e-3
 k = np.minimum(s_p / s_h, 1.6); k[1:] = np.minimum(k[1:], 1.2)
 tl = cv2.cvtColor(T, cv2.COLOR_BGR2LAB).astype(np.float32)
 new = (lab - m_h) * k + m_p
+# 밝은 머리색(금발)일 때 원래 머리선 가장자리(피부와 섞인 곳)가 하얗게 뜨지 않게 사진 머리 색 범위 안으로
+new = np.clip(new, m_p - 2.2 * s_p, m_p + 1.6 * s_p)
 hm = cv2.GaussianBlur(hair.astype(np.float32), (7, 7), 1.5)[..., None]
 o = tl * (1 - hm) + new * hm
 # neck: blend the head skin toward the body photo skin so the collar seam disappears
