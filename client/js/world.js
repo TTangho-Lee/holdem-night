@@ -6,8 +6,8 @@ import * as TX from './textures.js';
 import { sfx } from './sound.js';
 import { loadAvatar, AvatarBody, PLAYER_AVATARS, DEALER_AVATAR, avatarsEnabled, QUALITY, setAnisotropy, customizeBody } from './avatar.js';
 import { AVATAR_LOOKS } from './makechar-core.js';
-import { DEALER_COUNT, loadDealerAssets, dressDealer } from './dealers.js';
-import { PostFX, AutoTier, FX_TIERS, initialTier, backroomEnvironment } from './graphics.js';
+import { DEALER_COUNT, loadDealerAssets, dressDealer, setDealerEnvironment } from './dealers.js';
+import { PostFX, AutoTier, FX_TIERS, initialTier, backroomEnvironment, softEnvironment } from './graphics.js';
 
 const softKnee = x => x - 0.04 * (1 - Math.exp(-x / 0.04)); // 0에서 기울기 0으로 시작해 점점 x-0.04에 가까워짐
 const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -680,7 +680,7 @@ export class World {
     this.mySeat = -1;
     this.glowMat = this.makeGlowMat();
     // 주변 반사광 (실사 재질용, 한 번만 계산)
-    if (this.hq) { s.environment = backroomEnvironment(r); s.environmentIntensity = 0.9; }
+    if (this.hq) { s.environment = backroomEnvironment(r); s.environmentIntensity = 0.9; setDealerEnvironment(softEnvironment(r)); }
     this.buildRoom();
     this.buildTable();
     this.seats = Array.from({ length: NSEAT }, (_, i) => new SeatView(this, i));

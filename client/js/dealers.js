@@ -69,15 +69,19 @@ export function loadDealerAssets(id) {
   return texCache[id];
 }
 
+// 화질 높음에서 딜러에만 두르는 부드러운 주변광 (world.js가 렌더러로 한 번 만들어 넘김)
+let dealerEnv = null;
+export function setDealerEnvironment(env) { dealerEnv = env; }
 function materials(tex) {
+  const env = part => dealerEnv ? { envMap: dealerEnv, envMapIntensity: part === 'head' ? 0.4 : 0.28 } : { envMapIntensity: 2 };
   const mk = (map, part) => QUALITY === 'mid'
-    ? new THREE.MeshPhysicalMaterial({ map, roughness: part === 'head' ? 0.5 : 0.8, metalness: 0, envMapIntensity: 2, specularIntensity: part === 'head' ? 0.45 : 0.4,
-      sheen: part === 'head' ? 0.45 : 0.35, sheenRoughness: part === 'head' ? 0.55 : 0.8, sheenColor: part === 'head' ? '#ffffff' : '#6f6a64', sheenColorMap: part === 'head' ? map : null, // 머리 피부 광택은 텍스처 색을 따라감(머리카락 쪽은 어두워 광택 거의 없음)
+    ? new THREE.MeshPhysicalMaterial({ map, roughness: part === 'head' ? 0.5 : 0.8, metalness: 0, ...env(part), specularIntensity: part === 'head' ? 0.4 : 0.4,
+      sheen: part === 'head' ? 0.22 : 0.35, sheenRoughness: part === 'head' ? 0.6 : 0.8, sheenColor: part === 'head' ? '#ffffff' : '#6f6a64', sheenColorMap: part === 'head' ? map : null, // 머리 피부 광택은 텍스처 색을 따라감(머리카락 쪽은 어두워 광택 거의 없음)
       side: part === 'shell' ? THREE.DoubleSide : THREE.FrontSide })
     : new THREE.MeshStandardMaterial({ map, roughness: part === 'head' ? 0.55 : 0.8, metalness: 0, side: part === 'shell' ? THREE.DoubleSide : THREE.FrontSide });
   return {
     body: mk(tex.body, 'body'), head: mk(tex.head, 'head'),
-    hair: new THREE.MeshStandardMaterial({ map: tex.hair, roughness: 0.8, alphaTest: 0.35, side: THREE.DoubleSide, alphaToCoverage: true }),
+    hair: new THREE.MeshStandardMaterial({ map: tex.hair, roughness: 0.8, alphaTest: 0.35, side: THREE.DoubleSide, alphaToCoverage: true, ...(QUALITY === 'mid' && dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.3 } : {}) }),
     skirt: tex.skirt && mk(tex.skirt, 'shell'), hat: tex.hat && mk(tex.hat, 'shell'),
   };
 }

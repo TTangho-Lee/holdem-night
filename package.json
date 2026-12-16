@@ -79,7 +79,8 @@
           "utils/SkeletonUtils.js",
           "curves/NURBSCurve.js",
           "curves/NURBSUtils.js",
-          "libs/fflate.module.js"
+          "libs/fflate.module.js",
+          "environments/RoomEnvironment.js"
         ]
       }
     ],

@@ -9,7 +9,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const until = async (fn, ms = 20000) => { const t = Date.now(); while (Date.now() - t < ms) { try { if (await fn()) return true; } catch {} await sleep(200); } return false; };
 fs.mkdirSync(OUT, { recursive: true });
 (async () => {
-  const srv = spawn(process.execPath, ['-r', path.join(__dirname, 'pingpatch.cjs'), path.join(REPO, 'server.js')], { cwd: REPO, env: { ...process.env, PORT: String(PORT), HN_OPEN: '1', HN_TEST: '1', TURN_MS: '900000', HN_DEALER_FACES: '/mnt/project-files/holdem-night/dealers-10/face-pack' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const srv = spawn(process.execPath, ['-r', path.join(__dirname, 'pingpatch.cjs'), path.join(REPO, 'server.js')], { cwd: REPO, env: { ...process.env, PORT: String(PORT), HN_OPEN: '1', HN_TEST: '1', TURN_MS: '900000', HN_DEALER_FACES: process.env.FACES || '/mnt/project-files/holdem-night/dealers-10/face-pack' }, stdio: ['ignore', 'pipe', 'pipe'] });
   for (let i = 0; i < 100; i++) { const up = await new Promise(r => http.get(URL, res => { res.resume(); r(true); }).on('error', () => r(false))); if (up) break; await sleep(50); }
   const b = await puppeteer.launch({ executablePath: '/home/user/br/shell/chrome-headless-shell-linux64/chrome-headless-shell', headless: 'shell',
     args: ['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--no-proxy-server'], defaultViewport: { width: 900, height: 900 }, protocolTimeout: 1800000 });
@@ -26,14 +26,24 @@ fs.mkdirSync(OUT, { recursive: true });
       const u = await p.evaluate(() => {
         const W = window.__world, r = W.dealer.root; r.updateMatrixWorld(true);
         const V = r.position.constructor, out = [];
-        for (const [pos, at, fov] of [[[0, 1.3, 0.8], [0, 1.24, 0.05], 24], [[0.2, 1.2, 1.45], [0, 1.02, 0.15], 32], [[0.35, 1.32, 0.75], [0, 1.26, 0.02], 26]]) {
+        for (const [pos, at, fov] of [[[0, 1.3, 0.8], [0, 1.24, 0.05], 24], [[0.2, 1.2, 1.45], [0, 1.02, 0.15], 32], [[0.35, 1.32, 0.75], [0, 1.26, 0.02], 26], [[0, 1.27, 0.62], [0, 1.25, 0.05], 19]]) {
           const cam = W.camera.clone(); cam.fov = fov; cam.aspect = 1; cam.updateProjectionMatrix();
           cam.position.copy(r.localToWorld(new V(...pos))); cam.lookAt(r.localToWorld(new V(...at)));
           W.renderer.render(W.scene, cam); out.push(W.renderer.domElement.toDataURL('image/jpeg', 0.92));
         }
+        // 얼굴 정면: 머리뼈 기준 (머리뼈의 +y = 얼굴 앞, +x = 위)
+        let hb = null; W.dealer.body.model.traverse(o => { if (o.name === 'Bip01_Head') hb = o; });
+        if (hb) {
+          const hp = hb.getWorldPosition(new V()), q = hb.getWorldQuaternion(new hb.quaternion.constructor());
+          const fw = new V(0, 1, 0).applyQuaternion(q), up = new V(1, 0, 0).applyQuaternion(q);
+          const at = hp.clone().addScaledVector(up, 0.085).addScaledVector(fw, 0.06);
+          const cam = W.camera.clone(); cam.fov = 21; cam.aspect = 1; cam.updateProjectionMatrix();
+          cam.position.copy(at).addScaledVector(fw, 0.55); cam.up.copy(up); cam.lookAt(at);
+          W.renderer.render(W.scene, cam); out[3] = W.renderer.domElement.toDataURL('image/jpeg', 0.92);
+        }
         return out;
       });
-      u.forEach((x, i) => fs.writeFileSync(path.join(OUT, `d${id}_${tag}_${['face', 'body', 'side'][i]}.jpg`), Buffer.from(x.split(',')[1], 'base64')));
+      u.forEach((x, i) => fs.writeFileSync(path.join(OUT, `d${id}_${tag}_${['face', 'body', 'side', 'front'][i]}.jpg`), Buffer.from(x.split(',')[1], 'base64')));
       console.log('shot', id, tag);
     };
     for (const id of IDS.split(',').map(Number)) {

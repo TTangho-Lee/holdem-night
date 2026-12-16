@@ -27,8 +27,11 @@ for n in range(1, 11):
         save(f'{o}/{src}', f'{d}/{name}_s{ext}', big * 2 // 3 // 8 * 8) # 화질 낮음: 약 2/3 (1080→720 느낌)
     save(f'{o}/head.jpg', f'{pk}/head_celeb.jpg', 1024); save(f'{o}/head.jpg', f'{pk}/head_celeb_s.jpg', 680)
     # 얼굴 모양: 대체 얼굴 것은 저장소, 연예인 얼굴 것은 얼굴 묶음에 (사진 비율이라 같이 둠)
-    os.system(f'python3 -I /home/user/dz/tools/morph.py /home/user/dz/in/{n}/face_alt.png {d}/morph.json 2>/dev/null | tail -1')
-    os.system(f'python3 -I /home/user/dz/tools/morph.py /home/user/dz/in/{n}/face.png {pk}/morph_celeb.json 2>/dev/null | tail -1')
+    # 3D 얼굴형(3DDFA_V2, morph3d.py)을 주로 쓰고, 정면 비율(눈 간격·윤곽, morph.py)을 조금 더함
+    for ph, dst in [(f'/home/user/dz/in/{n}/face_alt.png', f'{d}/morph.json'), (f'/home/user/dz/in/{n}/face.png', f'{pk}/morph_celeb.json')]:
+        os.system(f'python3 -I /home/user/dz/tools/morph.py {ph} /tmp/_m2d.json 2>/dev/null | tail -1')
+        os.system(f'python3 -I /home/user/dz/tools/morph3d.py {ph} {dst} 2.4 0.7 /tmp/_m2d.json 0.35 2>/dev/null | grep -v "^W0000\\|^I0000" | tail -2')
+        if os.path.exists(dst + '.disp.npy'): os.remove(dst + '.disp.npy')
     r = lambda rings: [[round(x, 2) for x in ring] for ring in rings]
     top, acc, hair, hat = LOOK[n - 1]
     meta = {'name': NAMES[n - 1], 'look': {'top': top, 'accent': acc, 'hair': hair, 'hat': hat}}
