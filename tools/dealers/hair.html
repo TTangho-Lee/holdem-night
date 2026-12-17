@@ -55,7 +55,7 @@ window.extract = async (dir) => {
     pos: b64(pos), nrm: b64(nrm), uv: b64(uv), sw: b64(sw), si: b64(si), ind: b64(ind) };
 };
 
-window.headVerts = async (dir) => {
+window.headVerts = async (dir, re = 'head') => {
   const L = new FBXLoader(); L.manager.setURLModifier(u => (/\.(tga|png|jpe?g)$/i.test(u) ? 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' : u));
   const obj = await L.loadAsync(dir + 'model.fbx'); obj.updateMatrixWorld(true);
   let mesh; obj.traverse(m => { if (m.isSkinnedMesh && !mesh) mesh = m; });

@@ -4,6 +4,8 @@ from f08 import load; from f8filt import inner
 import numpy as np, trimesh
 OUT = sys.argv[1]
 d = np.load('/home/user/rt/fit2.npz'); V = d['V']; Wg = d['Wg']; groups = list(d['groups']); hm = d['hmask']
+import os
+VG = np.load(os.environ['GEO'])['V'] if os.environ.get('GEO') else V  # GEO=<npz>: 모양은 이 파일, 뼈 가중치는 fit2.npz(F08 얼굴 점 기준, 입·눈꺼풀 뼈가 제자리)
 m = np.load('/home/user/rt/mhbody.npz'); T, TT, VT = m['T'], m['TT'], m['VT']
 F8 = load(); names = [b['name'] for b in F8['bones']]; nb = len(names)
 # MH group weights -> F08 bone weights
@@ -26,13 +28,13 @@ used = np.unique(T)
 order = np.argsort(-Wb, 1)[:, :4]; ww = np.take_along_axis(Wb, order, 1); ww /= np.maximum(ww.sum(1, keepdims=True), 1e-9)
 print('unweighted', np.sum(Wb[used].sum(1) < 0.5))
 # normals on welded positions
-fn = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]]); N = np.zeros_like(V)
+fn = np.cross(VG[T[:, 1]] - VG[T[:, 0]], VG[T[:, 2]] - VG[T[:, 0]]); N = np.zeros_like(VG)
 for k in range(3): np.add.at(N, T[:, k], fn)
 N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-9)
 # split by uv seams
 key = T.ravel().astype(np.int64) * 100000 + TT.ravel(); _, first, inv = np.unique(key, return_index=True, return_inverse=True)
 vi = T.ravel()[first]; ui = TT.ravel()[first]
-pos = V[vi].astype(np.float32); nrm = N[vi].astype(np.float32); uv = VT[ui].astype(np.float32)
+pos = VG[vi].astype(np.float32); nrm = N[vi].astype(np.float32); uv = VT[ui].astype(np.float32)
 siO = order[vi].astype(np.uint16); swO = ww[vi].astype(np.float32); ind = inv.astype(np.uint32)
 parts = [('pos', pos), ('nrm', nrm), ('uv', uv), ('sw', swO), ('si', siO), ('ind', ind)]
 lay = {}; buf = b''

@@ -36,7 +36,9 @@ r1, r2 = rng.random(NS), rng.random(NS); s = np.sqrt(r1); b = np.stack([1 - s, s
 SP = (A[ti] * b[:, :, None]).sum(1); SU = (uv8[t8[ti]] * b[:, :, None]).sum(1); SM = tm[ti]; SN = fn8[ti]
 KN = 3.0  # cm per unit normal
 tree = cKDTree(np.concatenate([SP, KN * SN], 1))
-imgs = [np.asarray(Image.open(f'/home/user/dz/old/{D}_{k}.jpg').convert('RGB')).astype(np.float32) for k in ('body', 'head')]
+import os  # HEAD=<jpg>: 얼굴 텍스처(F08 UV)를 바꿔 굽기 (사진 얼굴, photo.sh)
+src_ = lambda k: os.environ['HEAD'] if k == 'head' and os.environ.get('HEAD') else f'/home/user/dz/old/{D}_{k}.jpg'
+imgs = [np.asarray(Image.open(src_(k)).convert('RGB')).astype(np.float32) for k in ('body', 'head')]
 def sample(img, uv):
     h, w = img.shape[:2]; x = np.clip(uv[:, 0] * w - 0.5, 0, w - 1.001); y = np.clip((1 - uv[:, 1]) * h - 0.5, 0, h - 1.001)
     x0, y0 = x.astype(int), y.astype(int); fx, fy = (x - x0)[:, None], (y - y0)[:, None]
@@ -75,7 +77,7 @@ X = np.clip(xy[:, 0], 0, RES - 1); Y = np.clip(RES - 1 - xy[:, 1], 0, RES - 1)
 out[Y, X] = col; cov[Y, X] = True
 sty = np.asarray(Image.open(f'/home/claude/holdem-night/client/avatars/dealers/{D}/body.jpg').convert('RGB')).astype(np.float32)
 scol = np.zeros_like(col); s0 = mm == 0; scol[s0] = sample(sty, uvq[s0]); scol[~s0] = -1
-np.savez('/home/user/rt/bake_tex.npz', X=X, Y=Y, mat=mm, tri=np.concatenate(pix_t), bary=np.concatenate(pix_b), raw=col, sty=scol)
+np.savez('/home/user/rt/bake_tex.npz', X=X, Y=Y, mat=mm, tri=np.concatenate(pix_t), bary=np.concatenate(pix_b), raw=col, sty=scol, uv8=uvq.astype(np.float32))
 # dilate uncovered texels
 from scipy.ndimage import distance_transform_edt
 _, (iy, ix) = distance_transform_edt(~cov, return_indices=True)

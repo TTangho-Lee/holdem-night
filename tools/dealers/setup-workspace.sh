@@ -40,8 +40,12 @@ cd /home/user/br
 [ -f package.json ] || npm init -y >/dev/null
 npm install puppeteer-core@^26.1.0
 if [ ! -x shell/chrome-headless-shell-linux64/chrome-headless-shell ]; then
-  mkdir -p shell && curl -fL -o /tmp/chs.zip "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VER/linux64/chrome-headless-shell-linux64.zip"
-  unzip -q -o /tmp/chs.zip -d shell && rm /tmp/chs.zip
+  mkdir -p shell
+  if curl -fL -o /tmp/chs.zip "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VER/linux64/chrome-headless-shell-linux64.zip"; then
+    unzip -q -o /tmp/chs.zip -d shell && rm /tmp/chs.zip
+  elif command -v google-chrome >/dev/null; then  # 받을 수 없으면(사내망 등) 설치된 크롬을 그 자리에 연결 (2026-12-17 클라우드, Chrome for Testing 158 로 확인)
+    mkdir -p shell/chrome-headless-shell-linux64 && ln -sf "$(command -v google-chrome)" shell/chrome-headless-shell-linux64/chrome-headless-shell
+  else echo "!! 헤드리스 크롬을 받지 못했어요"; exit 1; fi
 fi
 
 say "Rocketbox (F08 원본 텍스처, 기증 머리 F07/F14/F15)"
@@ -54,7 +58,7 @@ A=$RB/Assets/Avatars/Adults
 cp "$REPO"/client/avatars/Female_Adult_08/* /home/user/dz/src/Female_Adult_08/ 2>/dev/null || { mkdir -p /home/user/dz/src/Female_Adult_08 && cp "$REPO"/client/avatars/Female_Adult_08/* /home/user/dz/src/Female_Adult_08/; }
 python3 - <<EOF
 from PIL import Image
-import os
+import os, glob
 A = '$A'; S = '/home/user/dz/src'
 f8 = A + '/Female_Adult_08/Textures/f008_'
 for k in ('head_color', 'body_color', 'opacity_color'):
@@ -63,13 +67,17 @@ for n in ('07', '14', '15'):
     d = f'{S}/hair/F{n}'; os.makedirs(d, exist_ok=True)
     src = f'{A}/Female_Adult_{n}'
     os.system(f'cp "{src}/Export/Female_Adult_{n}.fbx" "{d}/model.fbx"')
-    Image.open(f'{src}/Textures/f0{n}_opacity_color.tga').save(f'{d}/opacity.png')
-    Image.open(f'{src}/Textures/f0{n}_head_color.tga').save(f'{d}/head.png')
+    # 텍스처 번호가 모델 번호와 다름 (14 → f017, 15 → f018)
+    tex = lambda k: glob.glob(f'{src}/Textures/f0*_{k}.tga')[0]
+    Image.open(tex('opacity_color')).save(f'{d}/opacity.png')
+    Image.open(tex('head_color')).save(f'{d}/head.png')
 print('rocketbox textures ok')
 EOF
 
 say "MakeHuman 1.1 데이터 (실사풍 몸)"
 [ -d /home/claude/ext/mh/makehuman/.git ] || git clone --depth 1 https://github.com/makehumancommunity/makehuman /home/claude/ext/mh/makehuman
+# 도구는 /home/claude/ext/mh/makehuman/data 를 씀 (저장소 안에서는 makehuman/makehuman/data)
+[ -e /home/claude/ext/mh/makehuman/data ] || ln -s makehuman/data /home/claude/ext/mh/makehuman/data
 
 say "3DDFA_V2 (얼굴 모양 morph3d.py, BFM 기반 데이터라 저장소에 넣지 않음)"
 [ -d /home/user/ext/3ddfa/.git ] || git clone --depth 1 https://github.com/cleardusk/3DDFA_V2 /home/user/ext/3ddfa
@@ -78,8 +86,9 @@ ls /home/user/ext/3ddfa/weights/mb1_120x120.pth /home/user/ext/3ddfa/configs/bfm
 
 say "MediaPipe 모델 (Apache 2.0)"
 cd /home/user/dz/models
-[ -f pose_landmarker_full.task ] || curl -fLO https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task
-[ -f selfie_multiclass.tflite ] || curl -fL -o selfie_multiclass.tflite https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite
+# 받을 수 없으면(사내망 등) 건너뜀: 몸 텍스처 투영(segm.py, pose.py)만 못 쓰고, 사진 얼굴 실사풍(real/photo.sh)은 haircls.py 로 대신함
+[ -f pose_landmarker_full.task ] || curl -fLO https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task || echo "!! pose_landmarker 를 받지 못함"
+[ -f selfie_multiclass.tflite ] || curl -fL -o selfie_multiclass.tflite https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite || echo "!! selfie_multiclass 를 받지 못함"
 # 얼굴 점·머리 구분 모델은 저장소 client/vendor/mediapipe 에 있음
 
 say "도구 복사"
@@ -105,4 +114,5 @@ cat <<'EOF'
    node tools/headverts.cjs ; node tools/headgeo.cjs F08 F07 F14 F15 ; python3 tools/shell.py
 3) 딜러 하나: bash tools/dealer.sh 8 → python3 tools/export.py 8
 4) 실사풍 8번: bash /home/user/rt/full.sh
+5) 실사풍 8번을 원본 사진 얼굴로(얼굴 묶음 전용): bash /home/user/rt/photo.sh 8 <얼굴 묶음 폴더>
 EOF

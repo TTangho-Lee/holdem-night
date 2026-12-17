@@ -9,7 +9,7 @@ const PORT = 5800 + Math.floor(Math.random() * 400), URL = `http://127.0.0.1:${P
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const until = async (fn, ms = 20000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await fn()) return true; await sleep(100); } return false; };
 (async () => {
-  const srv = spawn(process.execPath, ['-r', '/home/claude/holdem-night/tools/dealers/pingpatch.cjs', path.join(REPO, 'server.js')], { cwd: REPO, env: { ...process.env, PORT: String(PORT), HN_OPEN: '1', HN_TEST: '1', TURN_MS: '900000', HN_DEALER_FACES: '/mnt/project-files/holdem-night/dealers-10/face-pack' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const srv = spawn(process.execPath, ['-r', '/home/claude/holdem-night/tools/dealers/pingpatch.cjs', path.join(REPO, 'server.js')], { cwd: REPO, env: { ...process.env, PORT: String(PORT), HN_OPEN: '1', HN_TEST: '1', TURN_MS: '900000', HN_DEALER_FACES: process.env.FACES || '/mnt/project-files/holdem-night/dealers-10/face-pack' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let srvOut = ''; srv.stdout.on('data', d => (srvOut += d)); srv.stderr.on('data', d => (srvOut += d));
   for (let i = 0; i < 100; i++) { const up = await new Promise(r => http.get(URL, res => { res.resume(); r(true); }).on('error', () => r(false))); if (up) break; await sleep(50); }
   const b = await puppeteer.launch({ executablePath: '/home/user/br/shell/chrome-headless-shell-linux64/chrome-headless-shell', headless: 'shell',
@@ -50,7 +50,7 @@ const until = async (fn, ms = 20000) => { const t = Date.now(); while (Date.now(
         const out = [];
         for (const off of OFFS.v) {
           const cam = W.camera.clone(); cam.fov = 30; cam.aspect = 1; cam.updateProjectionMatrix();
-          cam.position.copy(r.localToWorld(new r.position.constructor(...off))); cam.lookAt(at);
+          cam.position.copy(r.localToWorld(new r.position.constructor(...off.slice(0, 3)))); cam.lookAt(off.length > 3 ? r.localToWorld(new r.position.constructor(...off.slice(3))) : at); // [x,y,z, 보는 곳 x,y,z]
           W.renderer.setRenderTarget(null); W.renderer.render(W.scene, cam);
           out.push(W.renderer.domElement.toDataURL('image/jpeg', 0.88));
         }

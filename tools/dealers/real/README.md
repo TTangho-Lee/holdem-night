@@ -10,11 +10,19 @@
 - `all.sh`: 굽기부터 저장소 복사까지. 작업 경로(`/home/user/rt`, `/home/user/dz`, MakeHuman 데이터 `/home/claude/ext/mh`)는 작업 PC 기준이라 바꿔서 씁니다. `f08.json` 은 `rx.cjs`(헤드리스 크롬, `rx.html`)로 F08 메시를 덤프한 것.
 - 확인: `prev.py`(4방향 미리보기), `realshot.cjs`(motionshot 에 카메라 `OFFS`/`AT` 환경값을 더한 것, `ADJ='W.dealer.leanGain=0'` 이면 숙이지 않은 자세로 같은 조건 비교)
 
-사진 얼굴 묶음(집 서버 얼굴 폴더)은 실사풍 몸에는 쓰지 않습니다. 실사풍 8번은 늘 저장소의 대체 얼굴로 나옵니다.
+저장소의 실사풍 8번은 대체 얼굴입니다. 원본 사진 얼굴 실사풍은 아래 `photo.sh` 로 만들어 집 서버 얼굴 폴더에만 둡니다.
 
-## 파일
-- 순서에 쓰는 것: `rx.cjs`+`rx.html`(f08.json), `fit.py`, `mhshot.py`, `detect.py`, `lmwarp.py`, `shrink.py`, `keepfilt.py`, `bake.py`, `f8filt.py`, `cls.py`, `clean.py`, `build_real.py`, `mhlib.py`, `f08.py`, `view.py`+`view.cjs`+`view.html`(헤드리스 크롬 렌더)
-- 확인용: `prev.py`, `show_fit.py`, `geo.py`, `grid.py`(사진 이어 붙이기), `realshot.cjs`, `build_mh.py`(MH 기본 몸만), `cc.py`(쓰지 않은 Catmull-Clark 시험)
-- `f08.json`: `rx.cjs` 결과(Rocketbox F08, MIT). `/home/user/dz/f08.json` 으로 복사해서 씀
-- `bake.py` 는 `/home/user/dz/old/d8_{body,head}.jpg` 를 씀: 그림체 이전 사진 텍스처라 `git show 6b80790:client/avatars/dealers/d8/body.jpg` (head.jpg 도 같게)로 꺼냄
-- 중간 결과(`fit*.npz`, `bake_tex.npz` 188MB 등)는 다시 만들 수 있어 저장소에 없음
+## 원본 사진 얼굴로 (얼굴 묶음 전용, 10명, 2026-12-17)
+`bash photo.sh <n> <얼굴 묶음 폴더>` → `<폴더>/d<n>/real/{body.bin, body.json, skin.jpg}` 와 `<폴더>/d<n>/dealer.json`(저장소 dealer.json + `"real"`). 사진에서 나온 모양·텍스처라 **공개 저장소에 넣지 않습니다.** 8번은 `CLOTH=red`(사진 새틴 그대로), 1번은 `ACC=bunny`(산타 모자 대신 빨간 토끼귀 머리띠).
+- 게임 코드는 바꾸지 않습니다. 서버가 얼굴 폴더를 `/avatars/dealers` 에 저장소보다 먼저 붙이므로(`server.js` `FACE_DIR`), 얼굴 폴더의 `d<n>/dealer.json`·`d<n>/real/` 이 저장소 것 대신 나갑니다. 끄려면 얼굴 폴더의 그 딜러 `dealer.json` 과 `real` 을 지웁니다(`FACE_SET='alt'` 로는 안 꺼짐). 저장소 dealer.json 을 바꾸면 얼굴 폴더 것도 다시 만들어야 함.
+- 얼굴 모양: `phtarget.py` 가 사진(`in/<n>/face.png`)의 MediaPipe 3D 얼굴 점을 F08 좌표로 옮김. 눈꼬리·눈머리·콧등·이마 점으로 맞춰서 눈 위치(F08 눈알·눈 뼈)는 그대로이고, 턱·광대·코·입·얼굴 길이는 사진을 따름. 깊이는 0.7만, 코끝보다 위 얼굴 둘레는 0.25만 옮김(많이 옮기면 귀가 눌림). 이 점을 `lmwarp.py` 의 목표로 씀(`TARGET=`).
+- 뼈 가중치·텍스처 자리: F08 점 기준 모양(`fit2_f08.npz`, 딜러 공통)으로 정하고 모양만 사진 쪽으로 바꿈(`build_real.py` 의 `GEO=`). 입·눈꺼풀 뼈가 제자리라 웃음·깜빡임이 따라옴.
+- 텍스처: 사진 얼굴을 F08 UV에 옮긴 것(`face.py` → `head.py`, `bake.py` 의 `HEAD=`)을 바탕으로, `phproj.py` 가 사진을 새 얼굴에 정면 투영해 눈썹·눈매·코·입술의 잔결과 색을 얹음(사진의 큰 명암은 뺌, 이마 위 모자·장식 색은 뺌). 피부색 비율(밝기는 그대로)을 사진 뺨·이마 색에 맞춤.
+- 옷(`clean.py` `CLOTH=sty`): 그림체 몸 텍스처에서 손과 같은 피부색이 아닌 곳을 옷으로 보고, 그림체의 깨끗한 옷 색 + 사진 잔결(천 결)을 씀. 머리카락(`cls.py` `HAIRUV=1`)은 색 대신 F08 머리카락 칸 + 정수리·뒤통수(기증 머리 틈으로 보이는 곳). 남길 머리 덩어리(`keepfilt.py` `KEEP=mask`)도 F08 머리카락 칸으로.
+- 옷 밑 몸(`dress.py`): MH 몸은 맨몸 굴곡이 있어 옷 텍스처가 몸에 그린 것처럼 보임 → 옷 덮인 곳(구멍은 메움)을 F08(옷 입은 몸) 표면 쪽으로 당기고, 몸통 앞은 F08 표면에 거의 붙인 뒤 크게 편 면 위 높이만 섞어 둥글게, 가슴 끝(작은 면이 촘촘한 곳) 둘레 4cm 는 막처럼 평평하게.
+- 눈(`lid.py`): 사진 점 그대로면 눈을 크게 뜬 것처럼 보여서 윗눈꺼풀을 아랫눈꺼풀 쪽으로 0.25 만큼(가운데일수록 많이) 내림. 눈알 둘레를 따라 미끄러지게 해서 눈꺼풀이 눈알을 덮지 않음(`LID=`).
+- 토끼귀(`acc_bunny.py`): 머리 겉면(실사풍 머리 + F08 머리카락)에 맞춘 머리띠, 빨간 벨벳 귀(앞면 가운데는 밝은 안쪽 색, 끝은 앞으로 조금 굽힘), 금·흰 방울과 초록 잎 장식. 머리 뼈에 100%로 묶어 `body.bin` 에 덧붙이고 색은 `skin.jpg` 의 빈 칸에 칠함. 실사풍(PC 화질 높음)에서만 보이고, 휴대폰·낮음 화질은 모자 없이 나옴.
+- `selfie_multiclass`·`pose_landmarker` 모델이 없으면 `../haircls.py`(저장소의 hair_segmenter)로 머리카락 구분을 대신 만듦. 몸 텍스처는 PR #10 시점 사진 텍스처(`old/d<n>_body.jpg`)를 씀.
+- 확인: `DID=<n> FACES=<얼굴 묶음 폴더> bash faceshot.sh <out>` — 고개를 정면에 고정하고(쉴 때 둘러보기·시선·깜빡임 끔) 찍음.
+- 모양만 다시(텍스처 그대로): `bash geo.sh <n> <얼굴 묶음 폴더>` — photo.sh 가 남긴 `keep/d<n>/` 로 dress → lid → body.bin (1번은 `ACC=bunny`). `OFFS` 에 `[x,y,z, 보는 곳 x,y,z]` 로 보기마다 보는 곳을 줄 수 있음.
+- 남은 것: 머리카락은 F08·기증 머리 그대로(사진 머리 모양과 다름), 눈동자 색은 저장소 텍스처 또는 얼굴 폴더 `head_celeb.jpg`, 옆얼굴 턱선 옅은 꺾임, 옷 경계가 조금 들쭉날쭉.

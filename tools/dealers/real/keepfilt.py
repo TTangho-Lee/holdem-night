@@ -14,4 +14,12 @@ for t in keep:
   if (lum>0.35).sum()>=2: drop+=1
   else: out.append(int(t))
 print(len(keep),drop)
+import os
+if os.environ.get('KEEP') == 'mask':  # 텍스처 밝기 대신 F08 머리카락 칸(bk/f08_hairmask.png)으로
+  hm=np.asarray(Image.open('/home/user/dz/bk/f08_hairmask.png').convert('L'))/255.; H2,W2=hm.shape; out=[]
+  for t in keep:
+    u=uv[3*t:3*t+3]
+    v=[hm[int(np.clip((1-(b@u)[1])*H2,0,H2-1)),int(np.clip((b@u)[0]*W2,0,W2-1))] for b in map(np.array,bs)]
+    if (np.array(v)>0.5).sum()>=2: out.append(int(t))
+  print('mask keep',len(out))
 np.save('f08_hairtris2.npy',np.array(out))

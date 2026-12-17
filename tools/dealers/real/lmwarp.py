@@ -32,6 +32,11 @@ for i, u in enumerate(LU):
     ok = np.where((b1 >= -1e-4) & (b2 >= -1e-4) & (b1 + b2 <= 1 + 1e-4))[0]
     if len(ok):
         k = ok[0]; Pf[i] = P8[hT[k, 0]] * (1 - b1[k] - b2[k]) + P8[hT[k, 1]] * b1[k] + P8[hT[k, 2]] * b2[k]
+# TARGET=<npy>: F08 얼굴 점 대신 사진에서 얻은 목표 점(phtarget.py)으로 휨
+import os
+if os.environ.get('TARGET'):
+    Tt = np.load(os.environ['TARGET']); n_ = min(len(Tt), len(Pf)); okt = ~np.isnan(Tt[:n_]).any(1)
+    Pf[:n_][okt] = Tt[:n_][okt]; print('photo targets', okt.sum())
 MOUTH = [78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308, 324, 318, 402, 317, 14, 87, 178, 88, 95]
 use = ~np.isnan(Pm).any(1) & ~np.isnan(Pf).any(1); use[MOUTH] = False
 # silhouette landmarks from the front render are unreliable: keep ones whose MH normal faces the camera
