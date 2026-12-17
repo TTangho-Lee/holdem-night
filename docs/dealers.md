@@ -21,6 +21,7 @@
 - 파일: `d8/real/body.bin`(1.1MB), `body.json`, `skin.jpg`(2048, 약 0.5MB). 실사풍 8번을 처음 볼 때만 받습니다.
 - 재질: 피부만 따로 `MeshPhysicalMaterial`(sheen, 그늘 경계를 살짝 붉게). 피부 속 산란(SSS)과 한 올 머리카락은 없습니다.
 - 얼굴: 저장소에는 대체 얼굴 실사풍(8번)만 있습니다. 10명 모두의 원본 사진 얼굴 실사풍(얼굴 골격·눈꺼풀까지 사진에 맞춤, 1번은 빨간 토끼귀)은 `tools/dealers/real/photo.sh` 로 만들어 집 서버 얼굴 폴더의 `d<n>/dealer.json` 과 `d<n>/real/` 에 둡니다. 그 파일이 있으면 서버가 저장소 파일 대신 보냅니다(지우면 원래대로).
+- 옷감 재질: `real/mat.png`(옷감 지도, `body.json` 의 `"mat"`)가 있으면 옷 칸은 옷감마다 다르게 빛을 받습니다. 새틴·실크는 세로로 길게 늘어나는 광택, 벨벳·튤·털은 가장자리가 밝게 도는 광택, 트위드·울·데님·면은 잔 천 결. 치마·모자는 `dealer.json` 의 `"fabric"`. 지도가 없으면 예전처럼 피부와 같은 재질. 만들기는 `tools/dealers/real/mat.py`(옷감 종류는 `tools/dealers/bodysty.json` 의 `fabric`).
 - 끄기: `d8/dealer.json` 의 `"real"` 을 지우면 그림체로 돌아갑니다.
 - 만들기: `tools/dealers/real/README.md`
 

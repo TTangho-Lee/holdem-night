@@ -267,6 +267,11 @@
       ]
      }
     ]
+   },
+   "fabric": {
+    "red": "velvet",
+    "fur": "fur",
+    "belt": "leather"
    }
   },
   "2": {
@@ -354,6 +359,10 @@
       "g": 0.45
      }
     ]
+   },
+   "fabric": {
+    "pink": "tulle",
+    "white": "lace"
    }
   },
   "3": {
@@ -427,6 +436,9 @@
       ]
      }
     ]
+   },
+   "fabric": {
+    "black": "velvet"
    }
   },
   "4": {
@@ -530,6 +542,10 @@
       ]
      }
     ]
+   },
+   "fabric": {
+    "cream": "silk",
+    "pink": "silk"
    }
   },
   "5": {
@@ -648,6 +664,11 @@
       ]
      }
     ]
+   },
+   "fabric": {
+    "tweed": "tweed",
+    "tights": "nylon",
+    "shoe": "leather"
    }
   },
   "6": {
@@ -749,6 +770,10 @@
       ]
      }
     ]
+   },
+   "fabric": {
+    "black": "wool",
+    "pearl": "pearl"
    }
   },
   "7": {
@@ -831,6 +856,10 @@
       "g": 0.6
      }
     ]
+   },
+   "fabric": {
+    "blue": "tulle",
+    "shoe": "leather"
    }
   },
   "8": {
@@ -982,6 +1011,10 @@
       ]
      }
     ]
+   },
+   "fabric": {
+    "red": "satin",
+    "shoe": "leather"
    }
   },
   "9": {
@@ -1134,6 +1167,13 @@
       "g": 0.3
      }
     ]
+   },
+   "fabric": {
+    "pink": "tweed",
+    "black": "wool",
+    "tights": "nylon",
+    "hound": "tweed",
+    "red": "wool"
    }
   },
   "10": {
@@ -1209,6 +1249,10 @@
       "g": 0.7
      }
     ]
+   },
+   "fabric": {
+    "white": "jersey",
+    "denim": "denim"
    }
   }
  }
