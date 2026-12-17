@@ -49,6 +49,16 @@ ok = mask > 0
 num = gaussian_filter(ph * ok[..., None], (sig, sig, 0)); den = gaussian_filter(ok.astype(np.float32), sig)
 low = num / np.maximum(den, 1e-4)[..., None]
 ratio = np.clip(ph / np.maximum(low, 1e-3), 0.25, 1.6)
+import os
+CONTR = float(os.environ.get('CONTR', '1.0'))   # 눈매·눈썹·입술 같은 잔결 대비 키우기 (1 = 그대로)
+if CONTR != 1.0: ratio = np.clip(ratio ** CONTR, 0.2, 1.8)
+# 구조 명암: 사진의 큰 조명은 빼되, 눈두덩·콧대 옆·볼 외곽·입술 아래처럼 움푹한 곳의 어두움만 SHADE 만큼 남김
+SHADE = float(os.environ.get('SHADE', '0'))
+lum = ph.mean(-1)
+nl = gaussian_filter(lum * ok, sig) / np.maximum(den, 1e-4)
+num2 = gaussian_filter(lum * ok, W / 9); den2 = gaussian_filter(ok.astype(np.float32), W / 9)
+broad = num2 / np.maximum(den2, 1e-4)
+shade = np.clip(nl / np.maximum(broad, 1e-3), 0.55, 1.0) ** SHADE if SHADE > 0 else np.ones_like(lum)
 def samp(img, u, v):
     img = img.reshape(img.shape[0], img.shape[1], -1); h, w = img.shape[:2]
     x = np.clip(u, 0, w - 1.001); y = np.clip(v, 0, h - 1.001); x0, y0 = x.astype(int), y.astype(int); fx, fy = (x - x0)[:, None], (y - y0)[:, None]
@@ -60,7 +70,7 @@ clean = cv2.imread(cleanf)[..., ::-1].astype(np.float32) / 255
 # 바탕 톤: clean 결과를 넓게 흐린 것 (눈썹·입술 같은 특징 자리도 주변 피부 톤으로)
 skin_low = cv2.GaussianBlur(clean, (0, 0), 6)
 cur = clean[Y, X]
-new = np.clip(skin_low[Y, X] * rat, 0, 1)
+new = np.clip(skin_low[Y, X] * rat * samp(shade, u, v), 0, 1)
 out = clean.copy()
 out[Y, X] = cur * (1 - wgt[:, None]) + new * wgt[:, None]
 # 피부 색 비율(밝기는 그대로)을 사진 뺨·이마 색에 맞춤: 몸까지 텍스처 전체에 같은 비율
