@@ -183,8 +183,16 @@ for v, ph in photos.items():
 skin = cv2.imread(rd + '/skin.jpg').astype(np.float64)
 org = skin[ci[:, 0], ci[:, 1]]
 new = acc / np.maximum(wacc, 1e-9)[:, None]
+# 어느 사진에서도 잘 안 보인 텍셀(어깨 윗면·겨드랑이 등)은 3D 로 가장 가까운 잘 보인 텍셀 색으로 (3cm 안)
+from scipy.spatial import cKDTree
+good = wacc > 0.15; weak = (~good) & ((ci[:, 1] < 1344) if os.environ.get('BODYONLY', '1') == '1' else True)
+if good.sum() > 100 and weak.any():
+    dq, kq = cKDTree(pp[good][::2]).query(pp[weak], distance_upper_bound=3.0, workers=-1)
+    okq = np.isfinite(dq); idx = np.nonzero(weak)[0][okq]
+    new[idx] = new[good][::2][kq[okq]]; wacc[idx] = np.maximum(wacc[idx], 0.15 * (1 - dq[okq] / 3.0) + 0.02)
+    print('안 보인 텍셀 채움', int(okq.sum()))
 BODYONLY = os.environ.get('BODYONLY', '1') == '1'  # 1: 몸 펼침 칸(x<1344)만 — 얼굴은 사진 해상도가 낮아 펼친 머리 그림 쪽을 씀
-a = (sst(0.02, 0.15, wacc) * ((ci[:, 1] < 1344) if BODYONLY else 1))[:, None]
+a = (sst(0.0, 0.1, wacc) * ((ci[:, 1] < 1344) if BODYONLY else 1))[:, None]
 skin[ci[:, 0], ci[:, 1]] = org * (1 - a) + new * a
 # 텍셀 사이 빈틈 메움 없이 저장 (조각 가장자리는 원래 색)
 cv2.imwrite(rd + '/skin.jpg', np.clip(skin, 0, 255).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 95, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
