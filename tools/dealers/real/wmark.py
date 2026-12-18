@@ -3,8 +3,9 @@ import numpy as np, cv2
 FIXED = {(1152, 896): (752, 1008, 48, 48), (540, 800): (656, 396, 48, 48)}  # Gemini 그림 크기별 별 자리 (x, y, w, h)
 def unmark(im, fx0=0.76, fy0=0.70):
     H, W = im.shape[:2]
-    if (H, W) in FIXED:
-        x, y, w, h = FIXED[(H, W)]; p = 8; mk = np.zeros((H, W), np.uint8); mk[y - p:y + h + p, x - p:x + w + p] = 1
+    key = next((k for k in FIXED if abs(W / H - k[1] / k[0]) < 0.01 and W >= k[1] * 0.9), None)  # 같은 비율이면 크기만 다른 것 (예: 얼굴 1216×820)
+    if key:
+        f = W / key[1]; x, y, w, h = [int(round(v * f)) for v in FIXED[key]]; p = int(8 * f); mk = np.zeros((H, W), np.uint8); mk[y - p:y + h + p, x - p:x + w + p] = 1
         return cv2.inpaint(im, mk, 9, cv2.INPAINT_TELEA), (x, y, w, h)
     y0, x0 = int(H * fy0), int(W * fx0); cor = im[y0:, x0:]
     g = cv2.cvtColor(cor, cv2.COLOR_BGR2GRAY)
