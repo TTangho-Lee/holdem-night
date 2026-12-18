@@ -5,6 +5,7 @@
 # 얼굴·목(F08 머리 텍스처 자리): 피부 값, 입술은 조금 매끈, 몸 텍스처에서 피부보다 많이 어두운 곳은 머리카락
 # 치마·모자(따로 있는 껍데기)는 지도 없이 옷감 하나: dealer.json 의 fabric.skirt / fabric.hat 에 [R, G, B] 로 넣음
 # 사용: mat.py <n> <skin.jpg> <out mat.png> [body.json] [dealer.json]   (skin.jpg 자리에 - : 지도 없이 dealer.json 의 치마·모자 옷감만)
+#   LBMH=clothlb.npz: cloth.py 가 다듬은 옷 칸을 그대로 씀
 #   BAKE=bake_tex.npz (bake.py 결과: 몸 텍스처 텍셀 ↔ F08 텍스처 좌표), LB=lb<n>.npz (bodysty.py LABELS 결과)
 # 옷감 값은 사진에서 나온 값이 아님(옷감 종류별로 정한 값). 얼굴 묶음 skin.jpg 로 만들면 머리카락 칸이 사진 따라 달라지니 그 mat.png 는 얼굴 묶음에만 둠
 import sys, os, json, numpy as np, cv2
@@ -36,6 +37,8 @@ def make_map():
         return np.clip((uv[:, 0] * S).astype(int), 0, S - 1), np.clip(((1 - uv[:, 1]) * S).astype(int), 0, S - 1)
     # 몸: 옷감 칸
     bm = M == 0; S = lb.shape[0]; xx, yy = px(UV[bm], S); lab = lb[yy, xx]
+    if os.environ.get('LBMH'):  # cloth.py 가 다듬은 칸 (몸 텍스처 좌표 그대로)
+        C = np.load(os.environ['LBMH']); names[:] = [str(x) for x in C['names']]; lab = C['lb'][Y[bm], X[bm]].astype(int)
     tab = np.stack([enc('skin' if nm == 'skin' else fab.get(nm, 'jersey')) for nm in names] + [enc('skin')])
     out[Y[bm], X[bm]] = tab[np.where(lab < 0, len(names), lab)]
     for i, nm in enumerate(names): print(f'{nm:7s} → {("skin" if nm == "skin" else fab.get(nm, "jersey (기본)")):8s} {int((lab == i).sum())} 텍셀')
