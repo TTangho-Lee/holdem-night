@@ -97,16 +97,27 @@ if AFIT > 0:
                 take = dist < best; best[take] = dist[take]; out_s[take] = s0 + tt[take]; out_r[take] = rv[take]
             return out_s, out_r
         sv, rv = proj(P[arm_]); rr = np.linalg.norm(rv, axis=1)
-        core = (wU[arm_] + wF[arm_]) > 0.85
-        Ltot = Lab + Lbc; e = np.linspace(0, Ltot, 25); m_ = 0.5 * (e[1:] + e[:-1])
-        v_ = np.array([np.median(rr[core & (sv >= e[i]) & (sv < e[i + 1])]) if (core & (sv >= e[i]) & (sv < e[i + 1])).sum() > 3 else np.nan for i in range(24)])
-        ok_ = ~np.isnan(v_); cf = np.polyfit(m_[ok_], v_[ok_], 4); r0f = lambda x: np.polyval(cf, np.clip(x, 0, Ltot))
-        Rt = AFIT * float(np.max(r0f(np.linspace(0, Lab / 3, 10))))  # 어깨 쪽 1/3 의 가장 굵은 둘레
-        Rw = float(r0f(Ltot))
-        R_ = lambda x: np.where(x <= Lab, Rt, Rt + (Rw - Rt) * np.clip((x - Lab) / Lbc, 0, 1) ** 0.8)
-        scale = np.clip(R_(sv) / np.maximum(r0f(sv), 0.5), 1.0, 1.6)
-        scale = 1 + (scale - 1) * sst(-1.0, 2.0, sv) * (1 - sst(0.1, 0.4, head[arm_]))  # 어깨 맨 위는 몸통과 이어지게
-        D[arm_] += (np.clip(wU[arm_] + wF[arm_], 0, 1) * (scale - 1))[:, None] * rv
+        # 앞에서 본 팔 너비(어깨~팔꿈치)를 ARMW cm 이상으로 고르게: 어깨 쪽(삼각근)이 더 넓으면 그대로 두고 이어지게
+        ARMW = E('ARMW', 7.6) * AFIT
+        dAB = (B_ - A_) / Lab; d2 = dAB[:2] / np.linalg.norm(dAB[:2]); perp = np.array([-d2[1], d2[0], 0.0])
+        allv = np.where(np.linalg.norm(P - A_, axis=1) < Lab + Lbc + 12)[0]
+        sA, rA = proj(P[allv]); near = (np.linalg.norm(rA, axis=1) < 6.5) & ((wU[allv] + wF[allv]) > 0.35)  # 겨드랑이·몸통 점은 빼고 팔 점만으로 너비를 잼
+        Ltot = Lab + Lbc; e = np.arange(-6.0, Ltot + 1.0, 1.0); m_ = 0.5 * (e[1:] + e[:-1]); Wd = np.full(len(m_), np.nan)
+        for i in range(len(m_)):
+            sel_ = near & (sA >= e[i] - 1.0) & (sA < e[i + 1] + 1.0)  # 앞뒤 1cm 더 넓게 (점 고리 사이 빈 곳이 없게)
+            if sel_.sum() >= 4: q_ = rA[sel_] @ perp; Wd[i] = q_.max() - q_.min()
+        ok_ = ~np.isnan(Wd); Wd = np.interp(m_, m_[ok_], Wd[ok_])
+        Wd = np.convolve(np.pad(Wd, 2, mode='edge'), np.ones(5) / 5, mode='valid')  # 너비 곡선 매끈하게
+        Wt = np.maximum(Wd, ARMW)
+        q_ = np.clip((m_ - Lab) / 7.0, 0, 1); q_ = q_ * q_ * (3 - 2 * q_)  # 팔꿈치 지나 7cm 동안 원래 팔뚝 너비로
+        Wt = Wt * (1 - q_) + Wd * q_; Wt = np.maximum(Wt, Wd)
+        sc_ = Wt / np.maximum(Wd, 1e-3)  # (배율을 따로 흐리게 하면 어깨 쪽 1배가 번져 들어와 바로 아래가 잘록해짐)
+        scale = np.clip(np.interp(sv, m_, sc_), 1.0, 1.8)
+        scale = 1 + (scale - 1) * (1 - sst(0.1, 0.4, head[arm_]))
+        D[arm_] += (sst(0.1, 0.5, wU[arm_] + wF[arm_]) * (scale - 1))[:, None] * rv  # 팔 뼈 가중치가 절반만 넘어도 다 움직임 (어깨 이음부가 덜 움직여 잘록해지지 않게)
+        print('  앞에서 본 위팔 너비(cm) 원래', np.round(Wd[(m_ >= 0) & (m_ <= Lab)][::2], 1).tolist(), '→ 목표', ARMW)
+        T_ = np.array([ARMW / 2]); G_ = np.array([[1.0]])
+        Rt = ARMW / 2; r0f = lambda x: np.interp(x, m_, Wd / 2)
         vU = r0f(np.linspace(0, Lab, 8))
         print('위팔 고르게', s, '목표 반지름', round(float(Rt), 2), 'cm, 원래 위팔 둘레(어깨→팔꿈치)', np.round(vU, 2).tolist())
 # 3) 옷 칸 2mm 띄움 (피부와 단차)
