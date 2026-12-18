@@ -12,7 +12,8 @@ n, rd = sys.argv[1], sys.argv[2]
 R = 2048
 CFG = {  # 딜러별 손질 (cm, 몸 기준 자세: y 위, z 앞, x 왼쪽+)
     '7': dict(raise_=dict(cls='blue', up=2.6, span=7.0)),                              # 코르셋 윗선이 사진보다 낮음 → 위로 늘림
-    '9': dict(inner=dict(color=(186, 168, 152), neck=139.6, curve=0.035, xmax=9.0)),    # 재킷 안 베이지 니트(라운드넥)
+    '10': dict(raise_=dict(cls='white', up=3.0, span=7.0)),                            # 크게 파인 U넥 → 높은 크루넥
+    '9': dict(inner=dict(color=(236, 230, 220), neck=139.6, curve=0.035, xmax=9.0)),    # 재킷 안 베이지 니트(라운드넥)
     '8': dict(straps=dict(cls='red', front=(9.2, 0.0), back=(8.6, 0.0), width=0.75, top=9.6, clean_old=True)),  # 가는 끈: 앞 가슴 위 → 어깨 → 등 (끊긴 예전 끈 조각은 지움)
 }.get(n, {})
 PROTECT = {'pearl'}   # 가는 무늬는 다수결에서 지켜 줌(진주 목걸이)

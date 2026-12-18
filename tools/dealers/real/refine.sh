@@ -21,7 +21,7 @@ open(rd + '/body.bin', 'wb').write(out); json.dump(j, open(rd + '/body.json', 'w
 PY
     python3 $T/acc_bunny.py $D/real | tail -1
   fi
-  TE=""; case $n in 4|10) TE="UNDER=0 CLEAV=0.2 LOBE=0.3";; 5|6|9) TE="UNDER=0 CLEAV=0.2 LOBE=0.3 SHOULDER=1.0 NARROW=0";; esac
+  TE=""; case $n in 4|10) TE="UNDER=0 CLEAV=0.2 LOBE=0.3 NARROW=2.0";; 5|6|9) TE="UNDER=0 CLEAV=0.2 LOBE=0.3 SHOULDER=1.0 NARROW=0";; *) TE="NARROW=2.0";; esac
   env $TE python3 $T/torso.py $D/real $D/real $D/dealer.json | tail -1
   python3 $T/cloth.py $n $D/real | tail -1
   OP=$D/opacity.webp; [ -f $OP ] || OP=$REPO/d$n/opacity.webp

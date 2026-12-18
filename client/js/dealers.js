@@ -25,7 +25,7 @@ export function dealerMeta(id) {
   return metaCache[id] ||= fetch(dir(id) + 'dealer.json').then(r => { if (!r.ok) throw new Error('dealer.json ' + r.status); return r.json(); });
 }
 function texture(url, srgb = true) {
-  return loader.loadAsync(url).then(t => { if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; });
+  return loader.loadAsync(url).then(t => { if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; });
 }
 function headUrl(id) {
   const n = small ? 'head_s.jpg' : 'head.jpg';
@@ -209,7 +209,7 @@ function realBody(base, R) {
   const byName = {}; base.skeleton.bones.forEach((b, i) => { byName[b.name] = i; });
   const idx = R.bones.map(n => byName[n] ?? byName.Bip01_Head);
   const bones = idx.map(i => base.skeleton.bones[i]), inv = idx.map(i => base.skeleton.boneInverses[i].clone());
-  const m = new THREE.SkinnedMesh(R.g, rim(realSkin(R.skin, R.fab, R.g, R.det), 1.5)); // 어두운 카지노 조명에서 윤곽이 배경과 갈리게 테두리 빛을 조금 더
+  const m = new THREE.SkinnedMesh(R.g, rim(realSkin(R.skin, R.fab, R.g, R.det))); // 테두리 빛 1.5배는 검정 코트 팔이 회색으로 바래서 되돌림
   m.bind(new THREE.Skeleton(bones, inv), new THREE.Matrix4());
   m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
   return m;
