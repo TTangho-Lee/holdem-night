@@ -51,7 +51,7 @@ if KEEP:
 wmask = cv2.GaussianBlur(wmask.astype(np.float32), (0, 0), 3)
 skin = cv2.imread(rd + '/skin.jpg'); crop = skin[Y0:Y1, X0:X1].copy()
 rot = cv2.rotate(crop, cv2.ROTATE_90_CLOCKWISE); mrot = cv2.rotate(wmask, cv2.ROTATE_90_CLOCKWISE)
-ed = cv2.imread(ep)[:, :, :3]; ed = cv2.resize(ed, (rot.shape[1], rot.shape[0]), interpolation=cv2.INTER_AREA)
+ed = cv2.imread(ep)[:, :, :3]; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from wmark import unmark; ed, _wm = unmark(ed); print('워터마크', _wm); ed = cv2.resize(ed, (rot.shape[1], rot.shape[0]), interpolation=cv2.INTER_AREA)
 # 위치 맞춤 (얼굴 칸 안에서만)
 g0 = cv2.GaussianBlur(cv2.cvtColor(rot, cv2.COLOR_BGR2GRAY).astype(np.float32), (0, 0), 1.5)
 g1 = cv2.GaussianBlur(cv2.cvtColor(ed, cv2.COLOR_BGR2GRAY).astype(np.float32), (0, 0), 1.5)
