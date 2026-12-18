@@ -12,7 +12,7 @@ n, rd = sys.argv[1], sys.argv[2]
 R = 2048
 CFG = {  # 딜러별 손질 (cm, 몸 기준 자세: y 위, z 앞, x 왼쪽+)
     '7': dict(raise_=dict(cls='blue', up=2.6, span=7.0)),                              # 코르셋 윗선이 사진보다 낮음 → 위로 늘림
-    '10': dict(raise_=dict(cls='white', up=3.0, span=7.0)),                            # 크게 파인 U넥 → 높은 크루넥
+    '10': dict(raise_=dict(cls='white', up=3.5, span=7.0, ymax=148)),                            # 크게 파인 U넥 → 높은 크루넥
     '9': dict(inner=dict(color=(236, 230, 220), neck=139.6, curve=0.035, xmax=9.0)),    # 재킷 안 베이지 니트(라운드넥)
     '8': dict(straps=dict(cls='red', front=(9.2, 0.0), back=(8.6, 0.0), width=0.75, top=9.6, clean_old=True)),  # 가는 끈: 앞 가슴 위 → 어깨 → 등 (끊긴 예전 끈 조각은 지움)
 }.get(n, {})
@@ -98,8 +98,9 @@ if os.path.exists(rd + '/skin_orig.jpg'): S0 = cv2.cvtColor(cv2.imread(rd + '/sk
 else: shutil.copy(rd + '/skin.jpg', rd + '/skin_orig.jpg')
 if 'raise_' in CFG:
     r = CFG['raise_']; c = names.index(r['cls'])
-    reg = front & (np.abs(pos[..., 0]) < 16) & (pos[..., 1] > 112) & (pos[..., 1] < 142)
-    cm = reg & (L1 == c)
+    # 목·윗가슴 피부는 F08 머리 텍스처 자리(head)라 body 에서 빠짐 → 올릴 곳은 head 자리도 포함 (턱 밑 ymax 까지)
+    reg = cov & (pos[..., 2] > 1.0) & (np.abs(pos[..., 0]) < 16) & (pos[..., 1] > 112) & (pos[..., 1] < r.get('ymax', 142))
+    cm = reg & (L1 == c) & body
     # 앞 몸통 x 0.5cm 칸마다 옷 윗선 높이 → 고르게
     xb = np.arange(-16, 16.01, 0.5); topy = np.full(len(xb), np.nan)
     px_, py_ = pos[cm][:, 0], pos[cm][:, 1]
@@ -107,13 +108,14 @@ if 'raise_' in CFG:
         s = np.abs(px_ - xv) < 0.5
         if s.sum() > 20: topy[i] = np.percentile(py_[s], 98)
     ok = ~np.isnan(topy); topy = np.interp(xb, xb[ok], topy[ok]); topy = np.convolve(np.pad(topy, 4, mode='edge'), np.ones(9) / 9, 'valid')
-    T = np.interp(pos[..., 0], xb, topy); up, span = r['up'], r['span']
-    tgt = reg & (pos[..., 1] < T + up) & (pos[..., 1] > T - span) & ((L1 == c) | (L1 == SK))
+    T = np.interp(pos[..., 0], xb, topy); up, span = r['up'], r['span']; print('윗선 높이', np.round(topy[::8], 1))
+    tgt = reg & (pos[..., 1] < T + up) & (pos[..., 1] > T - span) & ((L1 == c) | (L1 == SK) | head)
     # 늘이기: 새 윗선(T+up)까지 [T-span, T] 줄을 [T-span, T+up] 로 → 각 텍셀은 아래쪽 점의 색을 가져옴
     ysrc = (T - span) + (pos[..., 1] - (T - span)) * span / (span + up)
     srcp = pos[tgt].copy(); srcp[:, 1] = ysrc[tgt]
     cl = np.argwhere(cm); ct = cKDTree(pos[cm]); _, ii = ct.query(srcp, workers=-1); sy, sx = cl[ii].T
     col = S0[sy, sx]; L1[tgt] = c
+    body = body | tgt  # 목 쪽(head 자리)까지 칠하고 다듬게
     over[c] = (tgt, col); print('윗선 올림', int(tgt.sum()))
 if 'inner' in CFG:
     r = CFG['inner']; c = names.index('inner')

@@ -21,7 +21,8 @@ open(rd + '/body.bin', 'wb').write(out); json.dump(j, open(rd + '/body.json', 'w
 PY
     python3 $T/acc_bunny.py $D/real | tail -1
   fi
-  TE=""; case $n in 4|10) TE="UNDER=0 CLEAV=0.2 LOBE=0.3 NARROW=2.0";; 5|6|9) TE="UNDER=0 CLEAV=0.2 LOBE=0.3 SHOULDER=1.0 NARROW=0";; *) TE="NARROW=2.0";; esac
+  B="LOBE=3.2 LOBESX=5.3 LOBESY=5.0 LOBEX=9.0 UPPER=1.3"  # 가슴 크게: 앞 3.2cm(겉옷·티 2.7), 옆으로 넓게, 윗가슴 완만하게
+  TE="$B"; case $n in 4|10) TE="$B UNDER=0 CLEAV=0.2 LOBE=2.7";; 5|6|9) TE="$B UNDER=0 CLEAV=0.2 LOBE=2.7 SHOULDER=1.0 NARROW=0";; esac
   env $TE python3 $T/torso.py $D/real $D/real $D/dealer.json | tail -1
   python3 $T/cloth.py $n $D/real | tail -1
   OP=$D/opacity.webp; [ -f $OP ] || OP=$REPO/d$n/opacity.webp

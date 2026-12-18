@@ -472,7 +472,12 @@ export function dressDealer(body, assets) {
     base.parent.add(rm); body.realMesh = rm;
     assets = { ...assets, morph: null }; // 얼굴 모양은 실사 몸에 이미 맞춰 둠
   }
-  const hairMesh = assets.hairMesh && donorHair(base, assets.hairMesh, M.hair, assets.real ? assets.meta.hairPuff : 0);
+  const hairMesh = assets.hairMesh && donorHair(base, assets.hairMesh, M.hair, assets.real ? assets.meta.hairPuff : 0, !!assets.real);
+  if (!hairMesh && assets.real && M.hair) { // 원래 머리카락을 쓰는 실사풍 딜러도 이마 띠 가닥은 뺌
+    const mats = [base.material].flat(), g = base.geometry = base.geometry.clone(), hairT = new Uint8Array((g.index ? g.index.count : g.attributes.position.count) / 3 + 1);
+    for (const gr of g.groups) if (mats[gr.materialIndex] === M.hair) for (let t = gr.start; t < gr.start + gr.count; t += 3) hairT[t / 3] = 1;
+    cutFringe(g, base.skeleton.bones.map(b => b.name), t => hairT[t / 3]);
+  }
   if (hairMesh) { // 원래 머리카락(재질 묶음)은 숨기고 고른 머리를 같은 뼈에 붙임
     const hide = new THREE.MeshBasicMaterial({ visible: false });
     base.material = [base.material].flat().map(x => (x === M.hair ? hide : x));
@@ -601,13 +606,50 @@ function splitEyes(mesh, head, eye) {
   mesh.material = [...mats, eye];
 }
 // 다른 모델 머리카락을 딜러 뼈대에 묶음: 그 모델의 바인드(뼈 역행렬)를 그대로 써서 딜러 뼈를 따라 움직임 (Rocketbox 여자 모델은 뼈 이름·머리 위치가 같음)
+// 이마를 가로지르는 납작한 앞머리 가닥 빼기 (실사풍): 이마에 붙은 검은 띠처럼 보임. 좌표는 z 위, -y 앞(원래 FBX 그대로).
+// 눈 뼈 점 높이 기준 눈 위 1.2~7cm, 가운데 ±7cm, 눈보다 2.2cm 안쪽까지 앞인 삼각형. use(t): 그 삼각형이 머리카락인지 (없으면 전부)
+function cutFringe(g, boneNames, use) {
+  // 좌표축이 메시마다 달라서(기증 머리 z 위·-y 앞, 원래 몸은 다를 수 있음) 눈·머리 점으로 위·앞 축을 찾음
+  const p = g.attributes.position, sw = g.attributes.skinWeight, si = g.attributes.skinIndex;
+  const eyeB = boneNames.map(n => /Eye/.test(n)), headB = boneNames.map(n => n === 'Bip01_Head');
+  const e = [0, 0, 0], h = [0, 0, 0]; let en = 0, hn = 0;
+  for (let i = 0; i < p.count; i++) {
+    let we = 0, wh = 0; for (let k = 0; k < 4; k++) { const b = si.getComponent(i, k), w = sw.getComponent(i, k); if (eyeB[b]) we += w; if (headB[b]) wh += w; }
+    const v = [p.getX(i), p.getY(i), p.getZ(i)];
+    if (we > 0.5) { for (let a = 0; a < 3; a++) e[a] += v[a]; en++; } else if (wh > 0.5) { for (let a = 0; a < 3; a++) h[a] += v[a]; hn++; }
+  }
+  if (!en || !hn) return 0;
+  for (let a = 0; a < 3; a++) { e[a] /= en; h[a] /= hn; }
+  const up = [0, 1, 2].reduce((m, a) => (Math.abs(e[a] - 160) < Math.abs(e[m] - 160) ? a : m), 0);
+  const rest = [0, 1, 2].filter(a => a !== up), fr = Math.abs(e[rest[0]] - h[rest[0]]) > Math.abs(e[rest[1]] - h[rest[1]]) ? rest[0] : rest[1];
+  const lat = rest.find(a => a !== fr), fs = Math.sign(e[fr] - h[fr]) || 1, P = [0, 0, 0];
+  const band = i => { P[0] = p.getX(i); P[1] = p.getY(i); P[2] = p.getZ(i);
+    return Math.abs(P[lat] - e[lat]) < 8.5 && P[up] > e[up] + 0.8 && P[up] < e[up] + 7 && P[fr] * fs > e[fr] * fs - 2.2; };
+  let n = 0;
+  if (g.index) {
+    const ix = g.index.array.slice();
+    for (let t = 0; t < ix.length; t += 3) {
+      if (use && !use(t)) continue;
+      if (band(ix[t]) && band(ix[t + 1]) && band(ix[t + 2])) { ix[t + 1] = ix[t + 2] = ix[t]; n++; } // 넓이 0 삼각형으로 (묶음 범위는 그대로)
+    }
+    g.setIndex(new THREE.BufferAttribute(ix, 1));
+  } else { // 점을 공유하지 않는 메시(원래 F08 몸): 세 점을 한 자리로 모음
+    const q = g.attributes.position = p.clone();
+    for (let t = 0; t + 2 < q.count; t += 3) {
+      if (use && !use(t)) continue;
+      if (band(t) && band(t + 1) && band(t + 2)) { for (const k of [t + 1, t + 2]) q.setXYZ(k, q.getX(t), q.getY(t), q.getZ(t)); n++; }
+    }
+  }
+  return n;
+}
 // puff(cm): 머리 볼륨 — 정수리 아래 점(머리 가운데)에서 바깥으로 부풀림 (그 높이 아래는 옆으로만). 기증 머리 좌표는 z가 위
-function donorHair(base, H, mat, puff = 0) {
+function donorHair(base, H, mat, puff = 0, trimFringe = false) {
   const byName = {}; for (const b of base.skeleton.bones) byName[b.name] = b;
   const head = byName.Bip01_Head; if (!head) return null;
   const bones = H.bones.map(n => byName[n] || head);
   mat = mat.clone(); mat.color.setScalar(0.9); // 가닥은 빛을 더 받아 머리 덩어리보다 떠 보여서 살짝 어둡게
   const g = H.g.clone();
+  if (trimFringe) cutFringe(g, H.bones, null);
   if (puff) {
     const p = g.attributes.position = g.attributes.position.clone(), n = p.count; let top = -1e9;
     for (let i = 0; i < n; i++) top = Math.max(top, p.getZ(i));
