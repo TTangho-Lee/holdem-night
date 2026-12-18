@@ -48,16 +48,23 @@ if KEEP:
     if 'eyes' in KEEP: keep = np.maximum(keep, 1 - sst(0.5, 1.4, np.abs(py - eyY - 0.3)))   # 눈 높이 띠 (눈썹 아래~눈 밑)
     if 'lips' in KEEP: keep = np.maximum(keep, 1 - sst(0.9, 1.8, np.abs(py - (eyY - 6.4))))  # 입 높이 띠
     wmask *= 1 - keep
-wmask = cv2.GaussianBlur(wmask.astype(np.float32), (0, 0), 3)
+wstat = cv2.GaussianBlur(wmask.astype(np.float32), (0, 0), 3)  # 위치·색 맞춤 기준 (얼굴 앞쪽)
+FULL = os.environ.get('FULL', '1') == '1'  # 1: 얼굴 칸 전체(머리 밑그림·귀·턱 밑 포함)를 고친 그림으로 통째로
+if FULL:
+    full = cov.astype(np.float32)
+    if KEEP: full *= 1 - keep
+    wmask = cv2.GaussianBlur(cv2.erode(full, np.ones((3, 3), np.uint8)), (0, 0), 1.0)
+else:
+    wmask = wstat
 skin = cv2.imread(rd + '/skin.jpg'); crop = skin[Y0:Y1, X0:X1].copy()
-rot = cv2.rotate(crop, cv2.ROTATE_90_CLOCKWISE); mrot = cv2.rotate(wmask, cv2.ROTATE_90_CLOCKWISE)
+rot = cv2.rotate(crop, cv2.ROTATE_90_CLOCKWISE); mrot = cv2.rotate(wmask, cv2.ROTATE_90_CLOCKWISE); srot = cv2.rotate(wstat, cv2.ROTATE_90_CLOCKWISE)
 ed = cv2.imread(ep)[:, :, :3]; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from wmark import unmark; ed, _wm = unmark(ed); print('워터마크', _wm); ed = cv2.resize(ed, (rot.shape[1], rot.shape[0]), interpolation=cv2.INTER_AREA)
 # 위치 맞춤 (얼굴 칸 안에서만)
 g0 = cv2.GaussianBlur(cv2.cvtColor(rot, cv2.COLOR_BGR2GRAY).astype(np.float32), (0, 0), 1.5)
 g1 = cv2.GaussianBlur(cv2.cvtColor(ed, cv2.COLOR_BGR2GRAY).astype(np.float32), (0, 0), 1.5)
 warp = np.eye(2, 3, dtype=np.float32)
 try:
-    _, warp = cv2.findTransformECC(g0, g1, warp, cv2.MOTION_AFFINE, (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 200, 1e-5), (mrot > 0.2).astype(np.uint8), 5)
+    _, warp = cv2.findTransformECC(g0, g1, warp, cv2.MOTION_AFFINE, (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 200, 1e-5), (srot > 0.2).astype(np.uint8), 5)
     if np.abs(warp[:, 2]).max() > 25 or np.abs(warp[:, :2] - np.eye(2)).max() > 0.08: warp = np.eye(2, 3, dtype=np.float32)
 except cv2.error:
     pass
@@ -65,7 +72,7 @@ ed = cv2.warpAffine(ed, warp, (rot.shape[1], rot.shape[0]), flags=cv2.INTER_LINE
 print('위치 맞춤', np.round(warp, 3).tolist())
 # 색 평균 맞춤
 l0_ = cv2.cvtColor(rot, cv2.COLOR_BGR2LAB).astype(np.float32); l1_ = cv2.cvtColor(ed, cv2.COLOR_BGR2LAB).astype(np.float32)
-mm = mrot > 0.5
+mm = srot > 0.5
 if mm.sum() > 100: l1_ += (np.median(l0_[mm], 0) - np.median(l1_[mm], 0)) * np.array([0.8, 1, 1], np.float32)
 ed = cv2.cvtColor(np.clip(l1_, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
 out = (rot * (1 - mrot[:, :, None]) + ed * mrot[:, :, None]).astype(np.uint8)

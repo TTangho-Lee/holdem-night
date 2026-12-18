@@ -29,26 +29,24 @@ wL = np.array([0.5, 1, 1], np.float32)
 sk0 = body & (lb == 0)
 eref = np.median(le[sk0], 0) if sk0.sum() > 1000 else np.median(le[body], 0)
 dsk = np.linalg.norm((le - eref) * wL, axis=2)
+# 칸 매기기: 피부 기준색과 원래 칸별 대표색(고친 그림에서 원래 칸 자리 중앙값) 중 가장 가까운 것. 원래 칸을 조금 우대
+ids = [k for k in np.unique(lb[lb >= 1]) if (lb == k).sum() > 300]
+cens = [eref] + [np.median(le[lb == k], 0) for k in ids]; labs = [0] + ids
+d = np.stack([np.linalg.norm((le - c) * wL, axis=2) for c in cens], 0)
+for i, k in enumerate(labs): d[i] -= 5 * (lb == k)
+lb2 = np.where(body, np.array(labs, np.int16)[np.argmin(d, 0)], -1)
 k7 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
-isskin = cv2.morphologyEx(cv2.morphologyEx(((dsk < SKT) & body).astype(np.uint8), cv2.MORPH_OPEN, k7), cv2.MORPH_CLOSE, k7).astype(bool) & body
-cl = body & ~isskin
-# 옷 칸 번호: 원래 칸별 대표색(고친 그림에서, 원래 칸 자리이면서 옷으로 분류된 곳의 중앙값)과 가장 가까운 칸
-ids = [k for k in np.unique(lb[lb >= 1]) if ((lb == k) & cl).sum() > 300]
-lb2 = np.where(body, 0, -1).astype(np.int8)
-if ids:
-    cen = np.array([np.median(le[(lb == k) & cl], 0) for k in ids])
-    d = np.stack([np.linalg.norm((le - c) * wL, axis=2) for c in cen], 0)
-    # 색이 비슷한 칸이 둘이면 원래 자리 쪽을 조금 우대
-    for i, k in enumerate(ids): d[i] -= 6 * (lb == k)
-    lb2[cl] = np.array(ids, np.int8)[np.argmin(d, 0)][cl]
-    lb2 = np.where(cl, cv2.medianBlur(np.where(cl, lb2, 0).astype(np.uint8), 5).astype(np.int8), lb2)
-    lb2[cl & (lb2 <= 0)] = ids[0]
-else:
-    lb2[cl] = 1
+sm = cv2.morphologyEx(cv2.morphologyEx((lb2 == 0).astype(np.uint8), cv2.MORPH_OPEN, k7), cv2.MORPH_CLOSE, k7).astype(bool)
+cl = body & ~sm
+lb2 = np.where(cl & (lb2 == 0), np.array(labs, np.int16)[1 + np.argmin(d[1:], 0)] if ids else 1, lb2)
+lb2 = np.where(sm & body, 0, lb2)
+lb2 = np.where(cl, cv2.medianBlur(np.clip(lb2, 0, 255).astype(np.uint8), 5).astype(np.int16), lb2)
+lb2 = np.where(cl & (lb2 <= 0), labs[1] if ids else 1, lb2).astype(np.int8)
+isskin = sm & body
 # 피부색 맞춤 (부드러운 가중치)
 L2 = cv2.cvtColor(ed, cv2.COLOR_BGR2LAB).astype(np.float32)
 sref = np.median(lo[sk0], 0) if sk0.sum() > 1000 else eref
-ws = np.exp(-(dsk / SKT) ** 2)[..., None] * body[..., None]
+ws = cv2.GaussianBlur(isskin.astype(np.float32), (0, 0), 2)[..., None]
 L2 += ws * (sref - eref)
 ein = cv2.cvtColor(np.clip(L2, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
 m = body.astype(np.float32)[..., None]
