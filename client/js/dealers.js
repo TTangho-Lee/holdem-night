@@ -607,7 +607,7 @@ function splitEyes(mesh, head, eye) {
 }
 // 다른 모델 머리카락을 딜러 뼈대에 묶음: 그 모델의 바인드(뼈 역행렬)를 그대로 써서 딜러 뼈를 따라 움직임 (Rocketbox 여자 모델은 뼈 이름·머리 위치가 같음)
 // 이마를 가로지르는 납작한 앞머리 가닥 빼기 (실사풍): 이마에 붙은 검은 띠처럼 보임. 좌표는 z 위, -y 앞(원래 FBX 그대로).
-// 눈 뼈 점 높이 기준 눈 위 1.2~7cm, 가운데 ±7cm, 눈보다 2.2cm 안쪽까지 앞인 삼각형. use(t): 그 삼각형이 머리카락인지 (없으면 전부)
+// 눈 뼈 점 높이 기준 눈 위 0.8~9cm(헤어라인 밑동까지), 가운데 ±7cm, 눈보다 2.2cm 안쪽까지 앞인 삼각형. use(t): 그 삼각형이 머리카락인지 (없으면 전부)
 function cutFringe(g, boneNames, use) {
   // 좌표축이 메시마다 달라서(기증 머리 z 위·-y 앞, 원래 몸은 다를 수 있음) 눈·머리 점으로 위·앞 축을 찾음
   const p = g.attributes.position, sw = g.attributes.skinWeight, si = g.attributes.skinIndex;
@@ -624,7 +624,7 @@ function cutFringe(g, boneNames, use) {
   const rest = [0, 1, 2].filter(a => a !== up), fr = Math.abs(e[rest[0]] - h[rest[0]]) > Math.abs(e[rest[1]] - h[rest[1]]) ? rest[0] : rest[1];
   const lat = rest.find(a => a !== fr), fs = Math.sign(e[fr] - h[fr]) || 1, P = [0, 0, 0];
   const band = i => { P[0] = p.getX(i); P[1] = p.getY(i); P[2] = p.getZ(i);
-    return Math.abs(P[lat] - e[lat]) < 8.5 && P[up] > e[up] + 0.8 && P[up] < e[up] + 7 && P[fr] * fs > e[fr] * fs - 2.2; };
+    return Math.abs(P[lat] - e[lat]) < 8.5 && P[up] > e[up] + 0.8 && P[up] < e[up] + 9 && P[fr] * fs > e[fr] * fs - 2.2; };
   let n = 0;
   if (g.index) {
     const ix = g.index.array.slice();
