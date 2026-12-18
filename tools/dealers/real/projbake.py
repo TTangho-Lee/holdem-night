@@ -6,11 +6,16 @@
 import sys, os, json, numpy as np, cv2
 mode, rd = sys.argv[1], sys.argv[2]
 R = 2048; W, H = 1024, 1536; PX = 7.8; Y0 = 190.0  # 1cm = 7.8px, 화면 맨 위 = 높이 190cm
+# 카메라: views 는 환경변수 PX(1cm 당 픽셀)·TOP(머리 위 여백 cm, 주면 화면 맨 위 = 머리끝 + TOP)로 바꿀 수 있음. bake 는 views 폴더의 cam.json 을 따름
+_cj = (sys.argv[3] + '/cam.json') if len(sys.argv) > 3 else ''
+if mode == 'bake' and os.path.exists(_cj): _c = json.load(open(_cj)); W, H, PX, Y0 = _c['W'], _c['H'], _c['PX'], _c['Y0']
+elif mode == 'views': PX = float(os.environ.get('PX', PX))
 j = json.load(open(rd + '/body.json')); buf = open(rd + '/body.bin', 'rb').read()
 def at(k, dt, w):
     o, nb = j['layout'][k]; return np.frombuffer(buf[o:o + nb], dt).reshape(-1, w).astype(np.float64 if dt == np.float32 else dt)
 P = at('pos', np.float32, 3); N = at('nrm', np.float32, 3); U = at('uv', np.float32, 2); I = at('ind', np.uint32, 3)
 if 'acc' in j: I = I[:26756]  # 덧붙인 장식(토끼귀 등)은 빼고 몸만
+if mode == 'views' and os.environ.get('TOP'): Y0 = float(P[np.unique(I), 1].max()) + float(os.environ['TOP'])  # 토르소: 머리끝 기준
 N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-9)
 _s = 2 ** -0.5
 _F = {  # 이름: 카메라가 보는 방향 (딜러 왼쪽 = +x, 앞 = +z)
@@ -146,7 +151,7 @@ for v, ph in photos.items():
         if best is None or iou > best[0]: best = (iou, A_, pmw)
     iou, A, pm = best; img = cv2.warpAffine(img, A, (W, H), borderMode=cv2.BORDER_REPLICATE); print(v, '실루엣 겹침', round(float(iou), 2))
     Pv = P.copy()
-    if v in ('front', 'back'):  # 팔 각도를 사진에 맞춰 3D 팔을 돌림 (어깨 기준, 화면 면 안에서)
+    if v in ('front', 'back') and PX < 10:  # 팔 각도를 사진에 맞춰 3D 팔을 돌림 (어깨 기준, 화면 면 안에서)
         f = np.array(VIEWS[v][1], float); r_ = np.array(VIEWS[v][0], float)
         tsel = man[int(H * 0.3):int(H * 0.45)]; torso_half = 0.5 * np.median([np.ptp(np.nonzero(rw)[0]) if rw.any() else 0 for rw in tsel]) * 0.5
         for s_ in 'LR':
