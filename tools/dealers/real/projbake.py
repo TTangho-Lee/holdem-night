@@ -37,9 +37,11 @@ _F = {  # 이름: 카메라가 보는 방향 (딜러 왼쪽 = +x, 앞 = +z)
     'front_left': (-_s, 0, -_s), 'front_right': (_s, 0, -_s), 'back_left': (-_s, 0, _s), 'back_right': (_s, 0, _s),  # 45도 사선
 }
 VIEWS = {k: (tuple(np.cross(np.array(f, float), [0.0, 1.0, 0.0])), f) for k, f in _F.items()}  # (오른쪽 벡터 = 보는 방향 × 위, 보는 방향)
+VIEWS['top'] = ((1.0, 0.0, 0.0), (0.0, -1.0, 0.0))  # 위에서 내려다봄: 화면 오른쪽 = 딜러 왼쪽(+x), 화면 아래 = 딜러 앞(+z)
+_DOWN = {'top': (0.0, 0.0, 1.0)}  # 화면 아래 방향 (없으면 -위)
 def scr(p, v):
     r, f = np.array(VIEWS[v][0], float), np.array(VIEWS[v][1], float)
-    u, w = (p @ r) * PX, -p[..., 1] * PX; c, s_ = np.cos(ROT), np.sin(ROT)
+    u, w = (p @ r) * PX, (p @ np.array(_DOWN[v]) if v in _DOWN else -p[..., 1]) * PX; c, s_ = np.cos(ROT), np.sin(ROT)
     ox, oy = (W / 2, Y0 * PX) if OX is None else (OX, OY)
     return np.stack([ox + c * u - s_ * w, oy + s_ * u + c * w, p @ f], -1)  # x, y, 깊이(클수록 멀다)
 def raster(v):
@@ -190,6 +192,9 @@ for v, ph in photos.items():
     except cv2.error: pass
     img = cv2.warpAffine(img, warp, (W, H), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
     pm = cv2.warpAffine(pm.astype(np.uint8), warp, (W, H), flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP) > 0
+    if os.environ.get('FACEFIX') == '1' and os.path.exists(f'{vd}/{v}_지금.png'):  # 얼굴을 마네킹 얼굴 자리로 휨 (Gemini 가 얼굴 크기·위치를 바꿔 그린 경우)
+        from facewarp import warp_face
+        img, msg = warp_face(img, cv2.imread(f'{vd}/{v}_지금.png')); print(v, msg)
     cv2.imwrite(f'/tmp/pb_{v}_align.jpg', cv2.addWeighted(img, 0.6, (np.dstack([man2, man2 & 0, man2 & 0]) * 255).astype(np.uint8), 0.4, 0))
     ppv = np.einsum('pk,pkc->pc', bb_, Pv[I[tt_]])
     S = scr(ppv, v)
@@ -199,7 +204,8 @@ for v, ph in photos.items():
     both = (man2 & pm).astype(np.uint8)  # 마네킹과 사진 사람이 겹치는 곳만 (밖은 바탕색이 묻음)
     edge = cv2.distanceTransform(both, cv2.DIST_L2, 5)
     ew = sst(2, 10, remap1(edge.astype(np.float32), S[:, 0] - 0.5, S[:, 1] - 0.5))
-    w = vis * facing ** float(os.environ.get("FPOW", "8")) * ew * (1 - sst(0.2, 0.5, handT))  # 손은 원래 피부. 정면에 가까운 사진 하나가 주로 쓰이게(여러 장이 섞이면 어긋난 곳이 겹쳐 보임)
+    w = vis * facing ** float(os.environ.get("FPOW", "8")) * ew * (1 - sst(0.2, 0.5, handT))
+    if os.environ.get('YMIN'): _y0 = float(os.environ['YMIN']); w = w * sst(_y0, _y0 + 3, pp[:, 1])  # 이 높이(cm) 아래는 안 씀 (토르소: 가슴은 몸통 그림 것을 그대로)  # 손은 원래 피부. 정면에 가까운 사진 하나가 주로 쓰이게(여러 장이 섞이면 어긋난 곳이 겹쳐 보임)
     col = remap1(img, S[:, 0] - 0.5, S[:, 1] - 0.5).astype(np.float64)
     acc += col * w[:, None]; wacc += w
     print(v, '보이는 텍셀', int((w > 0.05).sum()), 'warp', np.round(warp, 3).tolist())
