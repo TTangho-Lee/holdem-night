@@ -85,24 +85,29 @@ if AFIT > 0:
         cU_, dU = axis(cU, P[cF].mean(0)); cF_, dF = axis(cF, P[cF].mean(0) + (P[cF].mean(0) - cU_))
         tU, rU = ring_r(P, cU, cU_, dU); tF, rF = ring_r(P, cF, cF_, dF)
         u0, u1 = np.percentile(tU, 3), np.percentile(tU, 97); f0, f1 = np.percentile(tF, 3), np.percentile(tF, 97)
-        def prof(t, r, a0, a1, nb=12):  # 축 따라 둘레 반지름 곡선
-            e = np.linspace(a0, a1, nb + 1); m = 0.5 * (e[1:] + e[:-1]); v = np.array([np.median(r[(t >= e[i]) & (t < e[i + 1])]) if ((t >= e[i]) & (t < e[i + 1])).sum() > 3 else np.nan for i in range(nb)])
-            ok = ~np.isnan(v); m, v = m[ok], v[ok]
-            v = np.polyval(np.polyfit(m, v, 2), m)  # 둘레 곡선을 매끈하게 (팔꿈치 쪽 점들이 들쭉날쭉해서 고리처럼 튀는 것 방지)
-            return m, v
-        mU, vU = prof(tU, rU, u0, u1); mF, vF = prof(tF, rF, f0, f1)
-        Rt = AFIT * np.max(vU[: max(2, len(vU) // 3)])  # 어깨 쪽 1/3 구간의 가장 굵은 둘레
-        # 위팔: 모든 위치를 Rt 로 (어깨 맨 위 쪽은 몸통과 이어지게 원래대로 섞음)
-        allU = np.where(wU > 0.02)[0]; rel = P[allU] - cU_; t = rel @ dU; rv = rel - np.outer(t, dU)
-        r0 = np.interp(t, mU, vU); scale = np.clip(Rt / np.maximum(r0, 1e-3), 1.0, 1.6)
-        scale = 1 + (scale - 1) * sst(u0 - 1.0, u0 + 2.0, t)
-        D[allU] += (wU[allU] * (1 - sst(0.1, 0.4, head[allU])))[:, None] * rv * (scale - 1)[:, None]
-        # 팔뚝: 팔꿈치 쪽은 Rt, 손목 쪽으로 원래 굵기
-        allF = np.where(wF > 0.02)[0]; rel = P[allF] - cF_; t = rel @ dF; rv = rel - np.outer(t, dF)
-        r0 = np.interp(t, mF, vF); q = np.clip((t - f0) / max(f1 - f0, 1e-3), 0, 1)
-        tgt = Rt * (1 - q) + r0 * q; tgt = np.maximum(tgt, r0)
-        scale = np.clip(tgt / np.maximum(r0, 1e-3), 1.0, 1.6)
-        D[allF] += wF[allF][:, None] * rv * (scale - 1)[:, None]
+        # 어깨→팔꿈치→손목 꺾은선 하나로 팔 전체를 이어서 다룸 (뼈 두 개를 따로 하면 팔꿈치에 이음 턱이 생김)
+        A_ = cU_ + dU * u0; C_ = cF_ + dF * f1; B_ = 0.5 * ((cU_ + dU * u1) + (cF_ + dF * f0))
+        Lab, Lbc = np.linalg.norm(B_ - A_), np.linalg.norm(C_ - B_)
+        arm_ = np.where((wU + wF) > 0.02)[0]
+        def proj(Q):
+            out_s = np.zeros(len(Q)); out_r = np.zeros_like(Q); best = np.full(len(Q), np.inf)
+            for X0, X1, s0 in ((A_, B_, 0.0), (B_, C_, Lab)):
+                dv = X1 - X0; L_ = np.linalg.norm(dv); dv = dv / L_
+                tt = np.clip((Q - X0) @ dv, -3.0, L_ + 3.0); foot = X0 + np.outer(tt, dv); rv = Q - foot; dist = np.linalg.norm(rv, axis=1)
+                take = dist < best; best[take] = dist[take]; out_s[take] = s0 + tt[take]; out_r[take] = rv[take]
+            return out_s, out_r
+        sv, rv = proj(P[arm_]); rr = np.linalg.norm(rv, axis=1)
+        core = (wU[arm_] + wF[arm_]) > 0.85
+        Ltot = Lab + Lbc; e = np.linspace(0, Ltot, 25); m_ = 0.5 * (e[1:] + e[:-1])
+        v_ = np.array([np.median(rr[core & (sv >= e[i]) & (sv < e[i + 1])]) if (core & (sv >= e[i]) & (sv < e[i + 1])).sum() > 3 else np.nan for i in range(24)])
+        ok_ = ~np.isnan(v_); cf = np.polyfit(m_[ok_], v_[ok_], 4); r0f = lambda x: np.polyval(cf, np.clip(x, 0, Ltot))
+        Rt = AFIT * float(np.max(r0f(np.linspace(0, Lab / 3, 10))))  # 어깨 쪽 1/3 의 가장 굵은 둘레
+        Rw = float(r0f(Ltot))
+        R_ = lambda x: np.where(x <= Lab, Rt, Rt + (Rw - Rt) * np.clip((x - Lab) / Lbc, 0, 1) ** 0.8)
+        scale = np.clip(R_(sv) / np.maximum(r0f(sv), 0.5), 1.0, 1.6)
+        scale = 1 + (scale - 1) * sst(-1.0, 2.0, sv) * (1 - sst(0.1, 0.4, head[arm_]))  # 어깨 맨 위는 몸통과 이어지게
+        D[arm_] += (np.clip(wU[arm_] + wF[arm_], 0, 1) * (scale - 1))[:, None] * rv
+        vU = r0f(np.linspace(0, Lab, 8))
         print('위팔 고르게', s, '목표 반지름', round(float(Rt), 2), 'cm, 원래 위팔 둘레(어깨→팔꿈치)', np.round(vU, 2).tolist())
 # 3) 옷 칸 2mm 띄움 (피부와 단차)
 OFF = E('CLOTH_OFF', 0.0)  # 점을 띄우면 격자 따라 계단이 생겨서 0: 턱은 높이 지도(det.png)로
