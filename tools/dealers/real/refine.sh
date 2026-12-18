@@ -27,7 +27,7 @@ PY
     5|6|9) TE="$B UNDER=0 CLEAV=0.2 LOBE=2.7 SHOULDER=1.0 NARROW=0"; PE="DRAPE_MAX=3.5";;
     1|8) TE="$B LOBE=2.6";;   # 앞 끝이 뾰족해 보여서 조금 덜
   esac
-  case $n in 2|3|7|10) TE="$TE NARROW=2.0"; PE="$PE ARM=-0.05";; esac   # 민소매·반팔: 어깨·위팔이 원본보다 듬직해서 조금 줄임
+  case $n in 2|3|7|10) TE="$TE NARROW=2.0";; esac   # 민소매·반팔: 어깨·위팔이 원본보다 듬직해서 조금 줄임
   env $TE python3 $T/torso.py $D/real $D/real $D/dealer.json | tail -1
   python3 $T/cloth.py $n $D/real | tail -1
   CE=/home/user/fix/clothedit/d$n.png  # 밖에서 다시 그린 몸·옷 (clothimport.py): 통째로 넣고 그 뒤 단계가 새 옷 칸으로 다시 만듦

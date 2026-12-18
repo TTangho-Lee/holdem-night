@@ -69,16 +69,28 @@ if n in DRAPE:
         nb = tr.query_ball_point(P[sel], 1.6); dd = np.array([dd[b].mean() for b in nb])
     D[sel, 2] += np.maximum(dd, 0)
     print('가슴 밑 채움', int((dd > 0.05).sum()), '점, 최대', round(float(dd.max()), 2), 'cm')
-# 2) 위팔 가늘게: 위팔 뼈 축에서 멀어진 만큼 줄임 (뼈 가중치만큼)
-if ARM > 0:
-    for s, sg in (('L', 1), ('R', -1)):
-        w = wsum(lambda b, s=s: b == f'Bip01_{s}_UpperArm')
+# 2) 팔·다리 굵기: 뼈 축에서 멀어진 만큼 늘리거나 줄임 (뼈 가중치만큼). 음수 = 굵게
+#    (예전엔 ARM>0 일 때만 적용돼서 굵게 하는 설정이 먹지 않았음)
+LIMB = {'UpperArm': ARM if 'ARM' in os.environ else E('UARM', -0.45), 'Forearm': E('FARM', 0.0), 'Thigh': E('THIGH', 0.0), 'Calf': E('CALF', 0.0)}  # 위팔(어깨~팔꿈치)만 45% 굵게: 가운데 쪽 최대, 팔꿈치 쪽은 조금
+for bone, k in LIMB.items():
+    if k == 0: continue
+    for s in 'LR':
+        w = wsum(lambda b, s=s, bone=bone: b == f'Bip01_{s}_{bone}')
         core = np.where(w > 0.9)[0]
         if len(core) < 20: continue
         c = P[core].mean(0); _, _, vt = np.linalg.svd(P[core] - c); d = vt[0]
         rel = P - c; r = rel - np.outer(rel @ d, d)
-        D -= ARM * (w * (1 - sst(0.1, 0.4, head)))[:, None] * r
-    print('위팔', ARM)
+        prof = 1.0
+        if bone in ('UpperArm', 'Forearm', 'Thigh', 'Calf'):  # 굵기를 뼈 길이 따라 부드럽게: 가운데 쪽이 가장 굵고 아래 관절로 갈수록 원래대로 (관절에서 턱이 지지 않게)
+            nxt = {'UpperArm': 'Forearm', 'Forearm': 'Hand', 'Thigh': 'Calf', 'Calf': 'Foot'}[bone]
+            wn = wsum(lambda b, s=s, nxt=nxt: b == f'Bip01_{s}_{nxt}'); cn = P[wn > 0.6].mean(0) if (wn > 0.6).sum() > 5 else c + d
+            if (cn - c) @ d < 0: d = -d
+            t = rel @ d; t0, t1 = np.percentile(t[core], 2), np.percentile(t[core], 98)
+            u = np.clip((t - t0) / max(t1 - t0, 1e-6), 0, 1)
+            prof = (sst(-0.1, 0.35, u) * (1 - 0.75 * sst(0.45, 1.0, u)))  # 위쪽 0.35까지 차오르고, 아래 관절 쪽은 25%만
+            prof = np.where(t > t1, 0.25 * np.exp(-(t - t1) / 2.0), prof)  # 관절 너머(다음 뼈 쪽)는 빠르게 0
+        D -= k * (w * prof * (1 - sst(0.1, 0.4, head)))[:, None] * r
+print('팔·다리 굵기', LIMB)
 # 3) 옷 칸 2mm 띄움 (피부와 단차)
 OFF = E('CLOTH_OFF', 0.0)  # 점을 띄우면 격자 따라 계단이 생겨서 0: 턱은 높이 지도(det.png)로
 D += (OFF * cloth_v)[:, None] * N
