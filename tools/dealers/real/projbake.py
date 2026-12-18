@@ -9,7 +9,7 @@ R = 2048; W, H = 1024, 1536; PX = 7.8; Y0 = 190.0  # 1cm = 7.8px, 화면 맨 위
 # 카메라: views 는 환경변수 PX(1cm 당 픽셀)·TOP(머리 위 여백 cm, 주면 화면 맨 위 = 머리끝 + TOP)로 바꿀 수 있음. bake 는 views 폴더의 cam.json 을 따름
 _cj = (sys.argv[3] + '/cam.json') if len(sys.argv) > 3 else ''
 ROT = 0.0; OX = OY = None  # 화면 돌림(라디안)·원점 (얼굴 사진 구도에 맞출 때)
-if mode == 'bake' and os.path.exists(_cj): _c = json.load(open(_cj)); W, H, PX, Y0 = _c['W'], _c['H'], _c['PX'], _c['Y0']; ROT, OX, OY = _c.get('ROT', 0.0), _c.get('OX'), _c.get('OY')
+if mode == 'bake' and os.path.exists(_cj): _c = json.load(open(_cj)); W, H, PX, Y0 = _c['W'], _c['H'], _c['PX'], _c['Y0']; ROT, OX, OY = _c.get('ROT', 0.0), _c.get('OX'), _c.get('OY'); _org = _c.get('ORG', {})
 elif mode == 'views':
     PX = float(os.environ.get('PX', PX)); W = int(os.environ.get('W', W)); H = int(os.environ.get('H', H)); ROT = float(os.environ.get('ROT', 0))
     if os.environ.get('OX'): OX, OY = float(os.environ['OX']), float(os.environ['OY'])
@@ -31,18 +31,24 @@ if NECKK != 1.0 or HEADS != 1.0:
     P = P + _wh[:, None] * ((_J2 + HEADS * (P - _J)) - P)
 if mode == 'views' and os.environ.get('TOP'): Y0 = float(P[np.unique(I), 1].max()) + float(os.environ['TOP'])  # 토르소: 머리끝 기준
 N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-9)
-_s = 2 ** -0.5
-_F = {  # 이름: 카메라가 보는 방향 (딜러 왼쪽 = +x, 앞 = +z)
-    'front': (0, 0, -1), 'back': (0, 0, 1), 'left': (-1, 0, 0), 'right': (1, 0, 0),  # left = 딜러 왼쪽에서 봄
-    'front_left': (-_s, 0, -_s), 'front_right': (_s, 0, -_s), 'back_left': (-_s, 0, _s), 'back_right': (_s, 0, _s),  # 45도 사선
-}
-VIEWS = {k: (tuple(np.cross(np.array(f, float), [0.0, 1.0, 0.0])), f) for k, f in _F.items()}  # (오른쪽 벡터 = 보는 방향 × 위, 보는 방향)
-VIEWS['top'] = ((1.0, 0.0, 0.0), (0.0, -1.0, 0.0))  # 위에서 내려다봄: 화면 오른쪽 = 딜러 왼쪽(+x), 화면 아래 = 딜러 앞(+z)
-_DOWN = {'top': (0.0, 0.0, 1.0)}  # 화면 아래 방향 (없으면 -위)
+# 카메라: 방위 a(도, 0 = 딜러 앞, 90 = 딜러 왼쪽, 반시계) · 높이 e(도, + 위에서 내려다봄). 화면 오른쪽 r, 화면 위 u, 보는 방향 f
+def _axes(a, e):
+    a, e = np.radians(a), np.radians(e)
+    c = np.array([np.cos(e) * np.sin(a), np.sin(e), np.cos(e) * np.cos(a)]); f = -c
+    r = np.array([np.cos(a), 0.0, -np.sin(a)]); u = np.cross(r, f)
+    return r, f, u
+_OLD = {'front': 0, 'front_left': 45, 'left': 90, 'back_left': 135, 'back': 180, 'back_right': 225, 'right': 270, 'front_right': 315}
+VIEWS = {k: _axes(a, 0) for k, a in _OLD.items()}  # 예전 이름 (수평 8방향)
+for _a in range(0, 360, 45): VIEWS[f'h{_a}'] = _axes(_a, 0)
+for _a in range(0, 360, 90): VIEWS[f'u{_a}'] = _axes(_a, 45); VIEWS[f'd{_a}'] = _axes(_a, -45)
+VIEWS['top'] = _axes(0, 90); VIEWS['bot'] = _axes(0, -90)  # 위: 화면 아래 = 딜러 앞 / 아래: 화면 위 = 딜러 앞
+DEFAULT_VIEWS = list(_OLD)
+ORG = {}  # 뷰별 화면 원점 (FIT 으로 맞춘 것)
+if mode == 'bake' and os.path.exists(_cj): ORG.update({k: tuple(v) for k, v in _org.items()})
 def scr(p, v):
-    r, f = np.array(VIEWS[v][0], float), np.array(VIEWS[v][1], float)
-    u, w = (p @ r) * PX, (p @ np.array(_DOWN[v]) if v in _DOWN else -p[..., 1]) * PX; c, s_ = np.cos(ROT), np.sin(ROT)
-    ox, oy = (W / 2, Y0 * PX) if OX is None else (OX, OY)
+    r, f, up = VIEWS[v]
+    u, w = (p @ r) * PX, -(p @ up) * PX; c, s_ = np.cos(ROT), np.sin(ROT)
+    ox, oy = ORG[v] if v in ORG else ((W / 2, Y0 * PX) if OX is None else (OX, OY))
     return np.stack([ox + c * u - s_ * w, oy + s_ * u + c * w, p @ f], -1)  # x, y, 깊이(클수록 멀다)
 def raster(v):
     S = scr(P, v); Z = np.full((H, W), np.inf, np.float32); T = np.full((H, W), -1, np.int32); B = np.zeros((H, W, 3), np.float32)
@@ -66,7 +72,10 @@ def raster(v):
     return Z, T, B
 if mode == 'views':
     od = sys.argv[3]; os.makedirs(od, exist_ok=True)
-    for v in [x for x in os.environ.get('VIEWS_ONLY', ','.join(VIEWS)).split(',') if x]:
+    for v in [x for x in os.environ.get('VIEWS_ONLY', ','.join(DEFAULT_VIEWS)).split(',') if x]:
+        if os.environ.get('FIT'):  # 이 높이(cm)보다 위의 몸을 화면 가운데에 (위·아래·대각선 뷰)
+            _q = P[np.unique(I)]; _q = _q[_q[:, 1] > float(os.environ['FIT'])]; _r, _f, _u = VIEWS[v]
+            _x, _y = _q @ _r * PX, -(_q @ _u) * PX; ORG[v] = (W / 2 - (_x.min() + _x.max()) / 2, H / 2 - (_y.min() + _y.max()) / 2)
         Z, T, B = raster(v); m = T >= 0
         nrm = np.zeros((H, W, 3)); nrm[m] = np.einsum('pk,pkc->pc', B[m], N[I[T[m]]])
         f = np.array(VIEWS[v][1], float); r = np.array(VIEWS[v][0], float)
@@ -81,7 +90,8 @@ if mode == 'views':
         cv2.imwrite(f'{od}/{v}_지금.png', tx)  # 지금 텍스처를 입힌 모습 (조명 없음)
         np.savez_compressed(f'{od}/{v}_z.npz', z=Z.astype(np.float32))
         print(v, '마네킹 픽셀', int(m.sum()))
-    json.dump({'W': W, 'H': H, 'PX': PX, 'Y0': Y0, 'ROT': ROT, 'OX': OX, 'OY': OY, 'NECKK': NECKK, 'HEADS': HEADS}, open(f'{od}/cam.json', 'w'))
+    if os.path.exists(f'{od}/cam.json'): ORG = {**json.load(open(f'{od}/cam.json')).get('ORG', {}), **ORG}  # 같은 폴더에 나눠 찍은 뷰들의 원점 합침
+    json.dump({'W': W, 'H': H, 'PX': PX, 'Y0': Y0, 'ROT': ROT, 'OX': OX, 'OY': OY, 'NECKK': NECKK, 'HEADS': HEADS, 'ORG': ORG}, open(f'{od}/cam.json', 'w'))
     sys.exit(0)
 # ---- bake ----
 vd = sys.argv[3]; args_ = sys.argv[4:]
