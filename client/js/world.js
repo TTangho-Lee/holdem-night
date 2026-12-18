@@ -8,6 +8,7 @@ import { loadAvatar, AvatarBody, PLAYER_AVATARS, DEALER_AVATAR, avatarsEnabled, 
 import { AVATAR_LOOKS } from './makechar-core.js';
 import { DEALER_COUNT, loadDealerAssets, dressDealer, setDealerEnvironment } from './dealers.js';
 import { PostFX, AutoTier, FX_TIERS, initialTier, backroomEnvironment, softEnvironment } from './graphics.js';
+const DEALER_NECK = { 1: [0.661, 1.05], 2: [0.59, 1.05], 3: [0.583, 1.05], 4: [0.672, 1.05], 5: [0.56, 1.05], 6: [0.735, 1.05], 7: [0.726, 1.05], 8: [0.614, 1.05], 9: [0.578, 1.05], 10: [0.73, 1.05] }; // 사진 딜러 번호: [목 비율, 머리 크기]
 
 const softKnee = x => x - 0.04 * (1 - Math.exp(-x / 0.04)); // 0에서 기울기 0으로 시작해 점점 x-0.04에 가까워짐
 const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -976,6 +977,9 @@ export class World {
       const body = new AvatarBody(id ? res.src : res, id ? { back: 0.17, scale: 1.18, sitDrop: 0.06, sitFwd: 0.22 } : { back: 0.17, scale: 1.05 });
       if (id) { // 사진 딜러: 손을 6cm 몸 쪽에 두고, 팔이 거의 펴지면 몸을 더 숙여 팔꿈치가 굽은 채 닿게
         dressDealer(body, res);
+        // 원본 사진과 맞춤: 목 길이(머리 뼈를 목뼈 쪽으로 당긴 비율)·머리 크기. 머리카락·귀·모자도 같은 뼈라 함께 바뀜 (tools/dealers/real/projbake.py NECKK·HEADS 와 같은 값)
+        const nk = DEALER_NECK[id], hd = body.B?.Head;
+        if (nk && hd) { hd.position.multiplyScalar(nk[0]); hd.scale.setScalar(nk[1]); }
         d.rest.r.z -= 0.06; d.rest.l.z -= 0.06; d.rest.r.x = -0.09; d.rest.l.x = 0.07; // 두 손을 트레이 앞 가운데에 모음
         d.leanGain = 8; d.leanCap = 0.6; d.reachComfort = 0.85;
       }

@@ -20,13 +20,15 @@ P = at('pos', np.float32, 3); N = at('nrm', np.float32, 3); U = at('uv', np.floa
 if 'acc' in j: I = I[:26756]  # 덧붙인 장식(토끼귀 등)은 빼고 몸만
 # 목 줄이기 (게임 dealers.js 의 NECK_K 와 같게): 머리 뼈 아래로 달린 점들을 목뼈→머리뼈 방향으로 (1-K) 만큼 당김
 NECKK = float(_c.get('NECKK', 1.0)) if (mode == 'bake' and os.path.exists(_cj)) else float(os.environ.get('NECKK', 1.0))
-if NECKK != 1.0:
+HEADS = float(_c.get('HEADS', 1.0)) if (mode == 'bake' and os.path.exists(_cj)) else float(os.environ.get('HEADS', 1.0))  # 머리 크기 (머리 뼈 기준 배율)
+if NECKK != 1.0 or HEADS != 1.0:
     _sw = at('sw', np.float32, 4); _si = at('si', np.uint8, 4) if j['layout']['si'][1] == len(P) * 4 else at('si', np.uint16, 4)
     _f = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'f08_bones.json')))
     _under = {n for n in _f['parent'] if (lambda n: any(x == 'Bip01_Head' for x in _f['chain'][n]))(n)} | {'Bip01_Head'}
     _hb = np.array([n in _under for n in j['bones']], float)
     _wh = (_sw * _hb[_si.astype(int)]).sum(1)
-    P = P + _wh[:, None] * (-(1 - NECKK) * np.array(_f['neck_to_head']))
+    _J = np.array(_f['head']); _J2 = _J - (1 - NECKK) * np.array(_f['neck_to_head'])
+    P = P + _wh[:, None] * ((_J2 + HEADS * (P - _J)) - P)
 if mode == 'views' and os.environ.get('TOP'): Y0 = float(P[np.unique(I), 1].max()) + float(os.environ['TOP'])  # 토르소: 머리끝 기준
 N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-9)
 _s = 2 ** -0.5
@@ -77,7 +79,7 @@ if mode == 'views':
         cv2.imwrite(f'{od}/{v}_지금.png', tx)  # 지금 텍스처를 입힌 모습 (조명 없음)
         np.savez_compressed(f'{od}/{v}_z.npz', z=Z.astype(np.float32))
         print(v, '마네킹 픽셀', int(m.sum()))
-    json.dump({'W': W, 'H': H, 'PX': PX, 'Y0': Y0, 'ROT': ROT, 'OX': OX, 'OY': OY, 'NECKK': NECKK}, open(f'{od}/cam.json', 'w'))
+    json.dump({'W': W, 'H': H, 'PX': PX, 'Y0': Y0, 'ROT': ROT, 'OX': OX, 'OY': OY, 'NECKK': NECKK, 'HEADS': HEADS}, open(f'{od}/cam.json', 'w'))
     sys.exit(0)
 # ---- bake ----
 vd = sys.argv[3]; args_ = sys.argv[4:]
