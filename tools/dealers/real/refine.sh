@@ -30,6 +30,8 @@ PY
   case $n in 2|3|7|10) TE="$TE NARROW=2.0"; PE="$PE ARM=-0.05";; esac   # 민소매·반팔: 어깨·위팔이 원본보다 듬직해서 조금 줄임
   env $TE python3 $T/torso.py $D/real $D/real $D/dealer.json | tail -1
   python3 $T/cloth.py $n $D/real | tail -1
+  CE=/home/user/fix/clothedit/d$n.png  # 밖에서 다시 그린 몸·옷 (clothimport.py): 통째로 넣고 그 뒤 단계가 새 옷 칸으로 다시 만듦
+  if [ -f $CE ]; then python3 $T/clothimport.py $D/real $CE | tail -1; fi
   OP=$D/opacity.webp; [ -f $OP ] || OP=$REPO/d$n/opacity.webp
   mkdir -p /tmp/hop$n && cp $OP /tmp/hop$n/opacity.webp && { [ -f ${OP%.webp}_s.webp ] && cp ${OP%.webp}_s.webp /tmp/hop$n/opacity_s.webp || true; }
   python3 $T/hairtone.py $n /tmp/hop$n/opacity.webp $D; OP=$D/opacity.webp
@@ -39,7 +41,5 @@ PY
   [ $n = 9 ] && python3 $T/hatfit.py $D/real $D/dealer.json
   FE=/home/user/fix/faceedit/d$n.png  # 밖에서 손질한 얼굴 (faceimport.py)
   if [ -f $FE ]; then K=""; [ $n = 7 ] && K="eyes,lips"; KEEP=$K python3 $T/faceimport.py $n $D/real $FE | tail -1; fi
-  CE=/home/user/fix/clothedit/d$n.png  # 밖에서 손질한 몸·옷 (clothimport.py)
-  [ -f $CE ] && python3 $T/clothimport.py $D/real $CE | tail -1
   echo "built d$n"
 done

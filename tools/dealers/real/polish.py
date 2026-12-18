@@ -221,6 +221,31 @@ if n == '6' and 'pearl' in names and 'black' in names:  # 지우다 만 진주 �
         pi_ = np.argwhere(pm); img[pi_[:, 0], pi_[:, 1]] = img[src[:, 0], src[:, 1]]; LB[pm] = names.index('black')
         print('진주 자리 검정으로', int(pm.sum()))
 
+# 5b) 옷 칸 경계를 3D 에서 부드럽게: 텍스처에선 매끈한 선도 삼각형마다 늘어나는 정도가 달라 3D 에선 톱니가 됨
+#     → 경계 근처 텍셀의 칸을 3D 반지름 LBR cm 이웃 다수결로 다시 정하고, 칸이 바뀐 텍셀은 같은 칸의 가장 가까운 텍셀 색으로
+LBR = E('LBR', 0.9)
+if LBR > 0:
+    Bm = cov & (LB >= 0) & (hw < 0.05)
+    for it in range(2):
+        lbm = np.where(Bm, LB, -9).astype(np.float32)
+        edg = (cv2.morphologyEx(lbm, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)) > 0) & Bm
+        cand = cv2.dilate(edg.astype(np.uint8), np.ones((31, 31), np.uint8)).astype(bool) & Bm
+        ref = np.argwhere(Bm)[::2]; rp = pos[ref[:, 0], ref[:, 1]]; rl = LB[ref[:, 0], ref[:, 1]]
+        ci_c = np.argwhere(cand); cp = pos[cand]
+        dd, kk = cKDTree(rp).query(cp, k=40, distance_upper_bound=LBR, workers=-1)
+        ok = np.isfinite(dd); kk = np.where(ok, kk, 0); w = np.where(ok, np.exp(-(dd / (0.6 * LBR)) ** 2), 0)
+        labs = np.unique(rl); sc = np.stack([(w * (rl[kk] == l)).sum(1) for l in labs], 1)
+        nl = labs[np.argmax(sc, 1)]; old = LB[cand]; ch = (nl != old) & (sc.max(1) > 0)
+        LB[ci_c[ch, 0], ci_c[ch, 1]] = nl[ch]
+        print('옷 칸 3D 다듬기', it, '바뀐 텍셀', int(ch.sum()))
+        if not ch.any(): break
+        chm = np.zeros((R, R), bool); chm[ci_c[ch, 0], ci_c[ch, 1]] = True
+        for l in np.unique(nl[ch]):
+            dst = np.argwhere(chm & (LB == l)); srcm = Bm & ~chm & (LB == l)
+            if not len(dst) or not srcm.any(): continue
+            sr = np.argwhere(srcm)[::2]; _, k2 = cKDTree(pos[sr[:, 0], sr[:, 1]]).query(pos[dst[:, 0], dst[:, 1]], workers=-1)
+            img[dst[:, 0], dst[:, 1]] = img[sr[k2, 0], sr[k2, 1]]
+    np.savez_compressed(rd + '/clothlb.npz', lb=LB, names=np.array(names))
 # 6) 옷-살 경계 칼같이: 경계 0.5cm 안의 색을 같은 칸 안쪽(경계에서 0.7cm 이상) 가장 가까운 색으로 바꿔 번짐을 없앰 → 1텍셀만 섞음
 clothT = cov & (LB != SK) & (LB >= 0) & (hw < 0.05)
 skinT = cov & (LB == SK) & (hw < 0.3)
