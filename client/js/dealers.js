@@ -454,6 +454,7 @@ function clipUnderTable(mat, clip) {
 }
 
 // AvatarBody를 만든 직후(바인드 자세일 때) 부름: 딜러 재질을 입히고 치마·모자 모양을 뼈에 붙임
+const NECK_K = 0.5; // 목뼈→머리뼈 길이 비율 (1 = 그대로)
 export function dressDealer(body, assets) {
   const M = materials(assets.tex), model = body.model;
   let base = null;
@@ -470,6 +471,8 @@ export function dressDealer(body, assets) {
     hideOldSkin(base, M, assets.real.keep);
     const rm = realBody(base, assets.real);
     base.parent.add(rm); body.realMesh = rm;
+    // 사진 딜러: 목이 길어 보여 머리 뼈를 목 쪽으로 당겨 목을 짧게 (머리카락·모자도 같은 뼈라 함께 내려옴)
+    const hd = body.B?.Head; if (hd) { hd.position.multiplyScalar(NECK_K); }
     assets = { ...assets, morph: null }; // 얼굴 모양은 실사 몸에 이미 맞춰 둠
   }
   const hairMesh = assets.hairMesh && donorHair(base, assets.hairMesh, M.hair, assets.real ? assets.meta.hairPuff : 0, !!assets.real);
