@@ -38,6 +38,7 @@ PY
   python3 $T/scalp.py $n $D/real $OP
   LBMH=$D/real/clothlb.npz python3 $T/mat.py $n $D/real/skin.jpg $D/real/mat.png $D/real/body.json $D/dealer.json | tail -1
   env $PE python3 $T/polish.py $n $D/real $D/dealer.json $REPO/d$n | grep -v '^$'
+  python3 $T/seamfix.py $D/real | tail -1  # 턱 아래~목 단차 다듬기
   [ $n = 9 ] && python3 $T/hatfit.py $D/real $D/dealer.json
   FE=/home/user/fix/faceedit/d$n.png  # 밖에서 손질한 얼굴 (faceimport.py)
   if [ -f $FE ]; then K=""; [ $n = 7 ] && K="eyes,lips"; KEEP=$K python3 $T/faceimport.py $n $D/real $FE | tail -1; fi
