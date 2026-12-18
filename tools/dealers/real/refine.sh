@@ -1,7 +1,7 @@
 #!/bin/bash
 # build.sh <n...> : /home/user/fix/pk 에 얼굴 묶음 다시 만들기 (facepack4 → [1번 귀] → 몸통 → 옷 칸 → 두피 머리색 → 옷감 지도 → [9번 모자])
 set -eo pipefail
-T=/home/claude/holdem-night/tools/dealers/real; PK=/home/user/fix/pk; REPO=/home/claude/holdem-night/client/avatars/dealers
+T=/home/claude/holdem-night/tools/dealers/real; PK=${PK:-/home/user/fix/pk}; REPO=/home/claude/holdem-night/client/avatars/dealers
 for n in "$@"; do
   D=$PK/d$n; rm -rf $D; mkdir -p $D; cp -r /home/user/facepack4/d$n/* $D/
   cp /home/user/facepack3/d$n/real/body.bin /home/user/facepack3/d$n/real/body.json /home/user/facepack3/d$n/real/skin.jpg $D/real/
@@ -21,11 +21,13 @@ open(rd + '/body.bin', 'wb').write(out); json.dump(j, open(rd + '/body.json', 'w
 PY
     python3 $T/acc_bunny.py $D/real | tail -1
   fi
-  python3 $T/torso.py $D/real $D/real $D/dealer.json | tail -1
+  TE=""; case $n in 4|10) TE="UNDER=0 CLEAV=0.2 LOBE=0.3";; 5|6|9) TE="UNDER=0 CLEAV=0.2 LOBE=0.3 SHOULDER=1.0 NARROW=0";; esac
+  env $TE python3 $T/torso.py $D/real $D/real $D/dealer.json | tail -1
   python3 $T/cloth.py $n $D/real | tail -1
   OP=$D/opacity.webp; [ -f $OP ] || OP=$REPO/d$n/opacity.webp
   python3 $T/scalp.py $n $D/real $OP
   LBMH=$D/real/clothlb.npz python3 $T/mat.py $n $D/real/skin.jpg $D/real/mat.png $D/real/body.json $D/dealer.json | tail -1
+  python3 $T/polish.py $n $D/real $D/dealer.json $REPO/d$n | grep -v '^$'
   [ $n = 9 ] && python3 $T/hatfit.py $D/real $D/dealer.json
   echo "built d$n"
 done

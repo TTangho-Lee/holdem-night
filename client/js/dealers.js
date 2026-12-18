@@ -108,7 +108,7 @@ function realSkin(map, fab, g) {
 }
 
 // 옷감 재질 (실사풍 몸·치마·모자): 옷감 지도(mat.png: R 거칠기, G 광택 세기, B 옷감이면 0.5 + 0.5 × 천 결 세기, 피부는 0) 또는 옷감 하나 값 [R, G, B]
-// 옷감 종류별 값은 tools/dealers/real/mat.py 의 FAB. 새틴·실크(거칠기 낮음)는 결 방향으로 늘어난 광택(이방성), 벨벳·튤·털은 가장자리가 밝게 도는 광택(sheen, 천 색을 밝힌 색),
+// 옷감 종류별 값은 tools/dealers/real/mat.py 의 FAB. 새틴·실크(거칠기 낮음)는 결 방향으로 늘어난 광택(이방성)과 얇은 투명 코팅(어두운 조명에서도 반짝임), 벨벳·튤·털은 가장자리가 밝게 도는 광택(sheen, 천 색을 밝힌 색),
 // 트위드·데님·니트는 잔 천 결(작은 반복 노멀). 반사 세기는 매끈한 천일수록 셈
 let weaveTex = null;
 function weaveNormal() { // 평직 2×2 (실 두 가닥이 번갈아 위아래로 지나감): 높이 → 노멀, 64×64 반복 무늬
@@ -165,6 +165,7 @@ function fabric(m, src, g) {
     if (!g.attributes.tangent && g.attributes.normal) grainTangents(g);
   }
   if (!isMap) m.sheen = 1;
+  m.clearcoat = 1; m.clearcoatRoughness = 0.06; // 투명 코팅: 새틴·실크 옷감과 눈(지도 R 0.14 아래)에만 (셰이더에서 칸마다 세기)
   const phys = THREE.ShaderChunk.lights_physical_fragment.replace('float specularIntensityFactor = specularIntensity;',
     'float specularIntensityFactor = mix(specularIntensity, mix(1.0, 0.12, smoothstep(0.18, 0.9, fab.r)), fabCloth);');
   m.onBeforeCompile = (sh, r) => {
@@ -181,6 +182,9 @@ function fabric(m, src, g) {
         #ifdef USE_SHEEN
           material.sheenColor = mix(sheenColor, mix(diffuseColor.rgb, vec3(1.0), 0.3), fabCloth) * fab.g;
           material.sheenRoughness = mix(material.sheenRoughness, 0.3, fabCloth);
+        #endif
+        #ifdef USE_CLEARCOAT
+          material.clearcoat = fabCloth * (1.0 - smoothstep(0.27, 0.31, fab.r)) * 0.5 + (1.0 - fabCloth) * (1.0 - smoothstep(0.14, 0.22, fab.r));
         #endif
         #ifdef USE_ANISOTROPY
           material.anisotropy *= fabCloth * (1.0 - smoothstep(0.24, 0.42, fab.r));
