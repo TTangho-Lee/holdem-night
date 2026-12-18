@@ -13,7 +13,7 @@ from scipy.ndimage import distance_transform_edt
 HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
 FAB = {  # 거칠기, 광택 세기, 결 세기 (None = 피부)
     'skin': (0.52, 0.25, None), 'hair': (0.80, 0.12, 0.0),
-    'satin': (0.26, 0.35, 0.05), 'silk': (0.30, 0.35, 0.10), 'velvet': (0.90, 0.70, 0.0), 'fur': (0.95, 0.85, 0.40),
+    'satin': (0.32, 0.35, 0.05), 'silk': (0.38, 0.35, 0.10), 'velvet': (0.90, 0.70, 0.0), 'fur': (0.95, 0.85, 0.40),
     'tulle': (0.75, 0.80, 0.35), 'tweed': (0.95, 0.45, 1.0), 'wool': (0.88, 0.55, 0.45), 'jersey': (0.85, 0.35, 0.30),
     'denim': (0.80, 0.30, 0.70), 'leather': (0.38, 0.12, 0.0), 'nylon': (0.45, 0.40, 0.0), 'pearl': (0.18, 0.20, 0.0), 'lace': (0.80, 0.50, 0.35)}
 def enc(t):

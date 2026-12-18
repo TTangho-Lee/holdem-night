@@ -25,6 +25,8 @@ PY
   env $TE python3 $T/torso.py $D/real $D/real $D/dealer.json | tail -1
   python3 $T/cloth.py $n $D/real | tail -1
   OP=$D/opacity.webp; [ -f $OP ] || OP=$REPO/d$n/opacity.webp
+  mkdir -p /tmp/hop$n && cp $OP /tmp/hop$n/opacity.webp && { [ -f ${OP%.webp}_s.webp ] && cp ${OP%.webp}_s.webp /tmp/hop$n/opacity_s.webp || true; }
+  python3 $T/hairtone.py $n /tmp/hop$n/opacity.webp $D; OP=$D/opacity.webp
   python3 $T/scalp.py $n $D/real $OP
   LBMH=$D/real/clothlb.npz python3 $T/mat.py $n $D/real/skin.jpg $D/real/mat.png $D/real/body.json $D/dealer.json | tail -1
   python3 $T/polish.py $n $D/real $D/dealer.json $REPO/d$n | grep -v '^$'
