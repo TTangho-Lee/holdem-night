@@ -64,7 +64,7 @@ vd = sys.argv[3]; photos = dict(zip(['front', 'back', 'left', 'right'], sys.argv
 sst = lambda e0, e1, x: (lambda t: t * t * (3 - 2 * t))(np.clip((x - e0) / (e1 - e0), 0, 1))
 # 텍셀마다 3D 위치·노멀
 uvp = np.stack([U[:, 0] * R - 0.5, (1 - U[:, 1]) * R - 0.5], 1)
-POS = np.zeros((R, R, 3), np.float32); NRM = np.zeros((R, R, 3), np.float32); COV = np.zeros((R, R), bool)
+POS = np.zeros((R, R, 3), np.float32); NRM = np.zeros((R, R, 3), np.float32); COV = np.zeros((R, R), bool); TT = np.full((R, R), -1, np.int32); BB = np.zeros((R, R, 3), np.float32)
 for t, (a, b, c) in enumerate(I):
     pa, pb, pc = uvp[a], uvp[b], uvp[c]
     x0, x1 = int(max(np.floor(min(pa[0], pb[0], pc[0])), 0)), int(min(np.ceil(max(pa[0], pb[0], pc[0])), R - 1))
@@ -78,7 +78,7 @@ for t, (a, b, c) in enumerate(I):
     l2 = 1 - l0 - l1; m = (l0 >= -1e-3) & (l1 >= -1e-3) & (l2 >= -1e-3)
     if not m.any(): continue
     L_ = np.stack([l0[m], l1[m], l2[m]], 1); yy, xx = ys[m], xs[m]
-    POS[yy, xx] = L_ @ P[[a, b, c]]; NRM[yy, xx] = L_ @ N[[a, b, c]]; COV[yy, xx] = True
+    POS[yy, xx] = L_ @ P[[a, b, c]]; NRM[yy, xx] = L_ @ N[[a, b, c]]; COV[yy, xx] = True; TT[yy, xx] = t; BB[yy, xx] = L_
 ci = np.argwhere(COV); pp = POS[COV].astype(np.float64); nn = NRM[COV].astype(np.float64)
 nn /= np.maximum(np.linalg.norm(nn, axis=1, keepdims=True), 1e-9)
 acc = np.zeros((len(pp), 3)); wacc = np.zeros(len(pp))
@@ -87,33 +87,104 @@ def remap1(img, x, y, interp=cv2.INTER_LINEAR, border=0):
     def g(a): b = np.zeros(Hd * Wd, np.float32); b[:n] = a; return b.reshape(Hd, Wd)
     o = cv2.remap(img, g(x), g(y), interp, borderMode=cv2.BORDER_CONSTANT, borderValue=border)
     return o.reshape(Hd * Wd, -1)[:n] if o.ndim == 3 else o.reshape(-1)[:n]
+tt_ = TT[COV]; bb_ = BB[COV].astype(np.float64)
+SW = at('sw', np.float32, 4); SI = at('si', np.uint16, 4); bones = j['bones']
+def wsum(pred):
+    m = np.array([pred(b) for b in bones], float); return (SW * m[SI]).sum(1)
+handw = wsum(lambda b: 'Hand' in b or 'Finger' in b)
+handT = np.einsum('pk,pk->p', bb_, handw[I[tt_]])
+ARM = {s_: wsum(lambda b, s_=s_: any(k in b for k in (f'{s_}_UpperArm', f'{s_}_Forearm', f'{s_}_Hand', f'{s_}_Finger'))) for s_ in 'LR'}
+def joint(s_):
+    w = wsum(lambda b, s_=s_: b == f'Bip01_{s_}_UpperArm'); sel = (w > 0.35) & (w < 0.65) & (ARM[s_] < 0.8)
+    return P[sel].mean(0) if sel.sum() > 5 else P[ARM[s_] > 0.5].mean(0)
+def _keep(m):
+    m = m.astype(np.uint8); n_, cc, st, _ = cv2.connectedComponentsWithStats(m)
+    if n_ > 1: k = 1 + np.argmax(st[1:, 4]); m = (cc == k).astype(np.uint8)
+    ff = m.copy(); msk = np.zeros((m.shape[0] + 2, m.shape[1] + 2), np.uint8); cv2.floodFill(ff, msk, (0, 0), 1)
+    return (m | (ff == 0)).astype(bool)
+def mask_cands(img):  # 사진 속 사람 칸 후보 2개: 행마다 바탕색과의 차이 / 그걸 씨앗으로 한 GrabCut
+    sm = cv2.resize(img, (W // 2, H // 2), interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor(sm, cv2.COLOR_BGR2LAB).astype(np.float32)
+    bgrow = np.median(np.concatenate([lab[:, :20], lab[:, -20:]], 1), 1)
+    dd = lab - bgrow[:, None, :]; d = np.linalg.norm(dd * np.array([0.6, 1, 1]), axis=2); ch = np.hypot(dd[..., 1], dd[..., 2])
+    simple = cv2.morphologyEx(cv2.morphologyEx((d > 9).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8)), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    gm = np.full(sm.shape[:2], cv2.GC_PR_BGD, np.uint8); gm[d > 9] = cv2.GC_PR_FGD
+    sure = cv2.erode(((ch > 14) | (dd[..., 0] < -45) | (dd[..., 0] > 30)).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    gm[sure] = cv2.GC_FGD; gm[:6] = cv2.GC_BGD; gm[:, :6] = cv2.GC_BGD; gm[:, -6:] = cv2.GC_BGD; gm[d < 4] = cv2.GC_BGD
+    bgd, fgd = np.zeros((1, 65)), np.zeros((1, 65))
+    try:
+        cv2.grabCut(sm, gm, None, bgd, fgd, 4, cv2.GC_INIT_WITH_MASK); gc = (gm == cv2.GC_FGD) | (gm == cv2.GC_PR_FGD)
+    except cv2.error: gc = simple > 0
+    up = lambda m: cv2.resize(_keep(m).astype(np.uint8), (W, H), interpolation=cv2.INTER_NEAREST).astype(bool)
+    return [up(simple), up(cv2.morphologyEx(gc.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)))]
+def bbox_align(src_m, dst_m):  # 사진 사람 칸을 마네킹 칸에 맞추는 초기 아핀: 키(위·아래 끝)와 몸통 가운데
+    ys_s = np.nonzero(src_m.any(1))[0]; ys_d = np.nonzero(dst_m.any(1))[0]
+    sc = (ys_d[-1] - ys_d[0]) / max(ys_s[-1] - ys_s[0], 1)
+    def cx(m, ys): r0, r1 = int(ys[0] + 0.3 * (ys[-1] - ys[0])), int(ys[0] + 0.5 * (ys[-1] - ys[0])); return np.nonzero(m[r0:r1])[1].mean()
+    tx = cx(dst_m, ys_d) - sc * cx(src_m, ys_s); ty = ys_d[0] - sc * ys_s[0]
+    return np.array([[sc, 0, tx], [0, sc, ty]], np.float32)
+def arm_angle(m, jx, jy, side_sign, torso_half):  # 어깨에서 손끝 쪽 팔 픽셀들의 주 방향 각도
+    ys, xs = np.nonzero(m); d = (xs - jx) * side_sign
+    sel = (d > torso_half * 0.6) & (ys < jy + 400) & (ys > jy - 60)
+    if sel.sum() < 200: return None
+    vx, vy = (xs[sel] - jx) * side_sign, ys[sel] - jy
+    far = np.hypot(vx, vy) > np.percentile(np.hypot(vx, vy), 40)
+    return np.arctan2(np.median(vy[far]), np.median(vx[far]))
 for v, ph in photos.items():
     if ph in ('-', ''): continue
-    Z = np.load(f'{vd}/{v}_z.npz')['z']; man = np.isfinite(Z)
-    img = cv2.imread(ph)[:, :, :3]; img = cv2.resize(img, (W, H), interpolation=cv2.INTER_AREA)
-    # 사진 사람 칸(바탕 밝은 회색이 아닌 곳)을 마네킹 실루엣에 맞춤 (아핀)
-    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32); bg = np.median(np.concatenate([lab[:40].reshape(-1, 3), lab[:, :40].reshape(-1, 3)]), 0)
-    pm = (np.linalg.norm(lab - bg, axis=2) > 12).astype(np.float32)
+    flip = ph.startswith('flip:'); ph = ph[5:] if flip else ph
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from wmark import unmark
+    img = unmark(cv2.imread(ph)[:, :, :3])[0]; img = cv2.resize(img, (W, H), interpolation=cv2.INTER_AREA)
+    if flip: img = img[:, ::-1].copy()
+    Z0, T0_, _ = raster(v); man = T0_ >= 0
+    best = None
+    for cand in mask_cands(img):  # 마네킹과 가장 잘 겹치는 후보 사용
+        A_ = bbox_align(cand, man); pmw = cv2.warpAffine(cand.astype(np.uint8), A_, (W, H)) > 0
+        iou = (pmw & man).sum() / max((pmw | man).sum(), 1)
+        if best is None or iou > best[0]: best = (iou, A_, pmw)
+    iou, A, pm = best; img = cv2.warpAffine(img, A, (W, H), borderMode=cv2.BORDER_REPLICATE); print(v, '실루엣 겹침', round(float(iou), 2))
+    Pv = P.copy()
+    if v in ('front', 'back'):  # 팔 각도를 사진에 맞춰 3D 팔을 돌림 (어깨 기준, 화면 면 안에서)
+        f = np.array(VIEWS[v][1], float); r_ = np.array(VIEWS[v][0], float)
+        tsel = man[int(H * 0.3):int(H * 0.45)]; torso_half = 0.5 * np.median([np.ptp(np.nonzero(rw)[0]) if rw.any() else 0 for rw in tsel]) * 0.5
+        for s_ in 'LR':
+            J = joint(s_); js = scr(J[None], v)[0]; sgn = np.sign(js[0] - W / 2) or 1
+            a_m, a_p = arm_angle(man, js[0], js[1], sgn, torso_half), arm_angle(pm, js[0], js[1], sgn, torso_half)
+            if a_m is None or a_p is None: continue
+            dlt = (a_p - a_m) * sgn  # 화면 각도 차 → 3D 회전 (화면 x 축 = r_, y 축 = -up)
+            dlt = float(np.clip(dlt, -0.6, 0.6))
+            ax = -f  # 카메라 쪽 축으로 회전
+            K = np.array([[0, -ax[2], ax[1]], [ax[2], 0, -ax[0]], [-ax[1], ax[0], 0]])
+            Rm = np.eye(3) + np.sin(-dlt) * K + (1 - np.cos(-dlt)) * K @ K
+            w = np.clip(ARM[s_], 0, 1)[:, None]
+            Pv = Pv * (1 - w) + (J + (Pv - J) @ Rm.T) * w
+            print(v, s_, '팔 각도 마네킹/사진(도)', round(np.degrees(a_m), 1), round(np.degrees(a_p), 1))
+    Pk = P; P = Pv; Z, T_, _ = raster(v); P = Pk; man2 = T_ >= 0
     warp = np.eye(2, 3, dtype=np.float32)
     try:
-        _, warp = cv2.findTransformECC(cv2.GaussianBlur(man.astype(np.float32), (0, 0), 6), cv2.GaussianBlur(pm, (0, 0), 6), warp, cv2.MOTION_AFFINE, (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 200, 1e-6), None, 5)
-        if np.abs(warp[:, :2] - np.eye(2)).max() > 0.25 or np.abs(warp[:, 2]).max() > 200: warp = np.eye(2, 3, dtype=np.float32)
+        _, warp = cv2.findTransformECC(cv2.GaussianBlur(man2.astype(np.float32), (0, 0), 5), cv2.GaussianBlur(pm.astype(np.float32), (0, 0), 5), warp, cv2.MOTION_AFFINE, (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 200, 1e-6), None, 5)
+        if np.abs(warp[:, :2] - np.eye(2)).max() > 0.15 or np.abs(warp[:, 2]).max() > 80: warp = np.eye(2, 3, dtype=np.float32)
     except cv2.error: pass
     img = cv2.warpAffine(img, warp, (W, H), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
-    S = scr(pp, v)
-    zs = remap1(np.where(man, Z, 1e9).astype(np.float32), S[:, 0] - 0.5, S[:, 1] - 0.5, cv2.INTER_NEAREST, 1e9)
+    pm = cv2.warpAffine(pm.astype(np.uint8), warp, (W, H), flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP) > 0
+    cv2.imwrite(f'/tmp/pb_{v}_align.jpg', cv2.addWeighted(img, 0.6, (np.dstack([man2, man2 & 0, man2 & 0]) * 255).astype(np.uint8), 0.4, 0))
+    ppv = np.einsum('pk,pkc->pc', bb_, Pv[I[tt_]])
+    S = scr(ppv, v)
+    zs = remap1(np.where(man2, Z, 1e9).astype(np.float32), S[:, 0] - 0.5, S[:, 1] - 0.5, cv2.INTER_NEAREST, 1e9)
     vis = np.abs(S[:, 2] - zs) < 0.6
     f = np.array(VIEWS[v][1], float); facing = np.clip(-(nn @ f), 0, 1)
-    edge = cv2.distanceTransform(man.astype(np.uint8), cv2.DIST_L2, 5)  # 실루엣 가장자리는 믿기 어려움
+    both = (man2 & pm).astype(np.uint8)  # 마네킹과 사진 사람이 겹치는 곳만 (밖은 바탕색이 묻음)
+    edge = cv2.distanceTransform(both, cv2.DIST_L2, 5)
     ew = sst(2, 10, remap1(edge.astype(np.float32), S[:, 0] - 0.5, S[:, 1] - 0.5))
-    w = vis * facing ** 3 * ew
+    w = vis * facing ** float(os.environ.get("FPOW", "8")) * ew * (1 - sst(0.2, 0.5, handT))  # 손은 원래 피부. 정면에 가까운 사진 하나가 주로 쓰이게(여러 장이 섞이면 어긋난 곳이 겹쳐 보임)
     col = remap1(img, S[:, 0] - 0.5, S[:, 1] - 0.5).astype(np.float64)
     acc += col * w[:, None]; wacc += w
     print(v, '보이는 텍셀', int((w > 0.05).sum()), 'warp', np.round(warp, 3).tolist())
 skin = cv2.imread(rd + '/skin.jpg').astype(np.float64)
 org = skin[ci[:, 0], ci[:, 1]]
 new = acc / np.maximum(wacc, 1e-9)[:, None]
-a = sst(0.02, 0.15, wacc)[:, None]
+BODYONLY = os.environ.get('BODYONLY', '1') == '1'  # 1: 몸 펼침 칸(x<1344)만 — 얼굴은 사진 해상도가 낮아 펼친 머리 그림 쪽을 씀
+a = (sst(0.02, 0.15, wacc) * ((ci[:, 1] < 1344) if BODYONLY else 1))[:, None]
 skin[ci[:, 0], ci[:, 1]] = org * (1 - a) + new * a
 # 텍셀 사이 빈틈 메움 없이 저장 (조각 가장자리는 원래 색)
 cv2.imwrite(rd + '/skin.jpg', np.clip(skin, 0, 255).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 95, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
