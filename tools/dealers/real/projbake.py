@@ -12,11 +12,12 @@ def at(k, dt, w):
 P = at('pos', np.float32, 3); N = at('nrm', np.float32, 3); U = at('uv', np.float32, 2); I = at('ind', np.uint32, 3)
 if 'acc' in j: I = I[:26756]  # 덧붙인 장식(토끼귀 등)은 빼고 몸만
 N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-9)
-VIEWS = {  # 이름: (오른쪽 벡터, 앞 벡터(카메라가 보는 방향))
-    'front': ((1, 0, 0), (0, 0, -1)), 'back': ((-1, 0, 0), (0, 0, 1)),
-    'left': ((0, 0, -1), (-1, 0, 0)),   # 딜러 왼쪽(+x)에서 봄
-    'right': ((0, 0, 1), (1, 0, 0)),
+_s = 2 ** -0.5
+_F = {  # 이름: 카메라가 보는 방향 (딜러 왼쪽 = +x, 앞 = +z)
+    'front': (0, 0, -1), 'back': (0, 0, 1), 'left': (-1, 0, 0), 'right': (1, 0, 0),  # left = 딜러 왼쪽에서 봄
+    'front_left': (-_s, 0, -_s), 'front_right': (_s, 0, -_s), 'back_left': (-_s, 0, _s), 'back_right': (_s, 0, _s),  # 45도 사선
 }
+VIEWS = {k: (tuple(np.cross(np.array(f, float), [0.0, 1.0, 0.0])), f) for k, f in _F.items()}  # (오른쪽 벡터 = 보는 방향 × 위, 보는 방향)
 def scr(p, v):
     r, f = np.array(VIEWS[v][0], float), np.array(VIEWS[v][1], float)
     return np.stack([W / 2 + (p @ r) * PX, (Y0 - p[..., 1]) * PX, p @ f], -1)  # x, y, 깊이(클수록 멀다)
@@ -42,7 +43,7 @@ def raster(v):
     return Z, T, B
 if mode == 'views':
     od = sys.argv[3]; os.makedirs(od, exist_ok=True)
-    for v in VIEWS:
+    for v in [x for x in os.environ.get('VIEWS_ONLY', ','.join(VIEWS)).split(',') if x]:
         Z, T, B = raster(v); m = T >= 0
         nrm = np.zeros((H, W, 3)); nrm[m] = np.einsum('pk,pkc->pc', B[m], N[I[T[m]]])
         f = np.array(VIEWS[v][1], float); r = np.array(VIEWS[v][0], float)
@@ -60,7 +61,8 @@ if mode == 'views':
     json.dump({'W': W, 'H': H, 'PX': PX, 'Y0': Y0}, open(f'{od}/cam.json', 'w'))
     sys.exit(0)
 # ---- bake ----
-vd = sys.argv[3]; photos = dict(zip(['front', 'back', 'left', 'right'], sys.argv[4:8]))
+vd = sys.argv[3]; args_ = sys.argv[4:]
+photos = dict(a.split('=', 1) for a in args_) if all('=' in a and a.split('=', 1)[0] in VIEWS for a in args_) else dict(zip(['front', 'back', 'left', 'right'], args_))
 sst = lambda e0, e1, x: (lambda t: t * t * (3 - 2 * t))(np.clip((x - e0) / (e1 - e0), 0, 1))
 # 텍셀마다 3D 위치·노멀
 uvp = np.stack([U[:, 0] * R - 0.5, (1 - U[:, 1]) * R - 0.5], 1)
