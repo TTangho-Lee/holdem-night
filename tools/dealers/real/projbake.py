@@ -208,6 +208,8 @@ org = skin[ci[:, 0], ci[:, 1]]
 new = acc / np.maximum(wacc, 1e-9)[:, None]
 # 어느 사진에서도 잘 안 보인 텍셀(어깨 윗면·겨드랑이 등)은 3D 로 가장 가까운 잘 보인 텍셀 색으로 (3cm 안)
 from scipy.spatial import cKDTree
+if os.environ.get('WACC_OUT'):  # 사진별 가중치 합을 텍스처 모양으로 저장 (어디가 안 보였는지 확인용)
+    _m = np.zeros((R, R), np.float32); _m[ci[:, 0], ci[:, 1]] = wacc; np.save(os.environ['WACC_OUT'], _m)
 good = wacc > 0.15; weak = (~good) & ((ci[:, 1] < 1344) if os.environ.get('BODYONLY', '1') == '1' else True)
 if good.sum() > 100 and weak.any():
     dq, kq = cKDTree(pp[good][::2]).query(pp[weak], distance_upper_bound=3.0, workers=-1)
