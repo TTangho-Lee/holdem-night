@@ -39,5 +39,7 @@ PY
   [ $n = 9 ] && python3 $T/hatfit.py $D/real $D/dealer.json
   FE=/home/user/fix/faceedit/d$n.png  # 밖에서 손질한 얼굴 (faceimport.py)
   if [ -f $FE ]; then K=""; [ $n = 7 ] && K="eyes,lips"; KEEP=$K python3 $T/faceimport.py $n $D/real $FE | tail -1; fi
+  CE=/home/user/fix/clothedit/d$n.png  # 밖에서 손질한 몸·옷 (clothimport.py)
+  [ -f $CE ] && python3 $T/clothimport.py $D/real $CE | tail -1
   echo "built d$n"
 done
