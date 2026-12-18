@@ -76,8 +76,10 @@ export function loadDealerAssets(id) {
 // 위치는 Rocketbox 바인드 자세 좌표(cm)라 원래 모델의 뼈 역행렬을 그대로 씀. 얼굴 근육 뼈(입·눈꺼풀·눈썹)도 같이 묶여 웃음·깜빡임이 따라감
 const REAL = QUALITY === 'mid' && !isMobile;
 function loadReal(u) {
-  return Promise.all([fetch(u + 'body.json').then(r => r.json()), fetch(u + 'body.bin').then(r => { if (!r.ok) throw new Error('body.bin ' + r.status); return r.arrayBuffer(); }), texture(u + 'skin.jpg')])
-    .then(([j, buf, skin]) => {
+  return fetch(u + 'body.json').then(r => r.json()).then(j => Promise.all([j, fetch(u + 'body.bin').then(r => { if (!r.ok) throw new Error('body.bin ' + r.status); return r.arrayBuffer(); }), texture(u + 'skin.jpg'),
+    j.mat ? texture(u + j.mat, false).catch(e => { console.warn('fabric map', e); return null; }) : null,
+    j.det ? texture(u + j.det, false).catch(e => { console.warn('detail map', e); return null; }) : null]))
+    .then(([j, buf, skin, fab, det]) => {
       const at = (k, T) => { const [o, n] = j.layout[k]; return new T(buf, o, n / T.BYTES_PER_ELEMENT); };
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(at('pos', Float32Array), 3));
@@ -86,30 +88,128 @@ function loadReal(u) {
       g.setAttribute('skinWeight', new THREE.BufferAttribute(at('sw', Float32Array), 4));
       g.setAttribute('skinIndex', new THREE.BufferAttribute(at('si', Uint16Array), 4));
       g.setIndex(new THREE.BufferAttribute(at('ind', Uint32Array), 1));
-      return { g, bones: j.bones, skin, keep: new Set(j.keep || []) };
+      return { g, bones: j.bones, skin, fab, det, keep: new Set(j.keep || []) };
     });
 }
-// 실사풍 피부: 빛이 살짝 속으로 번지는 느낌(그림자 쪽 경계를 붉게 감쌈)과 피부 결 광택
-function realSkin(map) {
-  const m = new THREE.MeshPhysicalMaterial({ map, roughness: 0.52, metalness: 0, specularIntensity: 0.35, sheen: 0.25, sheenRoughness: 0.55, sheenColor: '#ffd8c8',
+// 실사풍 피부: 빛이 살짝 속으로 번지는 느낌(그림자 쪽 경계를 붉게 감쌈)과 피부 결 광택. fab(옷감 지도)이 있으면 옷 칸은 옷감마다 다른 재질
+function realSkin(map, fab, g, det) {
+  const m = new THREE.MeshPhysicalMaterial({ map, roughness: 0.52, metalness: 0, specularIntensity: 0.35, sheen: fab ? 1 : 0.25, sheenRoughness: 0.55, sheenColor: '#ffd8c8',
     ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.35 } : {}) });
   m.onBeforeCompile = sh => {
     sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
-      { // 그림자 경계의 붉은 번짐 (간단한 피부 속 산란 흉내)
+      { // 그림자 경계의 붉은 번짐 (간단한 피부 속 산란 흉내, 옷 칸은 뺌)
         vec3 a = diffuseColor.rgb;
-        float l = dot(reflectedLight.directDiffuse, vec3(0.333));
-        reflectedLight.directDiffuse += a * vec3(0.20, 0.05, 0.03) * smoothstep(0.0, 0.25, l) * (1.0 - smoothstep(0.25, 0.9, l));
-        reflectedLight.indirectDiffuse *= vec3(1.04, 0.98, 0.96);
+        float l = dot(reflectedLight.directDiffuse, vec3(0.333)), sk = ${fab ? '1.0 - fabCloth' : '1.0'};
+        reflectedLight.directDiffuse += a * vec3(0.20, 0.05, 0.03) * smoothstep(0.0, 0.25, l) * (1.0 - smoothstep(0.25, 0.9, l)) * sk;
+        reflectedLight.indirectDiffuse *= mix(vec3(1.0), vec3(1.04, 0.98, 0.96), sk);
       }`);
   };
   m.customProgramCacheKey = () => 'realSkin';
+  return fab ? fabric(m, fab, g, det) : m;
+}
+
+// 옷감 재질 (실사풍 몸·치마·모자): 옷감 지도(mat.png: R 거칠기, G 광택 세기, B 옷감이면 0.5 + 0.5 × 천 결 세기, 피부는 0) 또는 옷감 하나 값 [R, G, B]
+// 옷감 종류별 값은 tools/dealers/real/mat.py 의 FAB. 새틴·실크(거칠기 낮음)는 결 방향으로 늘어난 광택(이방성)과 얇은 투명 코팅(어두운 조명에서도 반짝임), 벨벳·튤·털은 가장자리가 밝게 도는 광택(sheen, 천 색을 밝힌 색),
+// 트위드·데님·니트는 잔 천 결(작은 반복 노멀). 반사 세기는 매끈한 천일수록 셈
+let weaveTex = null;
+function weaveNormal() { // 평직 2×2 (실 두 가닥이 번갈아 위아래로 지나감): 높이 → 노멀, 64×64 반복 무늬
+  if (weaveTex) return weaveTex;
+  const N = 64, h = new Float32Array(N * N), d = new Uint8Array(N * N * 4);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const u = x / N * 2, v = y / N * 2, cx = Math.floor(u), cy = Math.floor(v), fu = u - cx, fv = v - cy, up = (cx + cy) % 2;
+    const warp = Math.sin(Math.PI * fu) * (up ? 1 : 0.45) * (0.75 + 0.25 * Math.sin(Math.PI * fv)), weft = Math.sin(Math.PI * fv) * (up ? 0.45 : 1) * (0.75 + 0.25 * Math.sin(Math.PI * fu));
+    h[y * N + x] = Math.max(warp, weft);
+  }
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const H = (i, j) => h[((j + N) % N) * N + ((i + N) % N)], k = 2.2;
+    const nx = -(H(x + 1, y) - H(x - 1, y)) * k, ny = (H(x, y + 1) - H(x, y - 1)) * k, l = Math.hypot(nx, ny, 1), o = (y * N + x) * 4;
+    d[o] = (nx / l * 0.5 + 0.5) * 255; d[o + 1] = (ny / l * 0.5 + 0.5) * 255; d[o + 2] = (1 / l * 0.5 + 0.5) * 255; d[o + 3] = 255;
+  }
+  weaveTex = new THREE.DataTexture(d, N, N);
+  weaveTex.wrapS = weaveTex.wrapT = THREE.RepeatWrapping; weaveTex.magFilter = THREE.LinearFilter; weaveTex.minFilter = THREE.LinearMipmapLinearFilter;
+  weaveTex.generateMipmaps = true; weaveTex.anisotropy = 4; weaveTex.needsUpdate = true;
+  return weaveTex;
+}
+// 텍스처 좌표 1이 몇 cm인지 (삼각형 넓이 비의 가운데값): 천 결 무늬 크기를 cm로 맞춤
+function uvScale(g) {
+  const p = g.attributes.position, t = g.attributes.uv, ix = g.index ? g.index.array : null, n = ix ? ix.length / 3 : p.count / 3;
+  if (!t || !n) return 100;
+  const r = [], A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3();
+  for (let k = 0, step = Math.max(1, Math.floor(n / 600)); k < n; k += step) {
+    const a = ix ? ix[k * 3] : k * 3, b = ix ? ix[k * 3 + 1] : k * 3 + 1, c = ix ? ix[k * 3 + 2] : k * 3 + 2;
+    A.fromBufferAttribute(p, a); B.fromBufferAttribute(p, b).sub(A); C.fromBufferAttribute(p, c).sub(A);
+    const a3 = B.cross(C).length(), a2 = Math.abs((t.getX(b) - t.getX(a)) * (t.getY(c) - t.getY(a)) - (t.getX(c) - t.getX(a)) * (t.getY(b) - t.getY(a)));
+    if (a2 > 1e-9) r.push(Math.sqrt(a3 / a2));
+  }
+  r.sort((x, y) => x - y);
+  return r.length ? r[r.length >> 1] : 100;
+}
+export const FABRIC = { weaveCm: 0.7, aniso: 0.5 };
+// 천 결 방향(접선): 몸을 두르는 가로 방향 (= 위쪽 × 법선). 텍스처 좌표로 구하면 몸 텍스처 조각마다·촘촘한 곳마다 방향이 튀어서
+// 새틴 광택이 점처럼 끊겨 보임. 옷감 실이 세로·가로로 지나가는 것과 같아 광택이 세로로 길게 늘어남
+function grainTangents(g) {
+  const n = g.attributes.normal, c = n.count, t = new Float32Array(c * 4), N = new THREE.Vector3(), T = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), x = new THREE.Vector3(1, 0, 0);
+  for (let i = 0; i < c; i++) {
+    N.fromBufferAttribute(n, i); T.crossVectors(up, N);
+    if (T.lengthSq() < 1e-4) T.crossVectors(x, N); // 어깨 위·정수리처럼 위를 보는 곳
+    T.normalize(); t[i * 4] = T.x; t[i * 4 + 1] = T.y; t[i * 4 + 2] = T.z; t[i * 4 + 3] = 1;
+  }
+  g.setAttribute('tangent', new THREE.BufferAttribute(t, 4));
+}
+// det(있으면): 높이 지도(몸 텍스처 좌표, 0.5 = 0, 1 = +1cm). 옷 경계의 턱(옷이 살 위에 떠 있는 두께)과 옷감별 주름·직조를 메시 격자와 상관없이 매끈하게
+export const DETAIL = { bump: 0.01 }; // 높이 1cm → 장면 단위
+function fabric(m, src, g, det) {
+  const prev = m.onBeforeCompile, prevKey = m.customProgramCacheKey?.bind(m), isMap = !!src.isTexture;
+  const u = isMap ? { uFabMap: { value: src } } : { uFab: { value: new THREE.Vector3(...src) } };
+  if (det) Object.assign(u, { uDet: { value: det }, uBump: { value: DETAIL.bump } });
+  const w = m.normalMap = weaveNormal().clone(); w.repeat.setScalar(uvScale(g) / FABRIC.weaveCm);
+  m.normalScale = new THREE.Vector2(1, 1);
+  if (isMap || src[0] < 0.42) { // 매끈한 천(새틴·실크)이 있을 때만
+    m.anisotropy = FABRIC.aniso;
+    if (!g.attributes.tangent && g.attributes.normal) grainTangents(g);
+  }
+  if (!isMap) m.sheen = 1;
+  m.clearcoat = 1; m.clearcoatRoughness = 0.06; // 투명 코팅: 새틴·실크 옷감과 눈(지도 R 0.14 아래)에만 (셰이더에서 칸마다 세기)
+  const phys = THREE.ShaderChunk.lights_physical_fragment.replace('float specularIntensityFactor = specularIntensity;',
+    'float specularIntensityFactor = mix(specularIntensity, mix(1.0, 0.12, smoothstep(0.18, 0.9, fab.r)), fabCloth);');
+  m.onBeforeCompile = (sh, r) => {
+    if (prev && prev !== THREE.Material.prototype.onBeforeCompile) prev(sh, r);
+    Object.assign(sh.uniforms, u);
+    sh.fragmentShader = (isMap ? 'uniform sampler2D uFabMap;\n' : 'uniform vec3 uFab;\n') + (det ? 'uniform sampler2D uDet;\nuniform float uBump;\n' : '') + sh.fragmentShader
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        vec3 fab = ${isMap ? 'texture2D(uFabMap, vMapUv).rgb' : 'uFab'};
+        float fabCloth = smoothstep(0.05, 0.45, fab.b), fabWeave = clamp(fab.b * 2.0 - 1.0, 0.0, 1.0);
+        roughnessFactor = fab.r;`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        normal = normalize(mix(nonPerturbedNormal, normal, fabWeave));${det ? `
+        { // 높이 지도 → 화면 미분으로 법선 기울임 (bump)
+          float h0 = texture2D(uDet, vMapUv).r;
+          vec2 dH = vec2(dFdx(h0), dFdy(h0)) * uBump;
+          vec3 sx = dFdx(-vViewPosition), sy = dFdy(-vViewPosition), R1 = cross(sy, normal), R2 = cross(normal, sx);
+          float fd = dot(sx, R1) * faceDirection;
+          normal = normalize(abs(fd) * normal - sign(fd) * (dH.x * R1 + dH.y * R2));
+        }` : ''}`)
+      .replace('#include <lights_physical_fragment>', phys + `
+        #ifdef USE_SHEEN
+          material.sheenColor = mix(sheenColor, mix(diffuseColor.rgb, vec3(1.0), mix(0.55, 0.3, smoothstep(0.04, 0.25, dot(diffuseColor.rgb, vec3(0.333))))), fabCloth) * fab.g; // 검정 천은 광택을 더 희게(벨벳 가장자리 은빛)
+          material.sheenRoughness = mix(material.sheenRoughness, 0.3, fabCloth);
+        #endif
+        #ifdef USE_CLEARCOAT
+          material.clearcoat = fabCloth * (1.0 - smoothstep(0.33, 0.37, fab.r)) * 0.35 + (1.0 - fabCloth) * (1.0 - smoothstep(0.14, 0.22, fab.r));
+        #endif
+        #ifdef USE_ANISOTROPY
+          material.anisotropy *= fabCloth * (1.0 - smoothstep(0.24, 0.42, fab.r));
+          material.alphaT = mix(pow2(material.roughness), 1.0, pow2(material.anisotropy));
+        #endif`);
+  };
+  m.customProgramCacheKey = () => 'fabric' + (isMap ? 'Map' : 'One') + (det ? 'Det' : '') + (prevKey ? prevKey() : '');
   return m;
 }
 function realBody(base, R) {
   const byName = {}; base.skeleton.bones.forEach((b, i) => { byName[b.name] = i; });
   const idx = R.bones.map(n => byName[n] ?? byName.Bip01_Head);
   const bones = idx.map(i => base.skeleton.bones[i]), inv = idx.map(i => base.skeleton.boneInverses[i].clone());
-  const m = new THREE.SkinnedMesh(R.g, rim(realSkin(R.skin)));
+  const m = new THREE.SkinnedMesh(R.g, rim(realSkin(R.skin, R.fab, R.g, R.det), 1.5)); // 어두운 카지노 조명에서 윤곽이 배경과 갈리게 테두리 빛을 조금 더
   m.bind(new THREE.Skeleton(bones, inv), new THREE.Matrix4());
   m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
   return m;
@@ -372,7 +472,7 @@ export function dressDealer(body, assets) {
     base.parent.add(rm); body.realMesh = rm;
     assets = { ...assets, morph: null }; // 얼굴 모양은 실사 몸에 이미 맞춰 둠
   }
-  const hairMesh = assets.hairMesh && donorHair(base, assets.hairMesh, M.hair);
+  const hairMesh = assets.hairMesh && donorHair(base, assets.hairMesh, M.hair, assets.real ? assets.meta.hairPuff : 0);
   if (hairMesh) { // 원래 머리카락(재질 묶음)은 숨기고 고른 머리를 같은 뼈에 붙임
     const hide = new THREE.MeshBasicMaterial({ visible: false });
     base.material = [base.material].flat().map(x => (x === M.hair ? hide : x));
@@ -386,6 +486,8 @@ export function dressDealer(body, assets) {
   for (const kind of ['skirt', 'hat']) {
     if (!assets.meta[kind] || !M[kind]) continue;
     const sh = shellMesh(kind, assets.meta[kind], base, model, M[kind]);
+    const fv = assets.real && assets.meta.fabric?.[kind]; // 실사풍 몸이면 치마·모자도 몸 옷과 같은 옷감 재질
+    if (fv && sh.material.isMeshPhysicalMaterial) fabric(sh.material, fv, sh.geometry);
     sh.castShadow = true; sh.receiveShadow = true;
     if (kind === 'skirt') {
       const clip = body.skirtClip = { value: new THREE.Vector4(0, 0, 0, 99) };
@@ -499,12 +601,24 @@ function splitEyes(mesh, head, eye) {
   mesh.material = [...mats, eye];
 }
 // 다른 모델 머리카락을 딜러 뼈대에 묶음: 그 모델의 바인드(뼈 역행렬)를 그대로 써서 딜러 뼈를 따라 움직임 (Rocketbox 여자 모델은 뼈 이름·머리 위치가 같음)
-function donorHair(base, H, mat) {
+// puff(cm): 머리 볼륨 — 정수리 아래 점(머리 가운데)에서 바깥으로 부풀림 (그 높이 아래는 옆으로만). 기증 머리 좌표는 z가 위
+function donorHair(base, H, mat, puff = 0) {
   const byName = {}; for (const b of base.skeleton.bones) byName[b.name] = b;
   const head = byName.Bip01_Head; if (!head) return null;
   const bones = H.bones.map(n => byName[n] || head);
   mat = mat.clone(); mat.color.setScalar(0.9); // 가닥은 빛을 더 받아 머리 덩어리보다 떠 보여서 살짝 어둡게
-  const m = new THREE.SkinnedMesh(H.g.clone(), mat);
+  const g = H.g.clone();
+  if (puff) {
+    const p = g.attributes.position = g.attributes.position.clone(), n = p.count; let top = -1e9;
+    for (let i = 0; i < n; i++) top = Math.max(top, p.getZ(i));
+    const xs = [], ys = []; for (let i = 0; i < n; i++) if (p.getZ(i) > top - 4) { xs.push(p.getX(i)); ys.push(p.getY(i)); }
+    const med = a => a.sort((q, r) => q - r)[a.length >> 1], cx = med(xs), cy = med(ys), cz = top - 9;
+    for (let i = 0; i < n; i++) {
+      const dx = p.getX(i) - cx, dy = p.getY(i) - cy, dz = Math.max(0, p.getZ(i) - cz), r = Math.hypot(dx, dy, dz);
+      if (r > 1e-3) p.setXYZ(i, p.getX(i) + dx / r * puff, p.getY(i) + dy / r * puff, p.getZ(i) + dz / r * puff);
+    }
+  }
+  const m = new THREE.SkinnedMesh(g, mat);
   m.bind(new THREE.Skeleton(bones, H.inv.map(x => x.clone())), H.bind);
   m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
   return m;

@@ -30,7 +30,7 @@ ok[:48, :] = ok[-48:, :] = ok[:, :48] = ok[:, -48:] = False
 ys, xs = np.where(ok); k = np.argmin(ys * 3000 + xs); cy, cx = ys[k], xs[k]   # 72px 빈 칸의 가운데
 x0, y0 = cx - 32, cy - 32
 img = np.asarray(Image.open(f'{R_}/skin.jpg').convert('RGB')).copy()
-RED, INNER, GOLD, GREEN, WHITE = (150, 14, 24), (196, 70, 78), (214, 170, 70), (30, 96, 46), (236, 232, 228)
+RED, INNER, GOLD, GREEN, WHITE = (150, 14, 24), (232, 128, 140), (214, 170, 70), (30, 96, 46), (236, 232, 228)
 for i in range(64): img[y0:y0 + 16, x0 + i] = np.array(RED) * (1 - i / 63) + np.array(INNER) * (i / 63)   # 바깥 → 귀 안쪽
 img[y0 + 16:y0 + 32, x0:x0 + 64] = GOLD; img[y0 + 32:y0 + 48, x0:x0 + 64] = GREEN; img[y0 + 48:y0 + 64, x0:x0 + 64] = WHITE
 rng = np.random.default_rng(1); img[y0:y0 + 16, x0:x0 + 64] = np.clip(img[y0:y0 + 16, x0:x0 + 64] + rng.normal(0, 4, (16, 64, 1)), 0, 255)  # 벨벳 결
@@ -53,10 +53,11 @@ add(P, U, T)
 def rot(axis, a):
     axis = np.asarray(axis, float) / np.linalg.norm(axis); x, y, z = axis; C, Sn = np.cos(a), np.sin(a)
     return np.array([[C + x * x * (1 - C), x * y * (1 - C) - z * Sn, x * z * (1 - C) + y * Sn], [y * x * (1 - C) + z * Sn, C + y * y * (1 - C), y * z * (1 - C) - x * Sn], [z * x * (1 - C) - y * Sn, z * y * (1 - C) + x * Sn, C + z * z * (1 - C)]])
-LEN, WID, THK = 12.0, 2.3, 0.45
+import os
+LEN, WID, THK = (float(os.environ.get(k, v)) for k, v in (('EAR_LEN', 13.5), ('EAR_WID', 3.3), ('EAR_THK', 0.9)))   # 가까이서도 토끼귀로 보이게 넓고 도톰하게
 nv, nu = 24, 16
 for side in (-1, 1):
-    a = np.radians(24 * side); d = np.array([np.sin(a), np.cos(a), 0]); base = c + d * (Rof(a) + 0.15)
+    a = np.radians(float(os.environ.get('EAR_ANG', 27)) * side); d = np.array([np.sin(a), np.cos(a), 0]); base = c + d * (Rof(a) + 0.15)
     M = rot([0, 0, 1], -np.radians(10) * side) @ rot([1, 0, 0], -np.radians(8))   # 벌리기 · 뒤로 눕히기
     up = M @ d; sd = M @ np.array([np.cos(a), -np.sin(a), 0]); fw = np.cross(sd, up); fw *= np.sign(fw[2]) / np.linalg.norm(fw)
     P, U, T = [], [], []

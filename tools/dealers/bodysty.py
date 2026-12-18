@@ -109,6 +109,8 @@ for u0, v0, u1, v1, wd, nm in cfg.get('lines', []):   # 사진 투영에서 끊�
     m = np.zeros((S, S), np.uint8); cv2.line(m, (int(u0 * S), int(v0 * S)), (int(u1 * S), int(v1 * S)), 1, max(1, int(round(wd * k))))
     lb[m.astype(bool) & used] = names.index(nm)
 if 'skin' in names: lb[hand] = names.index('skin')
+if os.environ.get('LABELS'):   # 옷감 칸 번호(F08 몸 텍스처 좌표)를 따로 저장: real/mat.py 가 실사풍 몸 옷감 재질 지도로 씀
+    np.savez(os.environ['LABELS'], lb=np.where(used, lb, -1).astype(np.int8), names=np.array(names))
 
 # 2) 옷감마다 칠하기
 skin_col = np.array(CFG['dealers'][n].get('skin') or CFG['skin'][n], np.float32)

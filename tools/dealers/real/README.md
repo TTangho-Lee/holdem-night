@@ -26,3 +26,9 @@
 - 확인: `DID=<n> FACES=<얼굴 묶음 폴더> bash faceshot.sh <out>` — 고개를 정면에 고정하고(쉴 때 둘러보기·시선·깜빡임 끔) 찍음.
 - 모양만 다시(텍스처 그대로): `bash geo.sh <n> <얼굴 묶음 폴더>` — photo.sh 가 남긴 `keep/d<n>/` 로 dress → lid → body.bin (1번은 `ACC=bunny`). `OFFS` 에 `[x,y,z, 보는 곳 x,y,z]` 로 보기마다 보는 곳을 줄 수 있음.
 - 남은 것: 머리카락은 F08·기증 머리 그대로(사진 머리 모양과 다름), 눈동자 색은 저장소 텍스처 또는 얼굴 폴더 `head_celeb.jpg`, 옆얼굴 턱선 옅은 꺾임, 옷 경계가 조금 들쭉날쭉.
+- 옷감 재질(`mat.py`): `bodysty.py` 를 `LABELS=lb<n>.npz` 로 그림체 몸 텍스처(`body.jpg`)에 다시 돌려 옷감 칸을 얻고, `bake.py` 의 텍셀 ↔ F08 텍스처 좌표(`bake_tex.npz`)로 실사풍 몸 텍스처 자리에 옮겨 `real/mat.png`(R 거칠기, G 광택, B 옷감·천 결)를 만듦. 옷감 종류는 `bodysty.json` 의 딜러별 `fabric`(칸 이름 → satin·velvet·tulle·tweed …), 값은 `mat.py` 의 `FAB`. 처음 돌릴 때 옷 칸 법선을 3~4cm 폭으로 고름(가슴 끝 잔굴곡이 새틴 광택에 점으로 튀지 않게). 얼굴 묶음 `skin.jpg` 로 만든 `mat.png`(머리카락 칸이 사진 따라 다름)는 얼굴 묶음에만 둠.
+  `python3 mat.py <n> <skin.jpg> <mat.png> <body.json> <dealer.json>`
+- 다듬기(`refine.sh <n...>`, 얼굴 묶음 후처리): `torso.py` 몸통 앞(가슴 밑·허리를 넣고 가슴 둘을 둥글게, 쇄골 밑 채움, 어깨 내려앉게·조금 좁게) → `cloth.py` 옷·피부 경계를 몸 표면 1cm 다수결로 고르고, 작은 얼룩·구멍을 메우고, 딜러별 손질(7번 코르셋 윗선 올림, 9번 재킷 안 베이지 니트, 8번 끊긴 어깨끈 다시 그림), 경계 2cm 안의 칸과 안 맞는 색은 같은 칸 안쪽 색으로 채움 → `scalp.py` 두피 머리 칸 색을 머리카락 카드 색으로(정수리 회색 비침) → `mat.py`(LBMH=clothlb.npz) → 9번 `hatfit.py`(베레모 테두리를 이마 위로, 머리 둘레에 맞춤). 1번은 `acc_bunny.py` 로 토끼귀를 넓고 도톰하게(EAR_*) 다시 붙임. `clothlb.npz`·`skin_orig.jpg` 는 작업 파일이라 얼굴 폴더에 넣지 않음.
+
+- polish.py (refine 마지막 단계): 겉옷 가슴 밑 채움, 위팔 가늘게, 옷 2mm 띄움·옷 옆 피부 그림자, 얼굴 그늘 밝힘·입술 채도, 눈 반사점·매끈(셰이더 투명 코팅), 검정 옷 바닥 밝기, 한복 치마 윗단 올림
+- hairtone.py: 머리카락 텍스처 색 밝게·따뜻하게(알파 그대로). polish.py 3회차: 몸 피부를 얼굴색에, 얼굴 조명 평탄화, 높이 지도 det.png(옷 경계 턱·옷감 주름·직조, 게임에서 bump), 점 띄움 0, 옷 옆 그림자 따뜻하게, hairPuff

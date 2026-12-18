@@ -18,12 +18,17 @@ def umeyama(X, Y):  # Y ≈ s R X + t
     R = U @ D @ Vt; s = np.trace(np.diag(S) @ D) / (Xc ** 2).sum(1).mean(); return s, R, my - s * R @ mx
 s, R, t = umeyama(L[REF], Pf[REF])
 T = (s * (R @ L.T)).T + t
+import os
+if os.environ.get('RAWOUT'): np.save(os.environ['RAWOUT'], T)   # 딜러 평균을 내기 위한 맞춘 점 (깊이·둘레 줄이기 전)
+if os.environ.get('MEAN'):   # 10명 평균 얼굴에서 이 딜러가 다른 만큼을 EXAG 배로 (원본끼리 차이가 작아서 게임 화면에서 다 비슷해 보임)
+    Mn = np.load(os.environ['MEAN']); k = float(os.environ.get('EXAG', '1.8'))
+    T = Mn + k * (T - Mn)
 T[:, 2] = Pf[:, 2] + AZ * (T[:, 2] - Pf[:, 2])
 # 얼굴 둘레 중 코끝보다 위(관자놀이·귀 앞)는 조금만 옮김: 많이 옮기면 귀가 눌리고 머리카락 껍데기와 틈이 생김
 OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109]
 yN = Pf[1, 1]
 for k in OVAL:
-    a = float(np.clip((yN + 1.0 - Pf[k, 1]) / 3.0, 0.25, 1.0))  # 코끝 높이 위 0.25 → 3cm 아래부터 1
+    a = float(np.clip((yN + 1.0 - Pf[k, 1]) / 3.0, float(os.environ.get('OVALA', '0.25')), 1.0))  # 코끝 높이 위 OVALA(기본 0.25) → 3cm 아래부터 1
     T[k] = Pf[k] + a * (T[k] - Pf[k])
 T[~ok] = np.nan
 np.save(out, T)

@@ -4,7 +4,8 @@ import sys, numpy as np, cv2
 n, donor, out = sys.argv[1:4]
 ph = f'/home/user/dz/in/{n}'
 # 목표 색: 딜러 머리 텍스처의 머리카락 부분(머리 덩어리와 가닥 색이 같게)
-hd = cv2.resize(cv2.imread(f'/home/user/dz/out/{n}/head.jpg'), (1024, 1024), interpolation=cv2.INTER_AREA)
+import os  # HEADTEX=<jpg>: 목표 머리색을 가져올 머리 텍스처 (사진 얼굴 실사풍은 out/<n>/head_photo.jpg)
+hd = cv2.resize(cv2.imread(os.environ.get('HEADTEX') or f'/home/user/dz/out/{n}/head.jpg'), (1024, 1024), interpolation=cv2.INTER_AREA)
 hm = cv2.imread('/home/user/dz/bk/f08_hairmask.png', 0) > 128
 pl = cv2.cvtColor(hd, cv2.COLOR_BGR2LAB)[hm].astype(np.float32)
 m_p, s_p = pl.mean(0), pl.std(0) + 1e-3

@@ -65,6 +65,10 @@ export function skirtMesh(rings, base, root, material, seg = 48) {
     const front = 0.12 + 0.88 * smooth(0.5 + v.z / 12); // 뒤쪽 자락은 골반에 남음
     const leg = front * smooth((95 - v.y) / 25), calf = leg * smooth((53 - v.y) / 12), thigh = leg - calf;
     const sL = smooth((v.x + 5) / 10); // +x = 왼쪽 다리
+    if (v.y > 104) { // 가슴 밑까지 올라오는 치마(한복)는 위쪽이 등뼈를 따라감 → 몸을 숙여도 몸통이 치마를 뚫지 않음
+      const a = smooth((v.y - 104) / 10), b = smooth((v.y - 116) / 10);
+      return [[bi('Bip01_Pelvis'), bi('Bip01_Spine1'), bi('Bip01_Spine2'), bi('Bip01_Pelvis')], [1 - a, a * (1 - b), a * b, 0]];
+    }
     return [[bi('Bip01_Pelvis'), bi('Bip01_L_Thigh'), bi('Bip01_R_Thigh'), bi(v.x >= 0 ? 'Bip01_L_Calf' : 'Bip01_R_Calf')], [1 - leg, thigh * sL, thigh * (1 - sL), calf]];
   });
 }
