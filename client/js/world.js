@@ -971,9 +971,9 @@ export class World {
     let done = false, d = null;
     const dress = res => {
       if (!res || !d || d.body) return;
-      // 실사 딜러: 남자 딜러보다 팔이 약 11% 짧아 5% 키움
+      // 사진 딜러: 18% 키움 (테이블까지 팔을 다 펴지 않고 팔꿈치가 굽은 채 닿게)
       // 사진 딜러: 앉으면 6cm 낮게·8cm 테이블 쪽으로 (어깨가 낮아져 쉴 때 팔꿈치가 굽음)
-      const body = new AvatarBody(id ? res.src : res, id ? { back: 0.17, scale: 1.05, sitDrop: 0.06, sitFwd: 0.08 } : { back: 0.17, scale: 1.05 });
+      const body = new AvatarBody(id ? res.src : res, id ? { back: 0.17, scale: 1.18, sitDrop: 0.06, sitFwd: 0.08 } : { back: 0.17, scale: 1.05 });
       if (id) { // 사진 딜러: 손을 6cm 몸 쪽에 두고, 팔이 거의 펴지면 몸을 더 숙여 팔꿈치가 굽은 채 닿게
         dressDealer(body, res);
         d.rest.r.z -= 0.06; d.rest.l.z -= 0.06;
