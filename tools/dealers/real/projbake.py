@@ -8,8 +8,11 @@ mode, rd = sys.argv[1], sys.argv[2]
 R = 2048; W, H = 1024, 1536; PX = 7.8; Y0 = 190.0  # 1cm = 7.8px, 화면 맨 위 = 높이 190cm
 # 카메라: views 는 환경변수 PX(1cm 당 픽셀)·TOP(머리 위 여백 cm, 주면 화면 맨 위 = 머리끝 + TOP)로 바꿀 수 있음. bake 는 views 폴더의 cam.json 을 따름
 _cj = (sys.argv[3] + '/cam.json') if len(sys.argv) > 3 else ''
-if mode == 'bake' and os.path.exists(_cj): _c = json.load(open(_cj)); W, H, PX, Y0 = _c['W'], _c['H'], _c['PX'], _c['Y0']
-elif mode == 'views': PX = float(os.environ.get('PX', PX))
+ROT = 0.0; OX = OY = None  # 화면 돌림(라디안)·원점 (얼굴 사진 구도에 맞출 때)
+if mode == 'bake' and os.path.exists(_cj): _c = json.load(open(_cj)); W, H, PX, Y0 = _c['W'], _c['H'], _c['PX'], _c['Y0']; ROT, OX, OY = _c.get('ROT', 0.0), _c.get('OX'), _c.get('OY')
+elif mode == 'views':
+    PX = float(os.environ.get('PX', PX)); W = int(os.environ.get('W', W)); H = int(os.environ.get('H', H)); ROT = float(os.environ.get('ROT', 0))
+    if os.environ.get('OX'): OX, OY = float(os.environ['OX']), float(os.environ['OY'])
 j = json.load(open(rd + '/body.json')); buf = open(rd + '/body.bin', 'rb').read()
 def at(k, dt, w):
     o, nb = j['layout'][k]; return np.frombuffer(buf[o:o + nb], dt).reshape(-1, w).astype(np.float64 if dt == np.float32 else dt)
@@ -25,7 +28,9 @@ _F = {  # 이름: 카메라가 보는 방향 (딜러 왼쪽 = +x, 앞 = +z)
 VIEWS = {k: (tuple(np.cross(np.array(f, float), [0.0, 1.0, 0.0])), f) for k, f in _F.items()}  # (오른쪽 벡터 = 보는 방향 × 위, 보는 방향)
 def scr(p, v):
     r, f = np.array(VIEWS[v][0], float), np.array(VIEWS[v][1], float)
-    return np.stack([W / 2 + (p @ r) * PX, (Y0 - p[..., 1]) * PX, p @ f], -1)  # x, y, 깊이(클수록 멀다)
+    u, w = (p @ r) * PX, -p[..., 1] * PX; c, s_ = np.cos(ROT), np.sin(ROT)
+    ox, oy = (W / 2, Y0 * PX) if OX is None else (OX, OY)
+    return np.stack([ox + c * u - s_ * w, oy + s_ * u + c * w, p @ f], -1)  # x, y, 깊이(클수록 멀다)
 def raster(v):
     S = scr(P, v); Z = np.full((H, W), np.inf, np.float32); T = np.full((H, W), -1, np.int32); B = np.zeros((H, W, 3), np.float32)
     for t, (a, b, c) in enumerate(I):
@@ -63,7 +68,7 @@ if mode == 'views':
         cv2.imwrite(f'{od}/{v}_지금.png', tx)  # 지금 텍스처를 입힌 모습 (조명 없음)
         np.savez_compressed(f'{od}/{v}_z.npz', z=Z.astype(np.float32))
         print(v, '마네킹 픽셀', int(m.sum()))
-    json.dump({'W': W, 'H': H, 'PX': PX, 'Y0': Y0}, open(f'{od}/cam.json', 'w'))
+    json.dump({'W': W, 'H': H, 'PX': PX, 'Y0': Y0, 'ROT': ROT, 'OX': OX, 'OY': OY}, open(f'{od}/cam.json', 'w'))
     sys.exit(0)
 # ---- bake ----
 vd = sys.argv[3]; args_ = sys.argv[4:]
