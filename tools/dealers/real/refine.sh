@@ -41,5 +41,7 @@ PY
   [ $n = 9 ] && python3 $T/hatfit.py $D/real $D/dealer.json
   FE=/home/user/fix/faceedit/d$n.png  # 밖에서 손질한 얼굴 (faceimport.py)
   if [ -f $FE ]; then K=""; [ $n = 7 ] && K="eyes,lips"; KEEP=$K python3 $T/faceimport.py $n $D/real $FE | tail -1; fi
+  HE=/home/user/fix/headedit/d$n.png  # 밖에서 그린 펼친 머리 (headbake.py): 3D 머리 둘레에 맞춰 얼굴·귀 살갗을 구움
+  if [ -f $HE ]; then python3 $T/headbake.py $D/real $HE | tail -1; fi
   echo "built d$n"
 done
