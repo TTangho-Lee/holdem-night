@@ -36,7 +36,10 @@ d = np.stack([np.linalg.norm((le - c) * wL, axis=2) for c in cens], 0)
 for i, k in enumerate(labs): d[i] -= 5 * (lb == k)
 lb2 = np.where(body, np.array(labs, np.int16)[np.argmin(d, 0)], -1)
 k7 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
-sm = cv2.morphologyEx(cv2.morphologyEx((lb2 == 0).astype(np.uint8), cv2.MORPH_OPEN, k7), cv2.MORPH_CLOSE, k7).astype(bool)
+# 피부: 가장 가까운 게 피부이고, (원래도 피부였거나 피부색과 아주 가까움). 옷과 옷 사이 섞인 색 띠(흰 퍼+빨강 = 분홍)가 피부로 잡히지 않게 가는 줄은 지움
+k13 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
+sk_raw = (lb2 == 0) & ((lb == 0) | (dsk < 8))
+sm = cv2.morphologyEx(cv2.morphologyEx(sk_raw.astype(np.uint8), cv2.MORPH_OPEN, k13), cv2.MORPH_CLOSE, k7).astype(bool)
 cl = body & ~sm
 lb2 = np.where(cl & (lb2 == 0), np.array(labs, np.int16)[1 + np.argmin(d[1:], 0)] if ids else 1, lb2)
 lb2 = np.where(sm & body, 0, lb2)
@@ -46,7 +49,7 @@ isskin = sm & body
 # 피부색 맞춤 (부드러운 가중치)
 L2 = cv2.cvtColor(ed, cv2.COLOR_BGR2LAB).astype(np.float32)
 sref = np.median(lo[sk0], 0) if sk0.sum() > 1000 else eref
-ws = cv2.GaussianBlur(isskin.astype(np.float32), (0, 0), 2)[..., None]
+ws = (cv2.GaussianBlur(isskin.astype(np.float32), (0, 0), 2) / np.maximum(cv2.GaussianBlur(body.astype(np.float32), (0, 0), 2), 1e-3) * body)[..., None]  # 몸 조각 가장자리에서 덜 옮겨져 선이 생기지 않게
 L2 += ws * (sref - eref)
 ein = cv2.cvtColor(np.clip(L2, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
 m = body.astype(np.float32)[..., None]

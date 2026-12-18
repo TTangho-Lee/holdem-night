@@ -51,7 +51,7 @@ if KEEP:
 wstat = cv2.GaussianBlur(wmask.astype(np.float32), (0, 0), 3)  # 위치·색 맞춤 기준 (얼굴 앞쪽)
 FULL = os.environ.get('FULL', '1') == '1'  # 1: 얼굴 칸 전체(머리 밑그림·귀·턱 밑 포함)를 고친 그림으로 통째로
 if FULL:
-    full = cov.astype(np.float32)
+    full = (cov * sst(0.45, 0.75, hw)).astype(np.float32)  # 머리 쪽만 (목은 몸 텍스처와 이어져 있어서 원래 것)
     if KEEP: full *= 1 - keep
     wmask = cv2.GaussianBlur(cv2.erode(full, np.ones((3, 3), np.uint8)), (0, 0), 1.0)
 else:
