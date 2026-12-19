@@ -174,9 +174,10 @@ for v, ph in photos.items():
     Z0, T0_, _ = raster(v); man = T0_ >= 0
     best = None
     for cand in mask_cands(img):  # 마네킹과 가장 잘 겹치는 후보 사용
-        A_ = bbox_align(cand, man); pmw = cv2.warpAffine(cand.astype(np.uint8), A_, (W, H)) > 0
-        iou = (pmw & man).sum() / max((pmw | man).sum(), 1)
-        if best is None or iou > best[0]: best = (iou, A_, pmw)
+        for A_ in (bbox_align(cand, man), np.float32([[1, 0, 0], [0, 1, 0]])):  # 키 맞춤 / 그대로 (마네킹 그림을 그대로 편집해 온 경우)
+            pmw = cv2.warpAffine(cand.astype(np.uint8), A_, (W, H)) > 0
+            iou = (pmw & man).sum() / max((pmw | man).sum(), 1)
+            if best is None or iou > best[0]: best = (iou, A_, pmw)
     iou, A, pm = best; img = cv2.warpAffine(img, A, (W, H), borderMode=cv2.BORDER_REPLICATE); print(v, '실루엣 겹침', round(float(iou), 2))
     Pv = P.copy()
     if v in ('front', 'back') and PX < 10:  # 팔 각도를 사진에 맞춰 3D 팔을 돌림 (어깨 기준, 화면 면 안에서)
@@ -215,7 +216,8 @@ for v, ph in photos.items():
     edge = cv2.distanceTransform(both, cv2.DIST_L2, 5)
     ew = sst(2, 10, remap1(edge.astype(np.float32), S[:, 0] - 0.5, S[:, 1] - 0.5))
     w = vis * facing ** float(os.environ.get("FPOW", "8")) * ew * (1 - sst(0.2, 0.5, handT))
-    if os.environ.get('YMIN'): _y0 = float(os.environ['YMIN']); w = w * sst(_y0, _y0 + 3, pp[:, 1])  # 이 높이(cm) 아래는 안 씀 (토르소: 가슴은 몸통 그림 것을 그대로)  # 손은 원래 피부. 정면에 가까운 사진 하나가 주로 쓰이게(여러 장이 섞이면 어긋난 곳이 겹쳐 보임)
+    if os.environ.get('YMIN'): _y0 = float(os.environ['YMIN']); w = w * sst(_y0, _y0 + 3, pp[:, 1])
+    if os.environ.get('YMAX'): _y1 = float(os.environ['YMAX']); w = w * (1 - sst(_y1 - 3, _y1, pp[:, 1]))  # 이 높이 위는 안 씀  # 이 높이(cm) 아래는 안 씀 (토르소: 가슴은 몸통 그림 것을 그대로)  # 손은 원래 피부. 정면에 가까운 사진 하나가 주로 쓰이게(여러 장이 섞이면 어긋난 곳이 겹쳐 보임)
     col = remap1(img, S[:, 0] - 0.5, S[:, 1] - 0.5).astype(np.float64)
     acc += col * w[:, None]; wacc += w
     print(v, '보이는 텍셀', int((w > 0.05).sum()), 'warp', np.round(warp, 3).tolist())
@@ -227,6 +229,8 @@ from scipy.spatial import cKDTree
 if os.environ.get('WACC_OUT'):  # 사진별 가중치 합을 텍스처 모양으로 저장 (어디가 안 보였는지 확인용)
     _m = np.zeros((R, R), np.float32); _m[ci[:, 0], ci[:, 1]] = wacc; np.save(os.environ['WACC_OUT'], _m)
 good = wacc > 0.15; weak = (~good) & ((ci[:, 1] < 1344) if os.environ.get('BODYONLY', '1') == '1' else True)
+if os.environ.get('YMIN'): weak &= pp[:, 1] > float(os.environ['YMIN']) + 3  # 안 쓰기로 한 높이 아래는 채우지도 않음
+if os.environ.get('YMAX'): weak &= pp[:, 1] < float(os.environ['YMAX']) - 3
 if good.sum() > 100 and weak.any():
     dq, kq = cKDTree(pp[good][::2]).query(pp[weak], distance_upper_bound=3.0, workers=-1)
     okq = np.isfinite(dq); idx = np.nonzero(weak)[0][okq]
@@ -234,6 +238,8 @@ if good.sum() > 100 and weak.any():
     print('안 보인 텍셀 채움', int(okq.sum()))
 BODYONLY = os.environ.get('BODYONLY', '1') == '1'  # 1: 몸 펼침 칸(x<1344)만 — 얼굴은 사진 해상도가 낮아 펼친 머리 그림 쪽을 씀
 a = (sst(0.0, 0.1, wacc) * ((ci[:, 1] < 1344) if BODYONLY else 1))[:, None]
+if os.environ.get('WPREV'):  # 앞 단계(수평 사진)에서 이미 잘 보인 곳은 건드리지 않고, 덜 보인 곳만 이번 사진으로 채움
+    a = a * (1 - sst(0.05, 0.35, np.load(os.environ['WPREV'])[ci[:, 0], ci[:, 1]]))[:, None]
 skin[ci[:, 0], ci[:, 1]] = org * (1 - a) + new * a
 # 텍셀 사이 빈틈 메움 없이 저장 (조각 가장자리는 원래 색)
 cv2.imwrite(rd + '/skin.jpg', np.clip(skin, 0, 255).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 95, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
