@@ -13,7 +13,7 @@ E = lambda k, v: float(os.environ.get(k, v))
 DRAPE = {'4', '5', '6', '9', '10'}             # 가슴 밑이 들어가면 안 되는 옷 (한복 저고리·재킷·코트·티셔츠)
 SKIRT_TOP = {'4': 125.0}.get(n)                # 치마 윗단 높이 (cm)
 TINT = {'8': (0.90, 0.92, 1.02)}.get(n)        # 옷 색 손질 (RGB 곱): 8번 새틴을 깊은 와인 레드로
-ARM = 0.0 if n == '6' else E('ARM', 0.13)      # 위팔 둘레 줄이는 비율 (코트는 그대로)
+ARM = E('ARM', -0.10)  # 위팔 둘레 줄이는 비율 (음수 = 굵게): 옆에서 팔이 가늘고 납작해 보여서 10% 굵게 (0.13 줄였을 땐 빨대 팔)
 R = 2048
 sst = lambda e0, e1, x: (lambda t: t * t * (3 - 2 * t))(np.clip((x - e0) / (e1 - e0), 0, 1))
 
@@ -69,16 +69,57 @@ if n in DRAPE:
         nb = tr.query_ball_point(P[sel], 1.6); dd = np.array([dd[b].mean() for b in nb])
     D[sel, 2] += np.maximum(dd, 0)
     print('가슴 밑 채움', int((dd > 0.05).sum()), '점, 최대', round(float(dd.max()), 2), 'cm')
-# 2) 위팔 가늘게: 위팔 뼈 축에서 멀어진 만큼 줄임 (뼈 가중치만큼)
-if ARM > 0:
-    for s, sg in (('L', 1), ('R', -1)):
-        w = wsum(lambda b, s=s: b == f'Bip01_{s}_UpperArm')
-        core = np.where(w > 0.9)[0]
-        if len(core) < 20: continue
-        c = P[core].mean(0); _, _, vt = np.linalg.svd(P[core] - c); d = vt[0]
-        rel = P - c; r = rel - np.outer(rel @ d, d)
-        D -= ARM * (w * (1 - sst(0.1, 0.4, head)))[:, None] * r
-    print('위팔', ARM)
+# 2) 위팔 굵기 고르게: 어깨에서 팔꿈치까지 같은 굵기(어깨 쪽 위팔 둘레 기준)로 맞추고, 팔뚝은 팔꿈치에서 그 굵기로 시작해 손목 쪽 원래 굵기로 줄어듦
+#    (예전 ARM 은 ARM>0 일 때만 돌아서 굵게 하는 설정이 먹지 않았음)
+AFIT = E('AFIT', 1.0)  # 0 = 끔, 1 = 어깨 쪽 둘레 그대로 팔꿈치까지
+def ring_r(Q, idx, c, d):  # 축 위치 t 마다 둘레 반지름(중앙값)
+    rel = Q[idx] - c; t = rel @ d; r = np.linalg.norm(rel - np.outer(t, d), axis=1); return t, r
+if AFIT > 0:
+    for s in 'LR':
+        wU = wsum(lambda b, s=s: b == f'Bip01_{s}_UpperArm'); wF = wsum(lambda b, s=s: b == f'Bip01_{s}_Forearm')
+        cU, cF = np.where(wU > 0.85)[0], np.where(wF > 0.85)[0]
+        if len(cU) < 20 or len(cF) < 20: continue
+        def axis(core, toward):
+            c = P[core].mean(0); _, _, vt = np.linalg.svd(P[core] - c); d = vt[0]
+            return c, (d if (toward - c) @ d > 0 else -d)
+        cU_, dU = axis(cU, P[cF].mean(0)); cF_, dF = axis(cF, P[cF].mean(0) + (P[cF].mean(0) - cU_))
+        tU, rU = ring_r(P, cU, cU_, dU); tF, rF = ring_r(P, cF, cF_, dF)
+        u0, u1 = np.percentile(tU, 3), np.percentile(tU, 97); f0, f1 = np.percentile(tF, 3), np.percentile(tF, 97)
+        # 어깨→팔꿈치→손목 꺾은선 하나로 팔 전체를 이어서 다룸 (뼈 두 개를 따로 하면 팔꿈치에 이음 턱이 생김)
+        A_ = cU_ + dU * u0; C_ = cF_ + dF * f1; B_ = 0.5 * ((cU_ + dU * u1) + (cF_ + dF * f0))
+        Lab, Lbc = np.linalg.norm(B_ - A_), np.linalg.norm(C_ - B_)
+        arm_ = np.where((wU + wF) > 0.02)[0]
+        def proj(Q):
+            out_s = np.zeros(len(Q)); out_r = np.zeros_like(Q); best = np.full(len(Q), np.inf)
+            for X0, X1, s0 in ((A_, B_, 0.0), (B_, C_, Lab)):
+                dv = X1 - X0; L_ = np.linalg.norm(dv); dv = dv / L_
+                tt = np.clip((Q - X0) @ dv, -3.0, L_ + 3.0); foot = X0 + np.outer(tt, dv); rv = Q - foot; dist = np.linalg.norm(rv, axis=1)
+                take = dist < best; best[take] = dist[take]; out_s[take] = s0 + tt[take]; out_r[take] = rv[take]
+            return out_s, out_r
+        sv, rv = proj(P[arm_]); rr = np.linalg.norm(rv, axis=1)
+        # 앞에서 본 팔 너비(어깨~팔꿈치)를 ARMW cm 이상으로 고르게: 어깨 쪽(삼각근)이 더 넓으면 그대로 두고 이어지게
+        ARMW = E('ARMW', 7.6) * AFIT
+        dAB = (B_ - A_) / Lab; d2 = dAB[:2] / np.linalg.norm(dAB[:2]); perp = np.array([-d2[1], d2[0], 0.0])
+        allv = np.where(np.linalg.norm(P - A_, axis=1) < Lab + Lbc + 12)[0]
+        sA, rA = proj(P[allv]); near = (np.linalg.norm(rA, axis=1) < 6.5) & ((wU[allv] + wF[allv]) > 0.35)  # 겨드랑이·몸통 점은 빼고 팔 점만으로 너비를 잼
+        Ltot = Lab + Lbc; e = np.arange(-6.0, Ltot + 1.0, 1.0); m_ = 0.5 * (e[1:] + e[:-1]); Wd = np.full(len(m_), np.nan)
+        for i in range(len(m_)):
+            sel_ = near & (sA >= e[i] - 1.0) & (sA < e[i + 1] + 1.0)  # 앞뒤 1cm 더 넓게 (점 고리 사이 빈 곳이 없게)
+            if sel_.sum() >= 4: q_ = rA[sel_] @ perp; Wd[i] = q_.max() - q_.min()
+        ok_ = ~np.isnan(Wd); Wd = np.interp(m_, m_[ok_], Wd[ok_])
+        Wd = np.convolve(np.pad(Wd, 2, mode='edge'), np.ones(5) / 5, mode='valid')  # 너비 곡선 매끈하게
+        Wt = np.maximum(Wd, ARMW)
+        q_ = np.clip((m_ - Lab) / 7.0, 0, 1); q_ = q_ * q_ * (3 - 2 * q_)  # 팔꿈치 지나 7cm 동안 원래 팔뚝 너비로
+        Wt = Wt * (1 - q_) + Wd * q_; Wt = np.maximum(Wt, Wd)
+        sc_ = Wt / np.maximum(Wd, 1e-3)  # (배율을 따로 흐리게 하면 어깨 쪽 1배가 번져 들어와 바로 아래가 잘록해짐)
+        scale = np.clip(np.interp(sv, m_, sc_), 1.0, 1.8)
+        scale = 1 + (scale - 1) * (1 - sst(0.1, 0.4, head[arm_]))
+        D[arm_] += (sst(0.1, 0.5, wU[arm_] + wF[arm_]) * (scale - 1))[:, None] * rv  # 팔 뼈 가중치가 절반만 넘어도 다 움직임 (어깨 이음부가 덜 움직여 잘록해지지 않게)
+        print('  앞에서 본 위팔 너비(cm) 원래', np.round(Wd[(m_ >= 0) & (m_ <= Lab)][::2], 1).tolist(), '→ 목표', ARMW)
+        T_ = np.array([ARMW / 2]); G_ = np.array([[1.0]])
+        Rt = ARMW / 2; r0f = lambda x: np.interp(x, m_, Wd / 2)
+        vU = r0f(np.linspace(0, Lab, 8))
+        print('위팔 고르게', s, '목표 반지름', round(float(Rt), 2), 'cm, 원래 위팔 둘레(어깨→팔꿈치)', np.round(vU, 2).tolist())
 # 3) 옷 칸 2mm 띄움 (피부와 단차)
 OFF = E('CLOTH_OFF', 0.0)  # 점을 띄우면 격자 따라 계단이 생겨서 0: 턱은 높이 지도(det.png)로
 D += (OFF * cloth_v)[:, None] * N
@@ -120,6 +161,13 @@ img = skin.astype(np.float32) / 255
 lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)  # L 0~100, a/b ±
 L_, A_, B_ = lab[:, :, 0], lab[:, :, 1], lab[:, :, 2]
 
+# 눈 가운데 (눈꺼풀 뼈 점): 얼굴 얼룩 지우기·눈 반사점에 씀
+EYEC = {}
+for s_ in 'LR':
+    t_, b_ = eye[s_]
+    if (t_ > 0.5).sum() < 5: continue
+    ct = P2[t_ > 0.5].mean(0); cb = (P2 * b_[:, None])[b_ > 0.15].sum(0) / b_[b_ > 0.15].sum() if (b_ > 0.15).sum() >= 5 else ct - np.array([0, 0.9, 0])
+    EYEC[s_] = (ct, cb)
 # 4) 얼굴 피부색 → 목·가슴 피부색
 hw = sst(0.3, 0.8, headT) * cov
 ref = np.median(lab[(hw > 0.9) & (nrm[:, :, 2] > 0.6) & (pos[:, :, 1] > 150)], 0)  # 얼굴 앞
@@ -134,7 +182,7 @@ fref = np.median(lab[fm], 0); nref = np.median(lab[nm_], 0) if nm_.sum() > 300 e
 wt = hw * skinlike
 msk = (fm | ((hw > 0.5) & (skinlike > 0.5))).astype(np.float32)
 Lb = cv2.GaussianBlur(L_ * msk, (0, 0), 7) / np.maximum(cv2.GaussianBlur(msk, (0, 0), 7), 1e-3)
-flat = (fref[0] - Lb) * E('DELIGHT', 0.3) + np.clip(fref[0] - Lb, 0, 25) * E('SHADE', 0.3)
+flat = (fref[0] - Lb) * E('DELIGHT', 0.45) + np.clip(fref[0] - Lb, 0, 25) * E('SHADE', 0.45)  # 팔자·다크서클·광대 밑 그늘을 반 가까이
 L2 = L_ + flat * wt; A2 = A_.copy(); B2 = B_.copy()
 print('얼굴', fref.round(1), '목·가슴', nref.round(1))
 # 입술 채도
@@ -142,6 +190,42 @@ ls = E('LIP', 0.18); A2 = A2 + (A2 - 0) * ls * lip; B2 = B2 + (B2 - 0) * ls * li
 lab2 = np.stack([np.clip(L2, 0, 100), A2, B2], 2)
 img2 = cv2.cvtColor(lab2.astype(np.float32), cv2.COLOR_LAB2BGR)
 img = np.where(cov[:, :, None], img2, img).astype(np.float32)
+
+# 4a) 얼굴 얼룩 지우기: 눈·눈썹·입술·머리카락 자리가 아닌데 둘레(σ≈4텍셀)보다 많이 어두운 점·줄(멍·긁힘·번진 립라인)을 둘레 색으로 메움
+labf = cv2.cvtColor(img, cv2.COLOR_BGR2LAB); Lf = labf[:, :, 0]
+fz = (hw > 0.85) & cov & (nrm[:, :, 2] > 0.2)
+loc_ = cv2.GaussianBlur(Lf * fz, (0, 0), 11) / np.maximum(cv2.GaussianBlur(fz.astype(np.float32), (0, 0), 11), 1e-3)
+prot = np.zeros((R, R), bool)
+eyY = np.mean([v[0][1] for v in EYEC.values()]) if EYEC else 161.3
+for s_, (ct, cb) in EYEC.items():
+    c_ = (ct + cb) / 2
+    prot |= (((pos[:, :, 0] - c_[0]) / 1.9) ** 2 + ((pos[:, :, 1] - c_[1]) / 0.95) ** 2 < 1)            # 눈·속눈썹
+    prot |= (np.abs(pos[:, :, 0] - c_[0] * 1.05) < 2.6) & (pos[:, :, 1] > c_[1] + 0.6) & (pos[:, :, 1] < c_[1] + 2.6)  # 눈썹
+prot |= cv2.dilate((lip > 0.25).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0                        # 입술
+prot |= (np.abs(pos[:, :, 0]) < 1.1) & (pos[:, :, 1] < eyY - 3.6) & (pos[:, :, 1] > eyY - 4.7) & (pos[:, :, 2] > 5.0)  # 콧구멍
+prot |= (pos[:, :, 1] > eyY + 4.5) | (nrm[:, :, 2] < 0.35)                                               # 이마 위 머리·옆머리
+stain = fz & ~prot & (Lf < loc_ - E('STAIN', 8))
+stain = cv2.dilate(stain.astype(np.uint8), np.ones((5, 5), np.uint8))
+stain &= (fz & ~prot).astype(np.uint8)
+if stain.sum():
+    u8 = (np.clip(img, 0, 1) * 255).astype(np.uint8)
+    img = cv2.inpaint(u8, stain, 6, cv2.INPAINT_TELEA).astype(np.float32) / 255
+print('얼굴 얼룩 메움', int(stain.sum()), '텍셀')
+
+# 4c) 정수리·가르마·뒤통수 빈틈(살색·황토 얼룩)을 머리카락 색으로: 눈보다 CROWN cm 위, 또는 뒤쪽
+from PIL import Image as _Im
+opp = os.path.join(os.path.dirname(os.path.abspath(rd)), 'opacity.webp')
+if os.path.exists(opp):
+    oa = np.array(_Im.open(opp).convert('RGBA')); hc_ = oa[oa[:, :, 3] > 160][:, :3].astype(np.float32) / 255
+    if len(hc_) > 100:
+        hmed = np.median(hc_, 0)[::-1]  # BGR
+        crown = cov & (hw > 0.5) & ((pos[:, :, 1] > eyY + E('CROWN', 6.8)) | ((nrm[:, :, 2] < -0.25) & (pos[:, :, 1] > eyY - 3)))
+        rnd = cv2.GaussianBlur(np.random.default_rng(int(n)).standard_normal((R, R)).astype(np.float32), (0, 0), 1.5) * 0.35
+        tgt = hmed[None, None, :] * (1 + rnd[:, :, None] * 0.5)
+        Lc = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)[:, :, 0]; Lh = cv2.cvtColor(hmed[None, None, :].astype(np.float32), cv2.COLOR_BGR2LAB)[0, 0, 0]
+        wcr = crown * np.clip((Lc - Lh - 4) / 10, 0, 1)  # 머리색보다 밝은(살색) 곳만
+        img = (img * (1 - wcr[:, :, None]) + tgt * wcr[:, :, None]).astype(np.float32)
+        print('정수리 빈틈 메움', int((wcr > 0.5).sum()), '텍셀')
 
 # 4b) 몸 피부(목·팔·어깨·가슴·손) → 얼굴 피부색: 3D 반지름 5cm 이웃 평균과 얼굴 기준색의 차이를 줄임 (부위마다 누렇거나 어두운 것까지 고름)
 #     목은 머리 뼈 가중치만큼 섞어서 턱 밑에서 끊기지 않게
@@ -158,6 +242,7 @@ w = (1 - hw[bs])[:, None]
 lab3[bi[:, 0], bi[:, 1]] = bl + corr * w
 img = np.where(bs[:, :, None], cv2.cvtColor(lab3, cv2.COLOR_LAB2BGR), img).astype(np.float32)
 print('몸 피부 → 얼굴색', int(bs.sum()), '텍셀, 평균 보정', corr.mean(0).round(1))
+SAT = {'2': 0.86, '8': 0.82, '9': 0.86, '7': 0.85, '10': 0.88}.get(n, 0.9)  # 몸 피부 채도 (주황·살구 페인트 느낌 줄임)
 
 # 5) 어두운 옷 바닥 밝기 / 옷 색 손질
 lift_cls = []; big_dark = False
@@ -170,21 +255,72 @@ for c, nm in enumerate(names):
         a = E('BLACK', 26) / 255; img[mk] = a + img[mk] * (1 - a); lift_cls.append(nm); big_dark = big_dark or nm == 'black'
     if TINT: img[mk] *= np.array(TINT[::-1], np.float32)
 if lift_cls: print('어두운 옷 밝힘', lift_cls)
+if n == '6' and 'pearl' in names and 'black' in names:  # 지우다 만 진주 목걸이 자리(누런 얼룩) → 검정 코트·니트
+    pm = cov & (LB == names.index('pearl')); bm_ = cov & (LB == names.index('black')) & (hw < 0.05)
+    if pm.sum() and bm_.sum():
+        bl_ = np.argwhere(bm_); _, k = cKDTree(pos[bm_][::3]).query(pos[pm], workers=-1); src = bl_[::3][k]
+        pi_ = np.argwhere(pm); img[pi_[:, 0], pi_[:, 1]] = img[src[:, 0], src[:, 1]]; LB[pm] = names.index('black')
+        print('진주 자리 검정으로', int(pm.sum()))
 
-# 6) 옷 옆 피부 그림자
+# 5b) 옷 칸 경계를 3D 에서 부드럽게: 텍스처에선 매끈한 선도 삼각형마다 늘어나는 정도가 달라 3D 에선 톱니가 됨
+#     → 경계 근처 텍셀의 칸을 3D 반지름 LBR cm 이웃 다수결로 다시 정하고, 칸이 바뀐 텍셀은 같은 칸의 가장 가까운 텍셀 색으로
+LBR = E('LBR', 0.9)
+if LBR > 0:
+    Bm = cov & (LB >= 0) & (hw < 0.05)
+    for it in range(2):
+        lbm = np.where(Bm, LB, -9).astype(np.float32)
+        edg = (cv2.morphologyEx(lbm, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)) > 0) & Bm
+        cand = cv2.dilate(edg.astype(np.uint8), np.ones((31, 31), np.uint8)).astype(bool) & Bm
+        ref = np.argwhere(Bm)[::2]; rp = pos[ref[:, 0], ref[:, 1]]; rl = LB[ref[:, 0], ref[:, 1]]
+        ci_c = np.argwhere(cand); cp = pos[cand]
+        dd, kk = cKDTree(rp).query(cp, k=40, distance_upper_bound=LBR, workers=-1)
+        ok = np.isfinite(dd); kk = np.where(ok, kk, 0); w = np.where(ok, np.exp(-(dd / (0.6 * LBR)) ** 2), 0)
+        labs = np.unique(rl); sc = np.stack([(w * (rl[kk] == l)).sum(1) for l in labs], 1)
+        nl = labs[np.argmax(sc, 1)]; old = LB[cand]; ch = (nl != old) & (sc.max(1) > 0)
+        LB[ci_c[ch, 0], ci_c[ch, 1]] = nl[ch]
+        print('옷 칸 3D 다듬기', it, '바뀐 텍셀', int(ch.sum()))
+        if not ch.any(): break
+        chm = np.zeros((R, R), bool); chm[ci_c[ch, 0], ci_c[ch, 1]] = True
+        for l in np.unique(nl[ch]):
+            dst = np.argwhere(chm & (LB == l)); srcm = Bm & ~chm & (LB == l)
+            if not len(dst) or not srcm.any(): continue
+            sr = np.argwhere(srcm)[::2]; _, k2 = cKDTree(pos[sr[:, 0], sr[:, 1]]).query(pos[dst[:, 0], dst[:, 1]], workers=-1)
+            img[dst[:, 0], dst[:, 1]] = img[sr[k2, 0], sr[k2, 1]]
+    np.savez_compressed(rd + '/clothlb.npz', lb=LB, names=np.array(names))
+# 6) 옷-살 경계 칼같이: 경계 0.5cm 안의 색을 같은 칸 안쪽(경계에서 0.7cm 이상) 가장 가까운 색으로 바꿔 번짐을 없앰 → 1텍셀만 섞음
 clothT = cov & (LB != SK) & (LB >= 0) & (hw < 0.05)
 skinT = cov & (LB == SK) & (hw < 0.3)
-cp = pos[clothT][::3]; tr = cKDTree(cp)
-sp = np.argwhere(skinT); dd, _ = tr.query(pos[skinT], distance_upper_bound=1.5, workers=-1)
-dd = np.where(np.isfinite(dd), dd, 9)
-ao = E('AO', 0.16) * np.exp(-dd / 0.22) * (dd < 1.0)
-# 회색 테두리(멍) 대신 피부색을 어둡게: 파랑을 더 빼서 따뜻한 갈색 쪽으로 (BGR)
-img[sp[:, 0], sp[:, 1]] *= 1 - ao[:, None] * np.array([1.25, 1.0, 0.8], np.float32)
+tc, ts = cKDTree(pos[clothT][::2]), cKDTree(pos[skinT][::2])
+ds_c, _ = ts.query(pos[clothT], distance_upper_bound=1.5, workers=-1); ds_c = np.where(np.isfinite(ds_c), ds_c, 9)  # 옷 → 피부까지
+dc_s, _ = tc.query(pos[skinT], distance_upper_bound=1.5, workers=-1); dc_s = np.where(np.isfinite(dc_s), dc_s, 9)  # 피부 → 옷까지
+EB = E('EDGEB', 0.5); IN = EB + 0.2
+ci_ = np.argwhere(clothT); si_ = np.argwhere(skinT)
+for c in range(len(names)):  # 옷 쪽: 같은 칸 안쪽 색
+    if c == SK: continue
+    sel = LB[clothT] == c
+    if sel.sum() < 50: continue
+    ins = sel & (ds_c > IN); bnd = sel & (ds_c <= EB)
+    if ins.sum() < 20 or bnd.sum() == 0: continue
+    _, k = cKDTree(pos[clothT][ins]).query(pos[clothT][bnd], workers=-1)
+    src = ci_[ins][k]; dst = ci_[bnd]; img[dst[:, 0], dst[:, 1]] = img[src[:, 0], src[:, 1]]
+ins = dc_s > IN; bnd = dc_s <= EB  # 피부 쪽: 피부 안쪽 색
+if ins.sum() > 20 and bnd.sum():
+    _, k = cKDTree(pos[skinT][ins]).query(pos[skinT][bnd], workers=-1)
+    src = si_[ins][k]; dst = si_[bnd]; img[dst[:, 0], dst[:, 1]] = img[src[:, 0], src[:, 1]]
+edge1 = (cv2.morphologyEx(np.where(cov, LB, -9).astype(np.float32), cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)) > 0) & cov
+img = np.where(edge1[:, :, None], cv2.GaussianBlur(img, (3, 3), 0.7), img)
+print('경계 칼같이: 옷', int((ds_c <= EB).sum()), '피부', int(bnd.sum()), '텍셀')
+# 옷 옆 피부 그림자: 좁고(0.15cm) 조금 진하게, 피부색을 어둡게 (회색 테두리 아님)
+ao = E('AO', 0.3) * np.exp(-dc_s / 0.15) * (dc_s < 0.8)
+img[si_[:, 0], si_[:, 1]] *= 1 - ao[:, None] * np.array([1.2, 1.0, 0.8], np.float32)
 print('옷 옆 그림자 텍셀', int((ao > 0.03).sum()))
-
+# 몸 피부 채도·잔결 (사진 얼굴과 매끈한 몸의 질감 차이 줄임)
+lab4 = cv2.cvtColor(img, cv2.COLOR_BGR2LAB); bsk = skinT & (hw < 0.6)
+wsk = (1 - np.clip(hw / 0.6, 0, 1))[bsk]
+lab4[bsk, 1] *= 1 - (1 - SAT) * wsk; lab4[bsk, 2] *= 1 - (1 - SAT) * wsk
+REPO_ = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..'))
 # 6b) 높이 지도 det.png (게임 셰이더가 bump 로 씀, 0.5 = 0, ±0.5 = ±1cm... 1 단위 = 1cm):
 #     옷 경계 턱(옷 쪽이 0.2cm 높고 0.3cm 안에서 올라감) + 옷감별 주름·직조. 모두 3D 위치로 만들어 텍스처 조각 이음새에서 끊기지 않음
-REPO_ = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..'))
 FABN = json.load(open(f'{REPO_}/tools/dealers/bodysty.json'))['dealers'][n].get('fabric', {})
 def vnoise(p, cell, seed=0):  # 3D 값 노이즈 (-1~1)
     q = p / cell; i0 = np.floor(q).astype(np.int64); f = q - i0; f = f * f * (3 - 2 * f)
@@ -198,10 +334,13 @@ def vnoise(p, cell, seed=0):  # 3D 값 노이즈 (-1~1)
                 w = (f[:, 0] if dx else 1 - f[:, 0]) * (f[:, 1] if dy else 1 - f[:, 1]) * (f[:, 2] if dz else 1 - f[:, 2])
                 out = out + w * h(i0[:, 0] + dx, i0[:, 1] + dy, i0[:, 2] + dz)
     return out
+bp_ = pos[bsk]
+lab4[bsk, 0] += (0.5 * vnoise(bp_, 0.12, 21) + 0.6 * vnoise(bp_, 0.6, 22)) * wsk  # 아주 옅게 (진하면 사포처럼 지저분)
+img = np.where(bsk[:, :, None], cv2.cvtColor(lab4, cv2.COLOR_LAB2BGR), img).astype(np.float32)
 H = np.zeros((R, R), np.float32)
 ci = np.argwhere(clothT); cpos = pos[clothT]
 dsk, _ = cKDTree(pos[skinT][::2]).query(cpos, distance_upper_bound=0.6, workers=-1); dsk = np.where(np.isfinite(dsk), dsk, 0.6)
-hc = E('EDGE', 0.2) * sst(0.0, 0.3, dsk)
+hc = E('EDGE', 0.2) * sst(0.0, 0.15, dsk)
 X_, Y_, Z_ = cpos[:, 0], cpos[:, 1], cpos[:, 2]; ax_ = np.abs(X_)
 kind = np.array([FABN.get(names[c], 'jersey') for c in range(len(names))], object)[LB[clothT]]
 F = {}
@@ -229,10 +368,8 @@ print('높이 지도: 옷감', sorted(set(kind)), '범위', round(float(H.min())
 # 7) 눈알 반사점 + 지도
 fabout = cv2.resize(matp, (R, R), interpolation=cv2.INTER_NEAREST).astype(np.float32) / 255  # BGR: R 거칠기 = [..2]
 for s in 'LR':
-    t_, b_ = eye[s]
-    if (t_ > 0.5).sum() < 5: print('눈', s, '없음'); continue
-    ct = P2[t_ > 0.5].mean(0); cb = (P2 * b_[:, None])[b_ > 0.15].sum(0) / b_[b_ > 0.15].sum() if (b_ > 0.15).sum() >= 5 else ct - np.array([0, 0.9, 0])
-    c = (ct + cb) / 2
+    if s not in EYEC: print('눈', s, '없음'); continue
+    ct, cb = EYEC[s]; c = (ct + cb) / 2
     # 눈 칸: 눈꺼풀 사이 타원 (가로 ±1.3, 세로 ±0.45cm), 얼굴 앞쪽
     dx_, dy_ = (pos[:, :, 0] - c[0]) / 1.3, (pos[:, :, 1] - c[1]) / max(0.45, abs(ct[1] - cb[1]) * 0.45)
     em = cov & (hw > 0.5) & (dx_ ** 2 + dy_ ** 2 < 1) & (nrm[:, :, 2] > 0.3)
@@ -240,6 +377,11 @@ for s in 'LR':
     # 눈동자: 눈 칸에서 가장 어두운 곳들의 가운데
     Lg = cv2.cvtColor(img.astype(np.float32), cv2.COLOR_BGR2LAB)[:, :, 0]; v = Lg[em]; pe = pos[em]
     dk = v < np.percentile(v, 30); ic = pe[dk].mean(0) if dk.sum() > 5 else c
+    # 눈동자 색 차분하게 (7번 파란 눈은 많이: 부릅뜬 플라스틱 구슬 느낌)
+    img = img.astype(np.float32); iris = em & (np.linalg.norm(pos - ic, axis=2) < 0.6); lb5 = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    ks = 0.6 if n == '7' else 0.88; lb5[iris, 1] *= ks; lb5[iris, 2] *= ks
+    if n == '7': lb5[iris, 0] *= 0.85
+    img = np.where(iris[:, :, None], cv2.cvtColor(lb5, cv2.COLOR_LAB2BGR), img).astype(np.float32)
     hl = ic + np.array([0.10, 0.12, 0.05])
     d = np.linalg.norm(pos - hl, axis=2)
     a = np.clip(1 - (d - 0.035) / 0.05, 0, 1) * em * E('CATCH', 0.8)
@@ -252,7 +394,7 @@ cv2.imwrite(rd + '/mat.png', (cv2.resize(fabout, (matp.shape[1], matp.shape[0]),
 # 덮이지 않은 칸 번짐 방지: 덮인 칸 색을 바깥으로 끌어옴
 _, (iy, ix) = distance_transform_edt(~cov, return_indices=True)
 img = img[iy, ix]
-cv2.imwrite(rd + '/skin.jpg', (np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 92])
+cv2.imwrite(rd + '/skin.jpg', (np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 95, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])  # 색 번짐 없게 4:4:4
 
 # 8) 치마 윗단 / 어두운 치마·모자 텍스처
 dj = json.load(open(djp))
@@ -276,6 +418,6 @@ if shelldir and big_dark:  # 옷 대부분이 검정일 때만 치마·모자도
             a = E('BLACK', 26) / 255; im = im * (1 - dark) + (a + im * (1 - a)) * dark
             cv2.imwrite(f'{os.path.dirname(rd.rstrip("/"))}/{part}{suf}.jpg', (np.clip(im, 0, 1) * 255 + 0.5).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 92])
             print('어두운', part, suf)
-dj['hairPuff'] = {'4': 0.5}.get(n, E('PUFF', 1.0))  # 머리 볼륨 (cm, 게임에서 기증 머리를 부풀림)
+dj['hairPuff'] = {'4': 0.15}.get(n, E('PUFF', 0.25))  # 머리 볼륨 (cm, 게임에서 기증 머리를 부풀림)
 json.dump(dj, open(djp, 'w'), ensure_ascii=False)
 print('polish done', n)

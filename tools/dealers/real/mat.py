@@ -55,6 +55,9 @@ def make_map():
     sk = enc('skin'); v = np.tile(sk, (len(lab), 1)); v[:, 0] = sk[0] * (1 - lip) + 0.38 * lip
     out[Y[hm], X[hm]] = v * (1 - hair[:, None]) + enc('hair')[None] * hair[:, None]
     print('머리카락 텍셀', int((hair > 0.5).sum()))
+    if os.environ.get('LBMH'):  # 머리 텍스처 자리(목·윗가슴)까지 올린 옷(cloth.py raise_): 옷감 값으로
+        lbh = C['lb'][Y[hm], X[hm]].astype(int); okh = (lbh >= 0) & (np.array([nm != 'skin' for nm in names] + [False])[np.where(lbh < 0, len(names), lbh)])
+        out[Y[hm][okh], X[hm][okh]] = tab[lbh[okh]]; print('목 쪽 옷 텍셀', int(okh.sum()))
     _, (iy, ix) = distance_transform_edt(~cov, return_indices=True); out = out[iy, ix]
     out = cv2.resize(out, (1024, 1024), interpolation=cv2.INTER_AREA)
     return out
