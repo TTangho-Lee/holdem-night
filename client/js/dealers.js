@@ -72,13 +72,13 @@ export function loadDealerAssets(id) {
   return texCache[id];
 }
 
-// 실사풍 몸 (PC 화질 높음에서만, dealer.json의 real 폴더가 있는 딜러): MakeHuman 기본 몸(CC0)을 Rocketbox 뼈에 맞춰 얹은 촘촘한 메시 + 그 몸에 옮겨 그린 사진 텍스처
+// 실사풍 몸 (화질 높음에서만, 휴대폰 포함, dealer.json의 real 폴더가 있는 딜러): MakeHuman 기본 몸(CC0)을 Rocketbox 뼈에 맞춰 얹은 촘촘한 메시 + 그 몸에 옮겨 그린 사진 텍스처
 // 위치는 Rocketbox 바인드 자세 좌표(cm)라 원래 모델의 뼈 역행렬을 그대로 씀. 얼굴 근육 뼈(입·눈꺼풀·눈썹)도 같이 묶여 웃음·깜빡임이 따라감
-const REAL = QUALITY === 'mid' && !isMobile;
+const REAL = QUALITY === 'mid'; // 휴대폰도 화질 높음이면 사진 딜러 (옷감 지도·세부 지도는 안 받고 가벼운 재질)
 function loadReal(u) {
   return fetch(u + 'body.json').then(r => r.json()).then(j => Promise.all([j, fetch(u + 'body.bin').then(r => { if (!r.ok) throw new Error('body.bin ' + r.status); return r.arrayBuffer(); }), texture(u + 'skin.jpg'),
-    j.mat ? texture(u + j.mat, false).catch(e => { console.warn('fabric map', e); return null; }) : null,
-    j.det ? texture(u + j.det, false).catch(e => { console.warn('detail map', e); return null; }) : null]))
+    j.mat && !isMobile ? texture(u + j.mat, false).catch(e => { console.warn('fabric map', e); return null; }) : null,
+    j.det && !isMobile ? texture(u + j.det, false).catch(e => { console.warn('detail map', e); return null; }) : null]))
     .then(([j, buf, skin, fab, det]) => {
       const at = (k, T) => { const [o, n] = j.layout[k]; return new T(buf, o, n / T.BYTES_PER_ELEMENT); };
       const g = new THREE.BufferGeometry();
@@ -93,6 +93,7 @@ function loadReal(u) {
 }
 // 실사풍 피부: 빛이 살짝 속으로 번지는 느낌(그림자 쪽 경계를 붉게 감쌈)과 피부 결 광택. fab(옷감 지도)이 있으면 옷 칸은 옷감마다 다른 재질
 function realSkin(map, fab, g, det) {
+  if (isMobile) return new THREE.MeshStandardMaterial({ map, roughness: 0.6, metalness: 0 }); // 휴대폰: 셰이더를 가볍게
   const m = new THREE.MeshPhysicalMaterial({ map, roughness: 0.52, metalness: 0, specularIntensity: 0.35, sheen: fab ? 1 : 0.25, sheenRoughness: 0.55, sheenColor: '#ffd8c8',
     ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.35 } : {}) });
   m.onBeforeCompile = sh => {
@@ -236,6 +237,12 @@ function hideOldSkin(base, M, keep) {
   }
   g.clearGroups(); for (const x of out) g.addGroup(x.start, x.count, x.materialIndex);
   g.index.needsUpdate = true; base.material = mats;
+  // 남긴 입안(이·혀·입속)은 실사 몸 입보다 옆으로 넓어서 입꼬리 밖으로 검은 금이 비침 → 가운데 쪽으로 좁힘 (눈알은 그대로)
+  const P = g.attributes.position, mv = new Set();
+  for (const x of out) if (mats[x.materialIndex] === M.head) for (let i = x.start; i < x.start + x.count; i += 3)
+    if ([0, 1, 2].every(k => { const v = ia[i + k], u = uv.getX(v), w = uv.getY(v); return mouth(v) && !inEye(u, w); })) for (let k = 0; k < 3; k++) mv.add(ia[i + k]);
+  for (const v of mv) P.setX(v, P.getX(v) * 0.8);
+  P.needsUpdate = true;
 }
 
 // PC 화질 높음: 얼굴 잔주름(원래 모델의 노멀맵)과 부위별 거칠기(입술·코끝은 매끈, 볼은 덜)를 열 명이 같이 씀. 휴대폰·저사양은 안 받음
@@ -477,6 +484,7 @@ export function dressDealer(body, assets) {
     const mats = [base.material].flat(), g = base.geometry = base.geometry.clone(), hairT = new Uint8Array((g.index ? g.index.count : g.attributes.position.count) / 3 + 1);
     for (const gr of g.groups) if (mats[gr.materialIndex] === M.hair) for (let t = gr.start; t < gr.start + gr.count; t += 3) hairT[t / 3] = 1;
     cutFringe(g, base.skeleton.bones.map(b => b.name), t => hairT[t / 3]);
+    if (assets.meta.dropFrontCards) dropFrontCards(g, t => hairT[t / 3]);
   }
   if (hairMesh) { // 원래 머리카락(재질 묶음)은 숨기고 고른 머리를 같은 뼈에 붙임
     const hide = new THREE.MeshBasicMaterial({ visible: false });
@@ -608,6 +616,23 @@ function splitEyes(mesh, head, eye) {
 // 다른 모델 머리카락을 딜러 뼈대에 묶음: 그 모델의 바인드(뼈 역행렬)를 그대로 써서 딜러 뼈를 따라 움직임 (Rocketbox 여자 모델은 뼈 이름·머리 위치가 같음)
 // 이마를 가로지르는 납작한 앞머리 가닥 빼기 (실사풍): 이마에 붙은 검은 띠처럼 보임. 좌표는 z 위, -y 앞(원래 FBX 그대로).
 // 눈 뼈 점 높이 기준 눈 위 0.8~9cm(헤어라인 밑동까지), 가운데 ±7cm, 눈보다 2.2cm 안쪽까지 앞인 삼각형. use(t): 그 삼각형이 머리카락인지 (없으면 전부)
+// 얼굴 앞까지 내려오는 옆머리 카드 덩어리를 통째로 뺌 (dealer.json dropFrontCards): 띠만 자르면 카드가 직선으로 잘려 보여서
+// 원래 F08 몸 좌표(위 z, 앞 -y, cm). 붙어 있는 삼각형(같은 자리 점)끼리 묶고, 삼각형 60개 넘고 얼굴 앞(-y > 4.5)까지 온 덩어리만 (속눈썹은 작아서 남음)
+function dropFrontCards(g, use) {
+  const p = g.attributes.position, ia = g.index.array, id = new Map(), par = [], tri = [];
+  const f = x => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  const gid = v => { const k = Math.round(p.getX(v) * 50) + ',' + Math.round(p.getY(v) * 50) + ',' + Math.round(p.getZ(v) * 50); if (!id.has(k)) { id.set(k, par.length); par.push(par.length); } return id.get(k); };
+  for (let t = 0; t < ia.length; t += 3) {
+    if (!use(t) || (ia[t] === ia[t + 1] && ia[t] === ia[t + 2])) continue;
+    const a = gid(ia[t]), b = gid(ia[t + 1]), c = gid(ia[t + 2]); par[f(b)] = f(a); par[f(c)] = f(a); tri.push([t, a]);
+  }
+  const st = new Map();
+  for (const [t, a] of tri) { const r = f(a), s = st.get(r) || { n: 0, fy: 1e9 }; s.n++; for (let k = 0; k < 3; k++) s.fy = Math.min(s.fy, p.getY(ia[t + k])); st.set(r, s); }
+  let n = 0;
+  for (const [t, a] of tri) { const s = st.get(f(a)); if (s.n > 60 && s.fy < -4.5) { ia[t + 1] = ia[t + 2] = ia[t]; n++; } }
+  g.index.needsUpdate = true;
+  return n;
+}
 function cutFringe(g, boneNames, use) {
   // 좌표축이 메시마다 달라서(기증 머리 z 위·-y 앞, 원래 몸은 다를 수 있음) 눈·머리 점으로 위·앞 축을 찾음
   const p = g.attributes.position, sw = g.attributes.skinWeight, si = g.attributes.skinIndex;
