@@ -9,6 +9,7 @@ for f_ in os.listdir(OUT): os.remove(f'{OUT}/{f_}')
 REPO = '/home/claude/holdem-night/client/avatars/dealers'
 t = mhbody.topology(); T, TT, VT = t['T'], t['TT'], t['VT']
 V0 = np.load(f'{D}/body.npz')['V']; si, sw, names = mhbody.weights(); si = si.astype(int)
+if os.path.exists(f'{D}/nipfix.npy'): V0 = V0 + np.load(f'{D}/nipfix.npy')
 k, s = common.neck(n); wh = common.head_weight(si, sw, names)
 R = common.rig()
 nb = len(names); idx = {nm: i for i, nm in enumerate(names)}

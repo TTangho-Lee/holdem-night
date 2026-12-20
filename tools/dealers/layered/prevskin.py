@@ -2,7 +2,7 @@ import numpy as np, cv2, sys
 sys.path.insert(0,'/home/user/ly')
 import preview, f08parts, mhbody, common
 n=int(sys.argv[1]); out=sys.argv[2]; at=eval(sys.argv[3]) if len(sys.argv)>3 else (0,145,0); dist=float(sys.argv[4]) if len(sys.argv)>4 else 110
-D=f'd{n}'; d=np.load(f'{D}/parts.npz'); V0=np.load(f'{D}/body.npz')['V']; si,sw,names=mhbody.weights(); wh=common.head_weight(si,sw,names); k,s=common.neck(n)
+D=f'd{n}'; d=np.load(f'{D}/parts.npz'); V0=np.load(f'{D}/body.npz')['V']; V0=V0+np.load(f'{D}/nipfix.npy') if __import__('os').path.exists(f'{D}/nipfix.npy') else V0; si,sw,names=mhbody.weights(); wh=common.head_weight(si,sw,names); k,s=common.neck(n)
 Va=common.neck_adjust(V0,wh,k,s)
 F=f08parts.F8(); ft=cv2.imread('/home/user/dz/src/Female_Adult_08/head_color.png')[:,:,::-1]
 te=f08parts.tris('eye'); P8=F['P'].astype(float); uv8=F['uv'].astype(float)

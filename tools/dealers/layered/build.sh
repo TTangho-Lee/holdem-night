@@ -15,7 +15,8 @@ for s in $steps; do
     neck) [ -f d$n/neck.json ] || python3 neckmeas.py $n | tail -1;;
     body) python3 bodyfit.py $n | tail -1;;
     eyes) python3 eyefit.py $n | tail -1;;
-    cover) python3 coverage.py $n | tail -1;;
+    cover) grep -q white_trim d$n/cloth.json 2>/dev/null && python3 whitetrim.py $n | tail -1
+           python3 coverage.py $n | tail -1;;
     skin) python3 skintex.py $n | grep -v 텍셀 | tail -1;;
     hair) python3 hairguide.py $n | tail -1;;
     acc) rm -f d$n/acc_*.npz
