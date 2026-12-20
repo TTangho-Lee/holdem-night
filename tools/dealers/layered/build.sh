@@ -23,7 +23,8 @@ for s in $steps; do
          t=$(python3 -c "import json;print(json.load(open('d$n/acc.json')).get('type','hull'))" 2>/dev/null || echo none)
          case $t in santa) python3 santa.py $n | tail -1;; bunny) python3 bunny.py $n | tail -1;; hull) python3 accessory.py $n | grep -v 텍셀 | tail -1;; esac
          [ -f d$n/acc_bun.npz ] && python3 pin.py $n | tail -1 || true;;
-    cloth) python3 cloth.py $n | grep -v 텍셀 | tail -2;;
+    cloth) python3 cloth.py $n | grep -v 텍셀 | tail -2
+           grep -q straps d$n/cloth.json 2>/dev/null && python3 straps.py $n | tail -1 || true;;
     pack) python3 pack.py $n ${PACK:-/home/user/pack} | tail -1;;
   esac
 done

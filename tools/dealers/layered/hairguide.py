@@ -219,7 +219,10 @@ if _K.any() and (~_K).any():
     _kt = cKDTree(_P[_K][::3]); _, _j = _kt.query(_P[~_K]); _C[~_K] = _C[_K][::3][_j]
 _o = 0
 for (cy_, cx_, hp_), sh_ in zip(TXA, TXS):
-    m_ = hp_ * PXW; atlas[cy_:cy_ + hp_, cx_:cx_ + PXW, :3] = (_C[_o:_o + m_] * sh_[:, None]).reshape(hp_, PXW, 3); _o += m_
+    m_ = hp_ * PXW; cb_ = _C[_o:_o + m_].reshape(hp_, PXW, 3).astype(np.float32)
+    # 카드 안 색은 길이 방향으로 부드럽게 (사진마다 밝기가 달라 덩어리 얼룩으로 보이던 것), 가닥 무늬는 shade 가 맡음
+    cb_ = cv2.GaussianBlur(cb_, (0, 0), sigmaX=float(st.get('col_blur_x', 4.0)), sigmaY=float(st.get('col_blur_y', 1.2)) * PXCM, borderType=cv2.BORDER_REFLECT)
+    atlas[cy_:cy_ + hp_, cx_:cx_ + PXW, :3] = cb_ * sh_.reshape(hp_, PXW)[..., None]; _o += m_
 known_all = atlas[..., :3].sum(2) > 0
 mean_col = atlas[..., :3][known_all & (atlas[..., 3] > 128)].mean(0) if known_all.any() else np.array([40, 30, 25])
 atlas[..., :3][~known_all] = mean_col

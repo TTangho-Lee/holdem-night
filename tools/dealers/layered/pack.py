@@ -82,8 +82,9 @@ if os.path.exists(f'{D}/hairshell.npz'):
 import glob
 for fa in sorted(glob.glob(f'{D}/acc_*.npz')):
     nm = os.path.basename(fa)[4:-4]; a_ = np.load(fa); P = a_['P']
-    W = np.zeros((len(P), nb)); W[:, idx['Bip01_Head']] = 1
-    si_, sw_ = top4(W); P = unadjust(P, si_, sw_)
+    if 'si' in a_: si_, sw_ = a_['si'].astype(int), a_['sw']  # 몸에 붙는 장식(어깨끈 등)
+    else: W = np.zeros((len(P), nb)); W[:, idx['Bip01_Head']] = 1; si_, sw_ = top4(W)
+    P = unadjust(P, si_, sw_)
     info = mhbody.write_part(OUT, 'acc_' + nm, P, a_['I'], a_['UV'], si_, sw_)
     jpg(f'{D}/tex_acc_{nm}.png', f'acc_{nm}.jpg', 1024)
     kind = 'hair' if nm == 'bun' else 'cloth'

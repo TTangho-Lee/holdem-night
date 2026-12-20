@@ -37,7 +37,7 @@ np.save(f'{D}/nipfix.npy', (Va - Va0_).astype(np.float32))  # 보이는 몸에�
 cloth = (lab == 4) | ((lab == 5) & (footw > 0.3))
 cloth &= handw < 0.3   # 손은 옷 아님
 cloth &= wh < 0.3
-if cfg.get('no_sleeve'): cloth &= armw < 0.25   # 민소매: 사진에서 팔이 옷 앞에 겹쳐 옷으로 읽힌 곳 버림
+if cfg.get('no_sleeve'): cloth &= armw < (0.25 if cfg['no_sleeve'] is True else float(cfg['no_sleeve']))   # 민소매: 사진에서 팔이 옷 앞에 겹쳐 옷으로 읽힌 곳 버림
 if not cfg['sleeve_to_wrist']: pass
 # 몸통·다리의 작은 피부 섬(사진에서 손이 가린 곳 등)은 옷으로, 작은 옷 섬은 피부로
 def fix_islands(mask, minsize, region):
@@ -270,6 +270,13 @@ inner = cloth.copy()
 for _ in range(2):
     nb_out = (A @ (~inner).astype(float)) > 0; inner &= ~nb_out
 hide &= inner[T].all(1) | ((cfg['lower'] == 'skirt') & hide)
+# 숨긴 몸 삼각형 중 실제로 윗옷이 덮지 않는 것은 다시 보이게 (가장자리를 매끈하게 다듬으며 옷선이 내려간 곳: 몸 안쪽이 검은 삼각형 구멍으로 보였음)
+_hi = np.where(hide)[0]; _bm = trimesh.Trimesh(Va, T, process=False); _C = Va[T[_hi]].mean(1); _Nn = _bm.face_normals[_hi]
+_top = (_C[:, 1] > split + 1.0) if cfg['lower'] == 'skirt' else np.ones(len(_hi), bool)
+_cm = trimesh.Trimesh(TOP_P, TOP_I, process=False); _o = _C + _Nn * 0.02
+_loc, _ri, _ = _cm.ray.intersects_location(_o[_top], _Nn[_top], multiple_hits=False)
+_hit = np.zeros(_top.sum(), bool); _hit[_ri] = np.linalg.norm(_loc - _o[_top][_ri], axis=1) < 3.0
+_bad = _hi[_top][~_hit]; hide[_bad] = False; print('덮이지 않아 다시 보이게 한 몸 삼각형', len(_bad))
 np.save(f'{D}/hide_tris.npy', np.where(hide)[0])
 # 옷 가장자리 근처의 덮인 몸(숨기지 않은 띠)은 안쪽으로 살짝 눌러 넣음: 큰 몸 삼각형이 옷 위로 톱니처럼 보이지 않게
 _tk = cloth & ~inner; _tk = _tk | (cloth & ((A @ _tk.astype(float)) > 0))
