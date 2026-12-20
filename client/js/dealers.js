@@ -66,6 +66,7 @@ export function loadDealerAssets(id) {
       headMorph(id, hu), loadHair(meta.hairFrom).catch(() => null), skinMaps(),
       meta.trim && QUALITY === 'mid' ? texture(dir(id) + 'trim.png', false).then(pixels).catch(() => null) : null]);
     const layers = REAL && meta.layers ? await loadLayers(dir(id) + meta.layers).catch(e => { console.warn('layered dealer', e); return null; }) : null;
+    if (layers && meta.handTint) layers.handTex = await texture(`avatars/${DEALER_BASE}/body_color.jpg`).catch(() => null); // 원래 모델 손 피부 (옷 칠 없는 원본)
     const real = !layers && REAL && meta.real ? await loadReal(dir(id) + meta.real).catch(e => { console.warn('real dealer', e); return null; }) : null;
     return { src, meta, tex: { body, head, hair, skirt, hat, ...skin }, morph, hairMesh, trim, real, layers };
   });
@@ -287,7 +288,7 @@ function realBody(base, R) {
   return m;
 }
 // 원래 몸·얼굴은 숨기고 눈알·입안(이·혀)·머리카락 묶음과 머리 덩어리(긴 머리 모양 껍데기)만 남김
-function hideOldSkin(base, M, keep, noLids = false, eyeMat = null) { // noLids: 눈가 조각(원래 눈꺼풀)도 숨김 — 겹친 실사 몸은 자기 눈꺼풀이 있음
+function hideOldSkin(base, M, keep, noLids = false, eyeMat = null, handMat = null) { // noLids: 눈가 조각(원래 눈꺼풀)도 숨김 — 겹친 실사 몸은 자기 눈꺼풀이 있음
   const hide = new THREE.MeshBasicMaterial({ visible: false }), mats = [base.material].flat();
   const g = base.geometry = base.geometry.clone(), seq = !g.index; // 인덱스 없는 원래 모델: 삼각형 번호 = 점 번호 / 3 (keep: 남길 긴 머리 덩어리 삼각형)
   if (!g.index) g.setIndex(Array.from({ length: g.attributes.position.count }, (_, i) => i));
@@ -303,6 +304,7 @@ function hideOldSkin(base, M, keep, noLids = false, eyeMat = null) { // noLids: 
   const groups = g.groups.length ? g.groups : [{ start: 0, count: ia.length, materialIndex: 0 }];
   const hi = mats.length; mats.push(hide);
   const ei = eyeMat ? mats.push(eyeMat) - 1 : -1; // noLids: 원래 머리 재질 안의 눈알 조각을 따로 눈 재질로
+  const hiH = handMat ? mats.push(handMat) - 1 : -1, handish = v => /Hand|Finger/.test(dom(v)); // handMat: 원래 모델 손만 남김 (겹친 몸 손은 숨김)
   for (const gr of groups) {
     const mt = mats[gr.materialIndex];
     if (mt === M.hair) { out.push(gr); continue; }
@@ -315,7 +317,15 @@ function hideOldSkin(base, M, keep, noLids = false, eyeMat = null) { // noLids: 
       if (b.length) out.push({ start: gr.start + a.length, count: b.length, materialIndex: hi });
       continue;
     }
-    if (mt !== M.head) { out.push({ ...gr, materialIndex: hi }); continue; }
+    if (mt !== M.head) {
+      if (hiH < 0 || mt !== M.body) { out.push({ ...gr, materialIndex: hi }); continue; }
+      const a = [], b = [];
+      for (let i = gr.start; i < gr.start + gr.count; i += 3) (handish(ia[i]) && handish(ia[i + 1]) && handish(ia[i + 2]) ? a : b).push(ia[i], ia[i + 1], ia[i + 2]);
+      ia.set(a, gr.start); ia.set(b, gr.start + a.length);
+      if (a.length) out.push({ start: gr.start, count: a.length, materialIndex: hiH });
+      if (b.length) out.push({ start: gr.start + a.length, count: b.length, materialIndex: hi });
+      continue;
+    }
     const a = [], b = [], e = [];
     for (let i = gr.start; i < gr.start + gr.count; i += 3) {
       const tri = [ia[i], ia[i + 1], ia[i + 2]];
@@ -569,7 +579,9 @@ export function dressDealer(body, assets) {
     const hide = new THREE.MeshBasicMaterial({ visible: false });
     const eyeMat = assets.layers.eye ? (M.eye ? Object.assign(M.eye, { map: assets.layers.eye }) : new THREE.MeshStandardMaterial({ map: assets.layers.eye, roughness: 0.3 })) : null;
     if (eyeMat) eyeMat.needsUpdate = true;
-    hideOldSkin(base, M, new Set(), true, eyeMat);
+    const ht = assets.layers.handTex && assets.meta.handTint; // 원래 손(손가락이 또렷함)을 원본 피부 텍스처 × 겹친 몸 피부색 비율로
+    if (ht) { M.body.map = assets.layers.handTex; M.body.color.setRGB(...ht); M.body.needsUpdate = true; }
+    hideOldSkin(base, M, new Set(), true, eyeMat, ht ? M.body : null);
     base.material = [base.material].flat().map(x => (x === M.hair ? hide : x));
     const ms = layeredBody(base, assets.layers, assets.meta, body);
     for (const m of ms) base.parent.add(m);

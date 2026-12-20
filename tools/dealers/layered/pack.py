@@ -16,6 +16,10 @@ nb = len(names); idx = {nm: i for i, nm in enumerate(names)}
 hide = set(np.load(f'{D}/hide_tris.npy').tolist()) if os.path.exists(f'{D}/hide_tris.npy') else set()
 head, body, remap = parts.split()
 _tl = parts.islands(); hide |= set(np.where(np.isin(_tl, [3, 6]))[0].tolist())  # 눈 구멍 안쪽 막(눈알 앞을 가림)은 뺌
+# 손: MakeHuman 손은 손가락이 뭉쳐 보여서, 원래 모델(F08)의 손을 남겨 쓰고(dealers.js) 이 몸의 손은 숨김. 피부색은 handTint 로 맞춤
+_hm = np.array([('Hand' in x or 'Finger' in x) for x in names], float); _handw = (sw * _hm[si]).sum(1)
+F08HANDS = os.environ.get('F08HANDS', '1') == '1'
+if F08HANDS: hide |= set(np.where((_handw[T] > 0.5).all(1))[0].tolist())
 layers = []
 def jpg(src, dst, size=None, q=90):
     im = cv2.imread(src, cv2.IMREAD_UNCHANGED)
@@ -116,6 +120,15 @@ meta = json.load(open(f'{REPO}/d{n}/dealer.json'))
 for kk in ('real', 'skirt', 'hat', 'hairFrom', 'trim', 'hairPuff', 'dropFrontCards'): meta.pop(kk, None)
 meta['layers'] = 'layers/'; meta['neck'] = [k, s]
 if os.path.exists(f'{D}/eye.json'): meta['eyeOff'] = json.load(open(f'{D}/eye.json'))
+if F08HANDS:  # 원래 손 텍스처(F08 원본 body_color.jpg 의 손 칸) 색 → 이 몸 피부색 비율 (선형 색 곱)
+    import f08parts
+    _F = f08parts.F8(); _nm = [b['name'] for b in _F['bones']]; _t8 = np.arange(len(_F['P'])).reshape(-1, 3)
+    _dom = np.array([_nm[_F['si'][v, np.argmax(_F['sw'][v])]] for v in range(len(_F['P']))])
+    _hd = np.array([('Hand' in d_ or 'Finger' in d_) for d_ in _dom]); _ht = (_F['mat'][_t8[:, 0]] == 0) & _hd[_t8].all(1)
+    _u = _F['uv'][_t8[_ht].ravel()]; _im = cv2.imread('/home/claude/holdem-night/client/avatars/Female_Adult_08/body_color.jpg'); _H, _W = _im.shape[:2]
+    _ref = np.median(_im[((1 - _u[:, 1]) * _H).astype(int).clip(0, _H - 1), (_u[:, 0] * _W).astype(int).clip(0, _W - 1)], 0)
+    _bc = np.array(json.load(open(f'{D}/skin.json'))['skin_bgr']) * 0.93  # 얼굴 피부색(BGR)보다 조금 어둡게: 옷 밑 몸 텍스처는 옷이 묻어 있을 수 있음
+    meta['handTint'] = [round(float((_bc[2 - i] / max(_ref[2 - i], 1)) ** 2.2), 3) for i in range(3)]  # RGB
 json.dump(meta, open(f'{PACK}/d{n}/dealer.json', 'w'), ensure_ascii=False)
 tot = sum(os.path.getsize(f'{OUT}/{f}') for f in os.listdir(OUT))
 print('묶음', OUT, '크기 %.1f MB' % (tot / 1e6), [ (l['name'], l['count'], l['tris']) for l in layers])
