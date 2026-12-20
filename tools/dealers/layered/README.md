@@ -19,7 +19,16 @@ cd /home/user/ly && PACK=/home/user/pack bash build.sh <n>          # 처음부�
 cd /home/user/ly && PACK=/home/user/pack bash build.sh <n> hair     # 머리카락부터
 ./shots.sh /tmp/shots 1,2,3 /home/user/pack                         # 게임 화면 (앞 가까이·3/4·옆·뒤·넓게 두 장)
 ```
-`/home/user/pack/d<n>/` 를 집 서버 `dealer-faces/d<n>/` 에 덮어쓰면 됩니다 (`layers/` 폴더와 `dealer.json`).
+`/home/user/pack/d<n>/` 로 집 서버 `dealer-faces/d<n>/` 폴더를 **통째로 바꿉니다** (예전 `body.jpg` 등이 남지 않게 먼저 지움).
+고화질 확인: `./shots_hd.sh /tmp/hd 1,2,3` (1920×1080, 12방향: 얼굴 정면·45도·옆·뒤·위, 상반신 정면·45도, 좌석 시점, 손, 가슴, 목덜미, 얼굴 아주 가까이).
+
+## 옷 설정 (`cfg/d<n>/cloth.json`)
+- `lower` skirt/pants/none, `split` 치마 시작 높이 cm, `gap`·`gap_skirt` 몸과 간격 cm
+- `fabric` [거칠기, 광택, 천다움] (예: 울 코트 [0.92,0.12,0.6], 새틴 [0.32,0.6,0.5]), `chest_smooth` 재킷 가슴 굴곡 펴기 횟수
+- `no_sleeve` 민소매(팔에 겹친 옷 조각 버림), `arm_band` [t0,t1] 어깨 내린 옷의 팔 띠(윗팔 축 cm), `top_max_y` 목 옆으로 올라가는 자락 자름
+- `white_trim` 흰 털 띠가 사진 구분에서 피부로 잡힐 때 옷으로 (`whitetrim.py`, 사진 구분 파일을 고침), `straps` [x cm, 폭 cm] + `strap_col` RGB 어깨끈(`straps.py`)
+- 옷 밑 몸: 옷이 덮는 곳만 숨기고, 옷 밖으로 나오는 몸 점은 옷 안 0.3cm 로 밀어 넣음(`nipfix.npy`, `pack.py` 가 더함)
+- 손: 겹친 몸의 손은 숨기고 원래 F08 손을 씀 (`handTint`: 피부색 비율, 게임은 `avatars/Female_Adult_08/body_color.jpg` 에 곱함). `F08HANDS=0` 이면 예전처럼.
 
 ## 품질·성능
 - 중간 품질(PC·고사양 폰)에서만 씀. 낮은 품질은 예전 그림체 딜러 그대로.
