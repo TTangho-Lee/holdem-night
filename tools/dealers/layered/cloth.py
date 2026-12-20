@@ -33,7 +33,7 @@ _Nn0 = gl.vnormals(Va, T); _pro = ((Va - _Vsm) * _Nn0).sum(1)  # 튀어나온 �
 for _sg in (1, -1):
     # MakeHuman 기본 몸의 젖꼭지 점 (모든 딜러가 같은 점 번호, 왼쪽 8444 → 오른쪽은 거울 위치에 가장 가까운 점)
     _i8 = int(cfg.get('nip_v', 8444)); _p8 = Va[_i8] * [_sg * np.sign(Va[_i8, 0]), 1, 1]
-    _nip = Va[np.argmin(np.linalg.norm(Va - _p8, axis=1) + 1e3 * ~_inT)]; print('젖꼭지 자리', _nip.round(1))
+    _nip = Va[np.argmin(np.linalg.norm(Va - _p8, axis=1) + 1e3 * ~_inT)]; print('젖꼭지 자리', _nip.round(1)); _NIPS = globals().setdefault('_NIPS', []); _NIPS.append(_nip.copy())
     _w = np.clip(1 - np.linalg.norm(Va - _nip, axis=1) / float(cfg.get('nip_r', 3.5)), 0, 1) * _inT
     for _ in range(int(cfg.get('nip_it', 60))):  # 부피를 지키는 평활 (λ/μ 번갈아): 뾰족한 끝만 펴고 가슴 모양은 그대로
         Va = Va + (_w * 0.6)[:, None] * (_MA @ Va - Va); Va = Va - (_w * 0.63)[:, None] * (_MA @ Va - Va)
@@ -166,6 +166,12 @@ Pw[inside] = cp[inside] + nrm[inside] * cfg['gap'] * 0.8
 _wch = np.clip(1 - np.abs(Pw[:, 1] - _yb) / 7, 0, 1) * np.clip((Pw[:, 2] - (_zb - 7)) / 3, 0, 1) * ~isb
 for it in range(int(cfg.get('chest_smooth', 0))):
     Q = Mw @ Pw; Pw += (_wch * 0.5)[:, None] * (Q - Pw)
+# 젖꼭지 둘레 옷 면을 한 번 더 부피를 지키며 평활 (옷 자체에 작은 뿔이 남지 않게)
+for _np_ in globals().get('_NIPS', []):
+    _wn = np.clip(1.5 - np.linalg.norm(Pw - _np_, axis=1) / 2.5, 0, 1) * ~isb
+    print('옷 젖꼭지 평활 점', int((_wn > 0).sum()))
+    for _ in range(int(cfg.get('nip_cloth_it', 60))):
+        Q = Mw @ Pw; Pw += (_wn * 0.7)[:, None] * (Q - Pw)
 # 가장자리 두께: 경계 고리를 몸 쪽으로 접어 넣은 띠 (치마와 이어지는 아래 경계는 빼고)
 cpb, _, _ = trimesh.proximity.closest_point(bodym, Pw[bnd])
 # 접힌 띠는 옷 법선 반대(안쪽)로만: 가장 가까운 몸 점 쪽으로 접으면 가슴골처럼 오목한 곳에서 띠가 위로 솟아 안쪽 면이 보였음
@@ -195,6 +201,14 @@ for a_, b_ in bedges:
     rimI += [[A_, B_, rid[b_]], [A_, rid[b_], rid[a_]]]
 TOP_P = np.concatenate([TOP_P, np.array(rimP)]); TOP_UV = np.concatenate([TOP_UV, np.array(rimUV)]); TOP_W = np.concatenate([TOP_W, np.array(rimW)])
 TOP_I = np.concatenate([It, np.array(rimI, int).reshape(-1, 3)])
+# 뼈 가중치를 옷 면을 따라 부드럽게: 몸 가중치 그대로면 팔·어깨가 움직일 때 가슴 끝 같은 곳이 뾰족하게 당겨짐 (게임에서 젖꼭지처럼 보였음)
+_k = np.round(TOP_P * 100).astype(np.int64); _, _wi, _wv = np.unique(_k, axis=0, return_index=True, return_inverse=True); _wv = _wv.ravel()
+_E = np.concatenate([TOP_I[:, [0, 1]], TOP_I[:, [1, 2]], TOP_I[:, [2, 0]]]); _E = _wv[_E]
+_Aw = sp.coo_matrix((np.ones(len(_E) * 2), (np.concatenate([_E[:, 0], _E[:, 1]]), np.concatenate([_E[:, 1], _E[:, 0]]))), shape=(len(_wi), len(_wi))).tocsr(); _Aw.data[:] = 1
+_Mw = sp.diags(1 / np.maximum(np.asarray(_Aw.sum(1)).ravel(), 1)) @ _Aw
+_Ww = np.zeros((len(_wi), TOP_W.shape[1])); np.add.at(_Ww, _wv, TOP_W); _Ww /= np.bincount(_wv)[:, None]
+for _ in range(int(cfg.get('w_smooth', 8))): _Ww = 0.5 * _Ww + 0.5 * (_Mw @ _Ww)
+TOP_W = _Ww[_wv]
 o4 = np.argsort(-TOP_W, 1)[:, :4]; TOP_SI = o4; TOP_SW = np.take_along_axis(TOP_W, o4, 1); TOP_SW /= np.maximum(TOP_SW.sum(1, keepdims=True), 1e-9)
 print('윗옷 점', len(TOP_P), '삼각형', len(TOP_I))
 cloth = fv >= ISO
