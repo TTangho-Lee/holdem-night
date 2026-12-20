@@ -942,8 +942,8 @@ export class World {
     // 손은 칩 트레이 바로 앞 펠트 위에 (트레이와 겹치지 않게)
     const rz = this.trayZ + 0.19 - DEALER_POS.z;
     this.dealerRest = { r: v3(-0.13, TABLE_Y + 0.05, rz + 0.02), l: v3(0.11, TABLE_Y + 0.05, rz) }; // 트레이(매립) 앞 펠트 위
-    const chairAt = new THREE.Object3D(); chairAt.position.copy(DEALER_POS);
-    this.scene.add(this.makeChair(chairAt));
+    this.scene.add(this.dealerChair = this.makeSwivelChair()); // 딜러 의자: 교대 때 돌아가는 회전 의자
+    this.dealerChairYaw = 0;
     this.dealer = this.makeDealer(null);
     this.dealer.root.visible = false;
     this.croupierId = undefined; this.croupierSeq = 0;
@@ -996,9 +996,9 @@ export class World {
       this.dealerOld = null;
       if (walk && old.root.visible) {
         this.dealerOld = old;
-        old.walk = { t: 0, dur: 3.3, dir: -1, dx: 1.5, done: () => { if (this.dealerOld === old) this.dealerOld = null; old.root.removeFromParent(); } };
+        old.walk = { t: 0, dir: -1, dx: 1.6, done: () => { if (this.dealerOld === old) this.dealerOld = null; old.root.removeFromParent(); } }; // 의자를 왼쪽으로 돌리고 일어나 왼쪽으로 나감 (character.js)
         d.setFade(0);
-        later(1.6, () => { if (this.dealer === d) d.walk = { t: 0, dur: 3.6, dir: 1, dx: -1.5 }; });
+        later(2.6, () => { if (this.dealer === d) d.walk = { t: 0, dir: 1, dx: -1.6 }; }); // 오른쪽에서 걸어와 의자를 돌려 앉음
       } else {
         old.root.removeFromParent();
         d.startEnter(0);
@@ -1291,6 +1291,24 @@ export class World {
       q.r.add(v3(-0.045 * f, 0, -0.035 * f)); q.l.add(v3(0.045 * f, 0, -0.035 * f));
     }
     return q;
+  }
+
+  // 딜러 회전 의자: 다리 다섯 개 받침 + 가운데 기둥 + 돌아가는 윗부분(앉는 판·등받이). 윗부분 원점이 회전축
+  makeSwivelChair() {
+    const g = new THREE.Group(); g.position.copy(DEALER_POS);
+    const metal = new THREE.MeshStandardMaterial({ color: '#2a2a2c', roughness: 0.45, metalness: 0.6 });
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.38, 12), metal); post.position.set(0, 0.24, -0.05); g.add(post);
+    for (let i = 0; i < 5; i++) {
+      const a = i / 5 * Math.PI * 2, leg = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.025, 0.26), metal);
+      leg.position.set(Math.sin(a) * 0.13, 0.04, -0.05 + Math.cos(a) * 0.13); leg.rotation.y = a; g.add(leg);
+      const w = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), metal); w.position.set(Math.sin(a) * 0.25, 0.022, -0.05 + Math.cos(a) * 0.25); g.add(w);
+    }
+    const top = new THREE.Group(); top.position.set(0, 0, -0.05); g.add(top);
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.05, 0.46), this.chairMat); seat.position.set(0, 0.46, 0); top.add(seat);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.6, 0.05), this.chairMat); back.position.set(0, 0.78, -0.25); back.rotation.x = -0.1; top.add(back);
+    g.traverse(m => { if (m.isMesh) { m.castShadow = false; m.receiveShadow = true; } });
+    g.userData.top = top;
+    return g;
   }
 
   makeChair(parent) {
@@ -2431,11 +2449,13 @@ export class World {
   }
 
   ceremony(seat, type) {
+    const jit01 = (a, b) => a + Math.random() * (b - a);
     const ch = this.viewOf(seat).char;
     if (!ch) return;
     ch.play(type);
-    if (type === 'slap') sfx.knock(0.38);
-    if (type === 'clap') for (let k = 0; k < 6; k++) sfx.tap(0.3 + k * 0.2);
+    // 소리는 동작에서 손이 닿는 순간에 맞춤 (character.js: 탕은 1.2초 동작의 0.4 지점, 박수는 2초 동작에서 손 사이가 sin(7πu)=0 이 되는 u=k/7)
+    if (type === 'slap') sfx.slam(0.48);
+    if (type === 'clap') for (let k = 2; k <= 6; k++) sfx.clap(k / 7 * 2.0, k === 6 ? 0.55 : jit01(0.85, 1));
     if (type === 'rake') sfx.chips(6, 0.8);
   }
 
@@ -2485,6 +2505,12 @@ export class World {
     updateAnims(dt);
     this.dealer.update(dt, t);
     this.dealerOld?.update(dt, t); // 교대: 걸어 나가는 앞 딜러
+    { // 딜러 의자: 교대 중 의자를 잡은 딜러가 돌림 (들어오는 딜러가 먼저), 놓으면 그 방향에 머묾
+      const cy = this.dealer?.chairYaw ?? this.dealerOld?.chairYaw;
+      if (cy != null) this.dealerChairYaw = cy;
+      else if (!this.dealer?.walk && !this.dealerOld) this.dealerChairYaw = 0; // 교대가 끝났거나 걷지 않고 바뀐 딜러는 테이블 쪽
+      if (this.dealerChair) this.dealerChair.userData.top.rotation.y = this.dealerChairYaw;
+    }
     for (const d of [this.dealer, this.dealerOld]) { // 자리에 있을 때(앉기·일어서기 포함, 걸을 때만 끔): 치마 앞자락이 테이블 위로 솟지 않게 (dealers.js clipUnderTable)
       const c = d?.body?.skirtClip; if (!c) continue;
       c.value.set(0, NOTCH_R0 - 0.01, -NOTCH_CY, d.walk ? 99 : TABLE_Y - 0.03);

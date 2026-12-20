@@ -474,6 +474,9 @@ export function dressDealer(body, assets) {
   smoothShoulders(base);
   if (M.eye) splitEyes(base, M.head, M.eye);
   if (assets.real) {
+    // 실사 몸에서 원래 머리 재질은 머리 모양 껍데기·입안만 그림: 번들거리지 않게 광택을 줄이고, 머리카락 카드는 반투명 회색 테두리가 덜 보이게 더 잘라 냄
+    if (M.head.isMeshPhysicalMaterial) Object.assign(M.head, { specularIntensity: 0.12, sheen: 0, envMapIntensity: 0.12 });
+    if (M.hair) M.hair.alphaTest = 0.5;
     hideOldSkin(base, M, assets.real.keep);
     const rm = realBody(base, assets.real);
     base.parent.add(rm); body.realMesh = rm;

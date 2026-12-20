@@ -364,7 +364,7 @@ export class Character {
       lH: this.rest.l.clone().add(v3(-sway, Math.max(0, Math.sin(t * 0.31 + this.seed * 1.7)) * 0.012, Math.sin(t * 0.41 + this.seed * 2) * 0.01)),
       rPitch: 0, lPitch: this.dealer ? -0.15 : 0, rRoll: 0, lRoll: this.dealer ? (this.deckRoll ?? 2.6) * (1 - (this.noDeck || 0)) + 0.4 * (this.noDeck || 0) : 0, // 딜러 왼손: 손바닥을 위로 돌려 덱을 받치고 손가락이 덱 옆을 감쌈 // 딜러 왼손은 덱을 쥐도록 손바닥을 안쪽·위로
       rCurl: 0.35 + 0.12 * fid, lCurl: this.dealer ? (this.deckCurl ?? (this.body ? 0.75 : 0.15)) + (0.35 - (this.deckCurl ?? (this.body ? 0.75 : 0.15))) * (this.noDeck || 0) : 0.35 - 0.12 * fid, thumb: this.dealer ? 0.3 + 0.3 * Math.max(0, Math.sin(t * 1.1)) : 0, // 딜러는 엄지로 덱 모서리를 만지작
-      cardLift: 0, mugHeld: 0, mugPour: 0, mugAimYaw: 0, stand: 0, fwd: 0, shiftZ: 0, shuffle: 0, rShuf: 0, lShuf: 0, rGrip: 0, lGrip: 0, rFist: 0, lFist: 0, rAlign: 0, lAlign: 0, rAxisW: 0, rGuard: 0, lGuard: 0, tap: 0, push: 0, cardPush: 0, cardHide: 0, shiftX: 0, lThumb: 0, rFwd: 0, lFwd: 0, walkX: 0, walkYaw: 0, walkPh: null, walkAmp: 0, elbowOut: 0,
+      cardLift: 0, mugHeld: 0, mugPour: 0, mugAimYaw: 0, stand: 0, fwd: 0, shiftZ: 0, shuffle: 0, rShuf: 0, lShuf: 0, rGrip: 0, lGrip: 0, rFist: 0, lFist: 0, rAlign: 0, lAlign: 0, rAxisW: 0, rGuard: 0, lGuard: 0, tap: 0, push: 0, cardPush: 0, cardHide: 0, shiftX: 0, lThumb: 0, rFwd: 0, lFwd: 0, walkX: 0, walkZ: 0, walkYaw: 0, walkPh: null, walkAmp: 0, elbowOut: 0,
     };
   }
 
@@ -599,7 +599,7 @@ export class Character {
       const k = EN.dir > 0 ? 1 - easeIO(seg(u, 0.22, 0.85)) : EN.dir < 0 ? easeIO(seg(u, 0.0, 0.5)) : 0; // 일어선 정도 (0: 앉은 채로 나타나기만)
       const vis = EN.dir > 0 ? easeIO(seg(u, 0, 0.3)) : EN.dir < 0 ? 1 - easeIO(seg(u, 0.62, 1)) : easeIO(u);
       if (k > 0) {
-        P.stand = Math.max(P.stand || 0, k); P.fwd = Math.max(P.fwd || 0, 0.18 * k); // 의자와 테이블 사이에 섬 (응징 때와 같은 자리)
+        P.stand = Math.max(P.stand || 0, k); P.fwd = Math.max(P.fwd || 0, 0.18 * k * (1 - Math.min(1, -z / 0.24))); // 의자와 테이블 사이에 섬 (응징 때와 같은 자리)
         P.rH = lerpV(P.rH, v3(-0.22, 0.42, 0.02), k); P.lH = lerpV(P.lH, v3(0.22, 0.42, 0.02), k); // 서 있을 땐 팔을 옆으로 내림
         P.rCurl += (0.3 - P.rCurl) * k; P.lCurl += (0.3 - P.lCurl) * k; P.rPitch *= 1 - k; P.lPitch *= 1 - k; P.rRoll *= 1 - k; P.lRoll *= 1 - k;
         P.lean = P.lean * (1 - k) + 0.04 * k;
@@ -608,26 +608,47 @@ export class Character {
       this.setFade(vis);
       if (u >= 1) { this.enter = null; this.setFade(1); EN.done?.(); }
     }
-    // 딜러 교대: 일어나 옆으로 걸어 나감(out) / 옆에서 걸어 들어와 앉음(in)
+    // 딜러 교대 (회전 의자):
+    //  나감(dir<0): 앉은 채 의자를 딜러 왼쪽(+x)으로 돌림 → 일어섬 → 그쪽으로 걸어 나감
+    //  들어옴(dir>0): 딜러 오른쪽(-x)에서 앞을 보고 걸어옴 → 의자를 자기 쪽으로 돌림 → 몸을 돌려 등지고 앉음 → 의자째 테이블 쪽으로 돌림
+    //  this.chairYaw: 이 딜러가 지금 의자를 잡고 있으면 의자 윗부분 방향 (world 가 의자에 반영), 아니면 null
+    //  방향: 0 = 테이블, +π/2 = 딜러 왼쪽(+x)
     const W = this.walk;
+    this.chairYaw = null;
     if (W) {
       W.t += dt;
-      const u = Math.min(1, W.t / W.dur), o = W.dir < 0;
-      const k = o ? easeIO(seg(u, 0, 0.22)) : 1 - easeIO(seg(u, 0.72, 1)); // 일어선 정도
-      const g = o ? easeIO(seg(u, 0.22, 1)) : 1 - easeIO(seg(u, 0, 0.62)); // 자리에서 떨어진 정도 (0: 의자 앞)
-      const turn = o ? easeIO(seg(u, 0.18, 0.32)) * (1 - easeIO(seg(u, 0.97, 1))) : easeIO(seg(u, 0, 0.05)) * (1 - easeIO(seg(u, 0.55, 0.7)));
-      P.stand = Math.max(P.stand || 0, k); P.fwd = Math.max(P.fwd || 0, 0.18 * k);
-      // 선 자세의 팔: 팔꿈치를 살짝 굽혀 손을 몸 앞쪽에 두고, 걸을 땐 다리와 반대로 앞뒤로 흔듦 (예전엔 차렷처럼 쭉 편 채 그대로)
+      const o = W.dir < 0, t = W.t, H = Math.PI / 2;
+      const ss = (a, b) => easeIO(seg(t, a, b));
+      let stand, x, z, yaw, moving, chair = null, lap;
+      if (o) { // 0~0.8 의자 돌림, 0.8~1.5 일어섬, 1.6~4.4 걸어 나감
+        const r = ss(0, 0.8); stand = ss(0.8, 1.5); x = W.dx * ss(1.6, 4.4); yaw = H * r; moving = t > 1.6 && t < 4.4;
+        if (t < 1.5) chair = H * r; lap = r * (1 - stand);
+        z = -0.24 * ss(1.4, 2.2); // 테이블 가장자리에 옷이 걸리지 않게 반 걸음 물러나서 걸음
+      } else { // 0~2.0 걸어옴, 2.0~2.8 의자를 자기 쪽으로 돌림, 2.8~3.5 몸 돌림, 3.5~4.3 앉음, 4.3~5.1 의자째 테이블 쪽으로
+        const xa = W.dx * (1 - ss(0, 2.0)) - 0.42 * ss(0, 2.0) * (1 - ss(3.5, 4.3));
+        x = xa; stand = 1 - ss(3.5, 4.3); moving = t < 2.0;
+        z = -0.24 * (1 - ss(3.5, 4.3));
+        const cr = ss(2.0, 2.8), bt = ss(2.8, 3.5), fr = ss(4.3, 5.1);
+        yaw = H - 2 * H * bt + H * fr; // 앞(+x)을 보고 걸어옴 → 테이블 쪽을 거쳐 -x 로 돌아섬 → 앉은 뒤 테이블로
+        chair = t < 4.3 ? H + 2 * H * cr : -H + H * fr; // 의자: 나간 딜러가 둔 +x → 뒤쪽을 거쳐 -x(자기 쪽) → 앉은 뒤 테이블
+        lap = (1 - stand) * (1 - fr);
+      }
+      const dur = o ? 4.6 : 5.2, u = Math.min(1, t / dur), k = stand;
+      P.stand = Math.max(P.stand || 0, k); P.fwd = Math.max(P.fwd || 0, 0.18 * k * (1 - Math.min(1, -z / 0.24)));
+      // 선 자세의 팔: 팔꿈치를 살짝 굽혀 손을 몸 앞쪽에 두고, 걸을 땐 다리와 반대로 앞뒤로 흔듦 / 앉아서 옆을 볼 땐 손을 무릎 위에
       const asw = (W.amp ?? 0) * Math.sin(W.ph || 0);
-      P.rH = lerpV(P.rH, v3(-0.2, 0.47 + 0.015 * Math.max(0, asw), 0.07 + 0.09 * asw), k); P.lH = lerpV(P.lH, v3(0.2, 0.47 + 0.015 * Math.max(0, -asw), 0.07 - 0.09 * asw), k);
-      P.rCurl += (0.3 - P.rCurl) * k; P.lCurl += (0.3 - P.lCurl) * k; P.rPitch *= 1 - k; P.lPitch *= 1 - k; P.rRoll *= 1 - k; P.lRoll *= 1 - k;
-      P.lean = P.lean * (1 - k) + 0.04 * k; P.headYaw *= 1 - turn; P.headPitch = P.headPitch * (1 - turn) + 0.05 * turn;
-      const moving = o ? u > 0.24 && u < 0.98 : u < 0.62;
+      const sr = v3(-0.2, 0.47 + 0.015 * Math.max(0, asw), 0.07 + 0.09 * asw), sl = v3(0.2, 0.47 + 0.015 * Math.max(0, -asw), 0.07 - 0.09 * asw);
+      const off = Math.max(k, lap);
+      P.rH = lerpV(P.rH, lerpV(v3(-0.12, 0.6, 0.24), sr, k), off); P.lH = lerpV(P.lH, lerpV(v3(0.12, 0.6, 0.24), sl, k), off);
+      P.rCurl += (0.3 - P.rCurl) * off; P.lCurl += (0.3 - P.lCurl) * off; P.rPitch *= 1 - off; P.lPitch *= 1 - off; P.rRoll *= 1 - off; P.lRoll *= 1 - off;
+      P.lean = P.lean * (1 - off) + 0.04 * off; const turned = Math.min(1, Math.abs(yaw) / H);
+      P.headYaw *= 1 - turned; P.headPitch = P.headPitch * (1 - turned) + 0.05 * turned;
       W.ph = (W.ph || 0) + (moving ? dt * 7.5 : 0); W.amp = Math.max(0, Math.min(1, (W.amp || 0) + (moving ? dt * 3 : -dt * 3)));
       P.walkPh = moving || k > 0.5 ? W.ph : null; P.walkAmp = moving ? 1 : 0;
-      P.walkX = W.dx * g; P.walkYaw = Math.sign(W.dx) * (Math.PI / 2) * turn;
+      P.walkX = x; P.walkZ = z; P.walkYaw = yaw;
+      this.chairYaw = chair;
       if (!W.started) { W.started = true; this.cur = this.clonePose(P); this.trans = {}; this.prevT = {}; }
-      this.setFade(o ? 1 - easeIO(seg(u, 0.8, 1)) : easeIO(seg(u, 0, 0.18)));
+      this.setFade(o ? 1 - easeIO(seg(u, 0.85, 1)) : easeIO(seg(u, 0, 0.14)));
       if (u >= 1) { this.walk = null; this.setFade(o ? 0 : 1); W.done?.(); }
     }
     // 동작이 바뀌는 순간(시작·중단·전환) 목표 위치가 뚝 바뀌면, 이전 목표에서 0.35초에 걸쳐 이어 감
@@ -1008,7 +1029,7 @@ export class Character {
     this.basePos ||= this.root.position.clone();
     if (this.dealer) {
       this.root.position.x = this.basePos.x + (C.shiftX || 0) + (C.walkX || 0);
-      this.root.position.z = this.basePos.z + (C.shiftZ || 0) + (C.fwd || 0) * 0.5; // 손목이 잡혀 테이블 쪽으로 끌려옴 / 교대 때 의자 앞에 섬
+      this.root.position.z = this.basePos.z + (C.shiftZ || 0) + (C.fwd || 0) * 0.5 + (C.walkZ || 0); // 손목이 잡혀 테이블 쪽으로 끌려옴 / 교대 때 의자 앞에 섬
       this.root.position.y = this.basePos.y + (C.stand || 0) * 0.38;
       this.root.rotation.y = C.walkYaw || 0;
     } else {

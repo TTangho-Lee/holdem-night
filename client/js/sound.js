@@ -49,6 +49,30 @@ function swish(delay, dur, f0, f1, gain, { q = 0.9, type = 'bandpass', attack = 
   src.start(t0, Math.random() * 0.5); src.stop(t0 + dur + 0.02);
 }
 const jit = (v, r) => v * (1 - r + Math.random() * 2 * r);
+// 방 울림: 짧게 퍼지는 잔향 (박수·테이블 소리를 방에서 난 소리처럼). 한 번 만들어 같이 씀
+let roomIn;
+function room() {
+  const c = ac();
+  if (!roomIn) {
+    const len = Math.floor(c.sampleRate * 0.9), ir = c.createBuffer(2, len, c.sampleRate);
+    for (let ch = 0; ch < 2; ch++) { const d = ir.getChannelData(ch); for (let i = 0; i < len; i++) { const x = i / len; d[i] = (Math.random() * 2 - 1) * Math.pow(1 - x, 3.2) * (i < c.sampleRate * 0.012 ? 0.3 : 1); } }
+    const cv = c.createConvolver(); cv.buffer = ir;
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 4500;
+    roomIn = c.createGain(); roomIn.gain.value = 0.35; roomIn.connect(lp).connect(cv).connect(c.destination);
+  }
+  return roomIn;
+}
+// 짧은 소음 덩어리: 필터 통과 + 시작(attack)·감쇠(decay) 곡선. wet: 방 울림으로 보낼 양
+function burst(delay, { freq = 1500, q = 1, type = 'bandpass', gain = 0.3, attack = 0.002, decay = 0.05, dur, wet = 0, f1 } = {}) {
+  const c = ac(), t0 = c.currentTime + delay, d = dur ?? decay * 6;
+  const src = c.createBufferSource(); src.buffer = nb();
+  const f = c.createBiquadFilter(); f.type = type; f.Q.value = q; f.frequency.setValueAtTime(freq, t0); if (f1) f.frequency.exponentialRampToValueAtTime(f1, t0 + d);
+  const g = c.createGain();
+  g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(gain, t0 + attack); g.gain.setTargetAtTime(0.0001, t0 + attack, decay);
+  src.connect(f).connect(g); g.connect(c.destination);
+  if (wet) { const w = c.createGain(); w.gain.value = wet; g.connect(w).connect(room()); }
+  src.start(t0, Math.random() * 0.5); src.stop(t0 + attack + d + 0.05);
+}
 
 export const sfx = {
   // 카드를 던짐: 손끝에서 튕겨 나가는 '휙' + 펠트를 스치는 마찰음 + 내려앉는 작은 '툭'
@@ -110,7 +134,34 @@ export const sfx = {
   warn() { try { tone(660, 0.1, 0.1, 0, 'triangle'); tone(660, 0.1, 0.1, 0.16, 'triangle'); } catch (e) {} },
   win() { try { [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.3, 0.07, i * 0.09, 'triangle')); } catch (e) {} },
   tap(delay = 0) { try { tone(180, 0.05, 0.12, delay); } catch (e) {} },
-  // 맥주가 얼굴에 촥: 넓은 물소리 + 짧은 방울 소리
-  splash(delay = 0) { try { noise(0.5, { freq: 1100, q: 0.5, gain: 0.32, delay, decay: 0.14 }); noise(0.3, { freq: 3800, q: 0.8, gain: 0.12, delay: delay + 0.04, decay: 0.06 }); for (let k = 0; k < 4; k++) tone(700 + Math.random() * 600, 0.04, 0.03, delay + 0.15 + k * 0.07); } catch (e) {} },
+  // 맥주가 얼굴에 촥: 총소리처럼 한 번에 터지지 않게 살짝 부풀며 시작하는 물 쏟아지는 소리 + 흩어지는 물방울·후드득 (예전 소리는 너무 크고 날카로워 총소리 같았음)
+  splash(delay = 0) {
+    try {
+      burst(delay, { type: 'lowpass', freq: 1800, f1: 700, q: 0.5, gain: 0.11, attack: 0.03, decay: 0.16, dur: 0.6, wet: 0.2 }); // 쏴아
+      burst(delay + 0.02, { freq: 3200, f1: 1800, q: 0.7, gain: 0.06, attack: 0.04, decay: 0.12, dur: 0.5, wet: 0.15 }); // 물보라 치익
+      for (let k = 0; k < 9; k++) burst(delay + 0.12 + k * 0.045 + Math.random() * 0.05, { freq: jit(2200, 0.4), q: 4, gain: jit(0.03, 0.4), attack: 0.002, decay: 0.012 }); // 후드득 떨어지는 물방울
+      for (let k = 0; k < 3; k++) burst(delay + 0.45 + k * 0.12 + Math.random() * 0.06, { freq: jit(1300, 0.3), q: 8, gain: 0.018, attack: 0.002, decay: 0.02 }); // 똑똑
+    } catch (e) {}
+  },
+  // 박수 한 번: 손바닥이 맞부딪는 짝 (손바닥 공기 울림 대역 + 아주 짧은 고음) + 방 울림
+  clap(delay = 0, gain = 1) {
+    try {
+      burst(delay, { freq: jit(1300, 0.15), q: 1.1, gain: 0.42 * gain, attack: 0.0015, decay: 0.011, dur: 0.08, wet: 0.5 });
+      burst(delay, { type: 'highpass', freq: 3500, q: 0.6, gain: 0.16 * gain, attack: 0.001, decay: 0.006, dur: 0.04, wet: 0.3 });
+      burst(delay + 0.002, { freq: jit(650, 0.15), q: 2.5, gain: 0.18 * gain, attack: 0.002, decay: 0.018, dur: 0.09 });
+    } catch (e) {}
+  },
+  // 손바닥으로 테이블을 탕: 나무 상판이 울리는 낮은 쿵 + 손바닥 철썩 + 테이블 위 칩이 살짝 들썩
+  slam(delay = 0) {
+    try {
+      const c = ac(), t0 = c.currentTime + delay, o = c.createOscillator(), g = c.createGain();
+      o.type = 'sine'; o.frequency.setValueAtTime(115, t0); o.frequency.exponentialRampToValueAtTime(62, t0 + 0.25);
+      g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.55, t0 + 0.004); g.gain.setTargetAtTime(0.0001, t0 + 0.004, 0.07);
+      o.connect(g).connect(c.destination); const w = c.createGain(); w.gain.value = 0.4; g.connect(w).connect(room()); o.start(t0); o.stop(t0 + 0.5);
+      burst(delay, { type: 'lowpass', freq: 900, q: 0.8, gain: 0.5, attack: 0.002, decay: 0.03, dur: 0.15, wet: 0.5 }); // 둔탁한 탕
+      burst(delay, { freq: 2400, q: 0.9, gain: 0.22, attack: 0.001, decay: 0.012, dur: 0.06, wet: 0.3 }); // 손바닥 철썩
+      for (let k = 0; k < 5; k++) burst(delay + 0.03 + k * 0.025 + Math.random() * 0.02, { freq: jit(4800, 0.2), q: 6, gain: 0.05, attack: 0.001, decay: 0.008 }); // 칩 달그락
+    } catch (e) {}
+  },
   gulp(delay = 0) { try { tone(140, 0.12, 0.15, delay, 'triangle'); tone(120, 0.12, 0.12, delay + 0.25, 'triangle'); } catch (e) {} },
 };
