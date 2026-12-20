@@ -24,13 +24,16 @@ cov = np.load(f'{D}/cover.npz'); lab = cov['prob'].argmax(1)
 L, A = common.laplacian(T, NV)
 # 옷을 입힐 때는 젖꼭지 둘레(반지름 4cm)를 매끈하게 편 몸을 씀 (옷 밑 몸은 숨겨지므로 보이는 몸은 그대로)
 _uT = np.unique(T); _inT = np.zeros(NV, bool); _inT[_uT] = True
-_band = _inT & (np.abs(Va[:, 0]) < 16) & (Va[:, 1] > R.bind['Bip01_Spine1'][1, 3] + 3) & (Va[:, 1] < R.bind['Bip01_Spine2'][1, 3] + 7)
+_band = _inT & (np.abs(Va[:, 0]) < 16) & (Va[:, 1] > R.bind['Bip01_Spine1'][1, 3] - 4) & (Va[:, 1] < R.bind['Bip01_Spine2'][1, 3] + 7)
 _MA = sp.diags(1 / np.maximum(np.asarray(A.sum(1)).ravel(), 1)) @ A
 Va = Va.copy(); Va0_ = Va.copy()
+_Vsm = Va.copy()
+for _ in range(30): _Vsm = 0.5 * _Vsm + 0.5 * (_MA @ _Vsm)
+_Nn0 = gl.vnormals(Va, T); _pro = ((Va - _Vsm) * _Nn0).sum(1)  # 튀어나온 정도 (젖꼭지는 가장 뾰족한 곳)
 for _sg in (1, -1):
-    _c = np.where(_band & (Va[:, 0] * _sg > 2))[0]
+    _c = np.where(_band & (Va[:, 0] * _sg > 3.5) & (Va[:, 0] * _sg < 12) & (Va[:, 1] < R.bind['Bip01_Spine2'][1, 3] - 2))[0]
     if not len(_c): continue
-    _nip = Va[_c[np.argmax(Va[_c, 2])]]
+    _nip = Va[_c[np.argmax(Va[_c, 2] + 2.0 * _pro[_c])]]; print('젖꼭지 자리', _nip.round(1))
     _w = np.clip(1 - np.linalg.norm(Va - _nip, axis=1) / float(cfg.get('nip_r', 4.0)), 0, 1) * _inT
     for _ in range(int(cfg.get('nip_it', 80))): Va = Va + (_w * 0.6)[:, None] * (_MA @ Va - Va)
 np.save(f'{D}/nipfix.npy', (Va - Va0_).astype(np.float32))  # 보이는 몸에도 같은 평활 (옷 가장자리 위로 젖꼭지가 튀어나오지 않게, pack.py)
@@ -65,7 +68,13 @@ if cfg.get('grow', 0):  # 옷 가장자리를 이웃 k 줄 넓힘 (사진의 목
     _g = dil(cloth, int(cfg['grow'])) & inb & (wh < 0.3) & (handw < 0.1)
     if cfg.get('no_sleeve'): _g &= armw < 0.25
     cloth = cloth | _g
-cloth = cloth & dil(ero(cloth, int(cfg.get('open', 2))), int(cfg.get('open', 2)))  # 가장자리 한두 점짜리 뿔 없앰
+cloth = cloth & dil(ero(cloth, int(cfg.get('open', 1))), int(cfg.get('open', 1)))  # 가장자리 한두 점짜리 뿔 없앰
+if cfg.get('arm_band'):  # 어깨 내린 옷의 팔 띠: 윗팔 뼈 축을 따라 t0~t1 cm 둘레 전체를 옷으로 (사진에서 팔 바깥쪽이 덜 잡힘)
+    _t0, _t1 = cfg['arm_band']
+    for _sd in ('L', 'R'):
+        _a = R.bind[f'Bip01_{_sd}_UpperArm'][:3, 3]; _b = R.bind[f'Bip01_{_sd}_Forearm'][:3, 3]; _ax = (_b - _a) / np.linalg.norm(_b - _a)
+        _t = (Va - _a) @ _ax; _side = np.sign(Va[:, 0]) == np.sign(_a[0])
+        cloth |= _side & inb & (armw > 0.3) & (_t > _t0) & (_t < _t1)
 print('옷 점', cloth.sum())
 # ---- 윗옷: 부드럽게 한 "옷 확률" 0.5 등고선으로 몸 삼각형을 잘라 가장자리를 매끈하게
 split = cfg['split'] if cfg['lower'] == 'skirt' else -1e9
@@ -276,11 +285,14 @@ _top = (_C[:, 1] > split + 1.0) if cfg['lower'] == 'skirt' else np.ones(len(_hi)
 _cm = trimesh.Trimesh(TOP_P, TOP_I, process=False); _o = _C + _Nn * 0.02
 _loc, _ri, _ = _cm.ray.intersects_location(_o[_top], _Nn[_top], multiple_hits=False)
 _hit = np.zeros(_top.sum(), bool); _hit[_ri] = np.linalg.norm(_loc - _o[_top][_ri], axis=1) < 3.0
+_o2 = _C[_top] - _Nn[_top] * 0.02; _l2, _r2, _ = _cm.ray.intersects_location(_o2, -_Nn[_top], multiple_hits=False)  # 옷이 몸 바로 뒤에 있으면(몸이 옷을 뚫음) 숨긴 채로
+_hit[_r2[np.linalg.norm(_l2 - _o2[_r2], axis=1) < 2.0]] = True
 _bad = _hi[_top][~_hit]; hide[_bad] = False; print('덮이지 않아 다시 보이게 한 몸 삼각형', len(_bad))
 np.save(f'{D}/hide_tris.npy', np.where(hide)[0])
 # 옷 가장자리 근처의 덮인 몸(숨기지 않은 띠)은 안쪽으로 살짝 눌러 넣음: 큰 몸 삼각형이 옷 위로 톱니처럼 보이지 않게
 _tk = cloth & ~inner; _tk = _tk | (cloth & ((A @ _tk.astype(float)) > 0))
 _tw = np.zeros(NV); _tw[_tk] = 1.0
 for _ in range(3): _tw = np.maximum(_tw, 0.5 * (_MA @ _tw)) * cloth  # 덮인 쪽으로만 부드럽게
-np.save(f'{D}/nipfix.npy', ((Va - Va0_) - N * (_tw * float(cfg.get('tuck', 0.7)))[:, None]).astype(np.float32))
+_sh = np.minimum(((Vs_ - Va) * N).sum(1), 0) * cloth  # 옷 충돌에 쓴 가슴 평활 몸이 안으로 들어간 만큼 보이는 몸도 (옷 밖으로 몸이 비치지 않게)
+np.save(f'{D}/nipfix.npy', ((Va - Va0_) + N * (_sh - _tw * float(cfg.get('tuck', 0.7)))[:, None]).astype(np.float32))
 print('숨길 몸 삼각형', hide.sum())
