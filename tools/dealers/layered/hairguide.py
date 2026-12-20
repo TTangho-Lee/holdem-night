@@ -242,7 +242,7 @@ ccol, cw = hair_col(pcap + dirs * 0.5, dirs)
 ccol = cv2.resize(bake.fill(ccol.reshape(CS, CS, 3), (cw > 1e-4).reshape(CS, CS)), (CAPW, CAPW), interpolation=cv2.INTER_CUBIC)
 noise = cv2.GaussianBlur(rng2.random((CAPW, CAPW)).astype(np.float32), (0, 0), sigmaX=0.6, sigmaY=4)
 noise = (noise - noise.mean()) / (noise.std() + 1e-6)
-atlas[:CAPW, TW - CAPW:, :3] = ccol * np.clip(0.68 + 0.08 * noise, 0.5, 0.9)[..., None]
+atlas[:CAPW, TW - CAPW:, :3] = ccol * np.clip(0.68 + 0.16 * noise, 0.4, 0.95)[..., None]
 atlas[:CAPW, TW - CAPW:, 3] = 255
 cv2.imwrite(f'{D}/tex_hair.png', np.clip(atlas, 0, 255).astype(np.uint8))
 Pall = np.concatenate(Vs + [Pc]); UVall = np.concatenate(UVs + [UVc]); Iall = np.concatenate(Is + [Ic + nv]); Lall = np.concatenate(Ls + [np.zeros(len(Pc), int)])

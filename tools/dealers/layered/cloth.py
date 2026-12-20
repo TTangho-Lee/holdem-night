@@ -36,6 +36,7 @@ for _sg in (1, -1):
 cloth = (lab == 4) | ((lab == 5) & (footw > 0.3))
 cloth &= handw < 0.3   # 손은 옷 아님
 cloth &= wh < 0.3
+if cfg.get('no_sleeve'): cloth &= armw < 0.25   # 민소매: 사진에서 팔이 옷 앞에 겹쳐 옷으로 읽힌 곳 버림
 if not cfg['sleeve_to_wrist']: pass
 # 몸통·다리의 작은 피부 섬(사진에서 손이 가린 곳 등)은 옷으로, 작은 옷 섬은 피부로
 def fix_islands(mask, minsize, region):

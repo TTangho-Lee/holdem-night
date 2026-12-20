@@ -116,7 +116,7 @@ function loadLayers(u) {
   });
 }
 // 머리카락: 알파로 자른 가닥 끝, 앞·뒤 면 다 그림(뒷면·안쪽 겹은 어둡게), 머리 결 방향(세로)으로 늘어난 약한 광택
-function hairMat(map, dark) {
+function hairMat(map, dark, cap = false) {
   const m = isMobile ? new THREE.MeshStandardMaterial({ map, roughness: 0.6, metalness: 0, alphaTest: 0.5, side: THREE.DoubleSide })
     : new THREE.MeshPhysicalMaterial({ map, roughness: 0.48, metalness: 0, alphaTest: 0.5, alphaToCoverage: true, side: THREE.DoubleSide, specularIntensity: 0.5,
       sheen: 0.4, sheenRoughness: 0.5, sheenColor: '#806a5a', ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.25 } : {}) });
@@ -124,8 +124,11 @@ function hairMat(map, dark) {
   m.onBeforeCompile = sh => {
     sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
       if (!gl_FrontFacing) diffuseColor.rgb *= 0.55;`);
+    // 겹친 머리 아틀라스 오른쪽 위 칸은 두피 덮개: 매끈한 공처럼 번들거리지 않게 거칠게
+    if (cap) sh.fragmentShader = sh.fragmentShader.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      if (vMapUv.x > 0.75 && vMapUv.y > 0.75) roughnessFactor = 0.95;`);
   };
-  m.customProgramCacheKey = () => 'dealerHair' + (isMobile ? 'M' : '');
+  m.customProgramCacheKey = () => 'dealerHair' + (isMobile ? 'M' : '') + (cap ? 'C' : '');
   return m;
 }
 function layeredBody(base, L, meta, body) {
@@ -135,7 +138,7 @@ function layeredBody(base, L, meta, body) {
   const out = [];
   for (const p of L.parts) {
     let mat;
-    if (p.kind === 'hair') mat = rim(hairMat(p.map, p.dark), 1.25);
+    if (p.kind === 'hair') mat = rim(hairMat(p.map, p.dark, true), 1.25);
     else if (p.kind === 'cloth') {
       mat = QUALITY === 'mid' && !isMobile ? new THREE.MeshPhysicalMaterial({ map: p.map, roughness: 0.8, metalness: 0, side: THREE.DoubleSide, ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.32 } : {}) })
         : new THREE.MeshStandardMaterial({ map: p.map, roughness: 0.8, metalness: 0, side: THREE.DoubleSide });

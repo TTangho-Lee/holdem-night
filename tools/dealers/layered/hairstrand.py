@@ -19,6 +19,19 @@ def closest(p):
 # ---- 사진 보기
 views = {'face': (face_proj, cR @ np.array([0, 0, 1.0]), fimg, fcls), **{v_: (cams[v_].proj, cams[v_].vdir, imgs[v_], cls[v_]) for v_ in cams}}
 blur = {k_: cv2.GaussianBlur(v_[2], (0, 0), 0.8).astype(np.float32) for k_, v_ in views.items()}
+# 머리색다움: 머리 칸(가장자리 3px 깎음) 중 머리색 분포(ab 중앙값 근처, 너무 밝지 않음)만 → 살·옷·배경 색이 카드에 묻지 않게
+def _lab(im): return cv2.cvtColor(np.clip(im, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB).astype(np.float32)
+_er = {k_: cv2.erode((v_[3] == 1).astype(np.uint8), np.ones((7, 7), np.uint8)) > 0 for k_, v_ in views.items()}
+_hp = np.concatenate([_lab(blur[k_])[_er[k_]] for k_ in views if _er[k_].any()])
+_abm = np.median(_hp[:, 1:], 0); _abd = np.median(np.linalg.norm(_hp[:, 1:] - _abm, axis=1)); _tau = max(6.0, 2.5 * _abd)
+_Lhi = np.percentile(_hp[:, 0], 92)
+print('머리색 ab', _abm.round(1), 'tau', round(_tau, 1), 'L상한', round(_Lhi, 1))
+HLM = {}
+for k_ in views:
+    lb_ = _lab(blur[k_]); d_ = np.linalg.norm(lb_[..., 1:] - _abm, axis=2)
+    m_ = _er[k_] * np.exp(-(d_ / _tau) ** 2) * np.clip(1 - (lb_[..., 0] - _Lhi) / 25, 0, 1)
+    m_ = np.where(m_ > 0.35, m_, 0)
+    HLM[k_] = m_.astype(np.float32)
 def classes(name, p):
     proj, _, _, c = views[name]; q, _ = proj(p); H, W = c.shape
     ins = (q[:, 0] >= 0) & (q[:, 0] < W - 1) & (q[:, 1] >= 0) & (q[:, 1] < H - 1)
@@ -63,7 +76,7 @@ def hair_col(p, o):
         if name == 'side': mirror = q_[:, 0] < 0; q_[mirror, 0] *= -1; oq[mirror, 0] *= -1
         cc, ins, q = classes(name, q_)
         f = np.clip(oq @ np.asarray(vd, float), 0, 1)
-        w = f ** 3 * ins * (cc == 1) * np.where(mirror, 0.4, 1.0) * (0.7 if name == 'side' else 1.0)
+        w = f ** 3 * ins * (cc == 1) * bake.sample(HLM[name], q[:, 0] - 0.5, q[:, 1] - 0.5) * np.where(mirror, 0.4, 1.0) * (0.7 if name == 'side' else 1.0)
         if name == 'face': w = w * 4.0 * (p[:, 1] > eye_y - 15)
         acc += w[:, None] * bake.sample(blur[name], q[:, 0] - 0.5, q[:, 1] - 0.5); w_ += w
     return acc / np.maximum(w_, 1e-6)[:, None], w_
