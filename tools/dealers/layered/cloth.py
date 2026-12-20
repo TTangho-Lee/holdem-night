@@ -34,7 +34,7 @@ for _sg in (1, -1):
     _c = np.where(_band & (Va[:, 0] * _sg > 3.5) & (Va[:, 0] * _sg < 12) & (Va[:, 1] < R.bind['Bip01_Spine2'][1, 3] - 2))[0]
     if not len(_c): continue
     _nip = Va[_c[np.argmax(Va[_c, 2] + 2.0 * _pro[_c])]]; print('젖꼭지 자리', _nip.round(1))
-    _w = np.clip(1 - np.linalg.norm(Va - _nip, axis=1) / float(cfg.get('nip_r', 4.0)), 0, 1) * _inT
+    _w = np.clip(1 - np.linalg.norm(Va - _nip, axis=1) / float(cfg.get('nip_r', 6.5)), 0, 1) * _inT
     for _ in range(int(cfg.get('nip_it', 80))): Va = Va + (_w * 0.6)[:, None] * (_MA @ Va - Va)
 np.save(f'{D}/nipfix.npy', (Va - Va0_).astype(np.float32))  # 보이는 몸에도 같은 평활 (옷 가장자리 위로 젖꼭지가 튀어나오지 않게, pack.py)
 cloth = (lab == 4) | ((lab == 5) & (footw > 0.3))
@@ -82,6 +82,7 @@ fv = cloth.astype(float)
 M_ = sp.diags(1 / np.maximum(np.asarray(A.sum(1)).ravel(), 1)) @ A
 for _ in range(int(cfg.get('smooth_edge', 10))): fv = 0.5 * fv + 0.5 * (M_ @ fv)
 fv[handw > 0.3] = 0; fv[wh > 0.3] = 0
+if cfg.get('top_max_y'): fv = np.minimum(fv, np.clip((cfg['top_max_y'] - Va[:, 1]) / 1.0 + 0.5, 0, 1))  # 목 옆으로 올라가는 옷 자락 자름
 if cfg['lower'] == 'skirt': fv = np.minimum(fv, np.clip((Va[:, 1] - (split - 1.5)) / 1.0 + 0.5, 0, 1))
 ISO = 0.5
 selT = np.where((fv[T] >= ISO).any(1) & inb[T].all(1))[0]
@@ -294,5 +295,14 @@ _tk = cloth & ~inner; _tk = _tk | (cloth & ((A @ _tk.astype(float)) > 0))
 _tw = np.zeros(NV); _tw[_tk] = 1.0
 for _ in range(3): _tw = np.maximum(_tw, 0.5 * (_MA @ _tw)) * cloth  # 덮인 쪽으로만 부드럽게
 _sh = np.minimum(((Vs_ - Va) * N).sum(1), 0) * cloth  # 옷 충돌에 쓴 가슴 평활 몸이 안으로 들어간 만큼 보이는 몸도 (옷 밖으로 몸이 비치지 않게)
-np.save(f'{D}/nipfix.npy', ((Va - Va0_) + N * (_sh - _tw * float(cfg.get('tuck', 0.7)))[:, None]).astype(np.float32))
+_Vf = Va + N * (_sh - _tw * float(cfg.get('tuck', 0.7)))[:, None]
+# 마지막 보장: 옷에 덮인 몸 점이 옷 겉면보다 바깥(또는 0.3cm 안)이면 옷 안쪽 0.3cm 로 밀어 넣음 (젖꼭지 등이 옷을 뚫지 않게)
+_cv = np.where(cloth & np.isin(np.arange(NV), np.unique(T)))[0]
+_cmf = trimesh.Trimesh(TOP_P, TOP_I, process=False)
+_or = _Vf[_cv] + N[_cv] * 3.0; _lc, _rc, _ = _cmf.ray.intersects_location(_or, -N[_cv], multiple_hits=False)
+_d = ((_lc - _Vf[_cv][_rc]) * N[_cv][_rc]).sum(1)  # 옷이 몸 점보다 바깥으로 얼마나
+_pz = _rc[(_d < 0.3) & (_d > -3.0)]
+_Vf[_cv[_pz]] -= N[_cv[_pz]] * (0.3 - _d[(_d < 0.3) & (_d > -3.0)])[:, None]
+print('옷 밖으로 나온 몸 점 밀어 넣음', len(_pz))
+np.save(f'{D}/nipfix.npy', (_Vf - Va0_).astype(np.float32))
 print('숨길 몸 삼각형', hide.sum())
