@@ -20,6 +20,16 @@ NV = len(V0); N = gl.vnormals(Va, T)
 def bw(pred): m = np.array([pred(x) for x in names], float); return (sw * m[si]).sum(1)
 handw = bw(lambda x: 'Hand' in x or 'Finger' in x); footw = bw(lambda x: 'Foot' in x or 'Toe' in x); armw = bw(lambda x: 'Arm' in x or 'Forearm' in x)
 cov = np.load(f'{D}/cover.npz'); lab = cov['prob'].argmax(1)
+# 목 아래 몸에서 머리카락(1)으로 덮여 사진에 안 보인 점: 이웃(피부/옷/장신구)에서 퍼뜨림 (긴 머리에 가린 등·어깨가 맨살로 남던 것)
+_L0, _A0 = common.laplacian(T, NV)
+_hid = (lab == 1) & (Va[:, 1] < R.bind['Bip01_Neck'][1, 3] - 2)
+print('머리에 가린 몸 점', _hid.sum())
+for _ in range(200):
+    if not _hid.any(): break
+    _oh = np.zeros((NV, 6)); _oh[np.arange(NV), lab] = 1; _oh[_hid] = 0; _oh[:, :2] = 0
+    _nb = _A0 @ _oh; _ok = _hid & (_nb.sum(1) > 0)
+    if not _ok.any(): break
+    lab[_ok] = _nb[_ok].argmax(1); _hid &= ~_ok
 # ---- 옷 덮임 정리
 L, A = common.laplacian(T, NV)
 # 옷을 입힐 때는 젖꼭지 둘레(반지름 4cm)를 매끈하게 편 몸을 씀 (옷 밑 몸은 숨겨지므로 보이는 몸은 그대로)
@@ -333,7 +343,8 @@ _cmf = trimesh.Trimesh(TOP_P, TOP_I, process=False)
 _cpp, _dd, _tt = trimesh.proximity.closest_point(_cmf, _Vf[_cv]); _fn = _cmf.face_normals[_tt]
 _sg = ((_Vf[_cv] - _cpp) * _fn).sum(1)  # 옷 겉면 기준 몸 점 위치 (+ 는 옷 밖)
 _lat = np.linalg.norm((_Vf[_cv] - _cpp) - _sg[:, None] * _fn, axis=1)  # 옷 가장자리 옆(덮이지 않은 곳)은 빼려고: 법선 방향으로 바로 위·아래인 점만
-_pz = np.where((_dd < 3.0) & (_sg > -0.3) & (_lat < 0.15))[0]
+_Nf = gl.vnormals(_Vf, T)[_cv]; _al = (_Nf * _fn).sum(1)  # 몸 점 법선과 옷 면 법선이 같은 쪽일 때만 (목둘레 안쪽 접힘 면에 목 피부가 끌려 내려가 주름·검은 틈이 생겼음)
+_pz = np.where((_dd < 3.0) & (_sg > -0.3) & (_lat < 0.15) & (_al > 0.6) & (np.linalg.norm(_Vf[_cv] - (_cpp - _fn * 0.3), axis=1) < 1.5))[0]
 _Vf[_cv[_pz]] = _cpp[_pz] - _fn[_pz] * 0.3
 print('옷 밖으로 나온 몸 점 밀어 넣음', len(_pz))
 np.save(f'{D}/nipfix.npy', (_Vf - Va0_).astype(np.float32))

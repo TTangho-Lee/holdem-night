@@ -83,7 +83,7 @@ def sweep(phi):
 # ---- 카드 만들기: 겹마다 φ 를 엇갈려
 LFR = st.get('fill', [0.55, 0.78, 0.97]); OFF = st.get('offs', [0.25, 0.6, 0.95])
 CARDW = float(st.get('card_w', 3.0))
-card_paths, card_lay = [], []
+card_paths, card_lay, card_end = [], [], []
 for li in range(len(LFR)):
     r_mid = np.median(RR[len(rows) // 3]); dphi = np.degrees(CARDW * 0.7 / r_mid)
     phis = np.radians(np.arange(0, 360, dphi) + li * dphi / 3 + (n % 5))
@@ -98,7 +98,12 @@ for li in range(len(LFR)):
         for k_ in range(first, len(hs)):
             miss = 0 if hs[k_] else miss + 1
             if miss * STEP > 1.5: cut = k_ - int(1.5 / STEP); break
-        path = list(sp[first:cut])
+        path = list(sp[first:cut]); end_sc = cut < len(hs)
+        if end_sc and len(path) >= 3:
+            # 이마·관자 머리선에서 끝나는 카드: 끝 3cm 를 두피 쪽(0.15cm)으로 내려 붙임 (머리선에 카드 끝이 떠서 앞머리처럼 보이던 것)
+            pa = np.array(path); dh = (pa - cdome) / np.linalg.norm(pa - cdome, axis=1, keepdims=True)
+            wr = np.clip((np.arange(len(pa)) - (len(pa) - 1 - 3.0 / STEP)) / (3.0 / STEP), 0, 1); wr = wr * wr * (3 - 2 * wr)
+            path = list(pa - dh * ((OFF[li] - 0.15) * wr)[:, None])
         if cut == len(hs):
             # 안내 면 줄기
             j = int(round(np.degrees(phi) / DPHI)) % NP; jf = float(j); gapc = 0; col_ = []
@@ -130,7 +135,7 @@ for li in range(len(LFR)):
         seg = np.linalg.norm(np.diff(path, axis=0), axis=1); s_ = np.concatenate([[0], np.cumsum(seg)])
         ss = np.arange(0, s_[-1], STEP)
         path = np.stack([np.interp(ss, s_, path[:, k_]) for k_ in range(3)], 1)
-        card_paths.append(path); card_lay.append(li)
+        card_paths.append(path); card_lay.append(li); card_end.append(end_sc)
 # 외톨이 가닥 끝 자르기: 어깨 아래에서 다른 카드가 3cm 안에 둘 미만이면 거기서 끝
 allp = np.concatenate(card_paths); cid = np.concatenate([np.full(len(p), i) for i, p in enumerate(card_paths)])
 tr_ = cKDTree(allp); sh_cut = R.bind['Bip01_L_UpperArm'][1, 3] + 2
@@ -198,11 +203,12 @@ for ci, i in enumerate(cards):
     # 가닥 무늬
     ns = int(st.get('strands', 22)); sx_ = rng2.random(ns) * PXW; swd = 0.5 + rng2.random(ns) * 0.8; sb = 0.7 + rng2.random(ns) * 0.6
     tip = hpx * (1 - rng2.random(ns) * 0.22 * min(1, 40 / max(1, L * STEP)) - 0.01)
+    if card_end[i]: tip = hpx - 1 - rng2.random(ns) * 0.35 * PXCM  # 머리선 끝: 가닥 끝이 들쭉날쭉하지 않게 거의 같은 길이
     yy = np.arange(hpx)[:, None]; xx = np.arange(PXW)[None, :] + 0.5
     al = np.zeros((hpx, PXW)); br = np.zeros((hpx, PXW))
     for k_ in range(ns):
         prof = np.exp(-((xx - sx_[k_]) / swd[k_]) ** 2)
-        taper = np.clip((tip[k_] - yy) / (0.12 * hpx + 4), 0, 1)
+        taper = np.clip((tip[k_] - yy) / ((0.5 * PXCM + 2) if card_end[i] else (0.12 * hpx + 4)), 0, 1)
         a = prof * taper; al = np.maximum(al, a); br = np.where(a >= al, sb[k_], br)
     edge = np.clip(1.6 - np.abs(xx / PXW * 2 - 1) * 1.6, 0, 1)  # 카드 옆 가장자리는 옅게
     base = np.clip((tip.max() - yy) / (0.3 * hpx + 4), 0, 1) * float(st.get('fill_a', 0.55)) * edge
@@ -229,7 +235,15 @@ atlas[..., :3][~known_all] = mean_col
 # ---- 두피 덮개 (머리 겉면 + 0.15cm, 사진에서 머리카락 자리)
 headT = T[(wh[T] > 0.5).all(1)]
 vsc = np.zeros(len(Va), bool); vsc[hv[scalp]] = True
-capT = headT[vsc[headT].sum(1) >= 2]
+# 두피 판정을 머리 겉면에서 부드럽게 (삼각형 계단 모양 머리선 → 둥근 선), 덮개 삼각형은 조금 넓게 잡고 경계는 텍스처 알파로
+import scipy.sparse as _sp
+_hv = np.unique(headT); _e = np.concatenate([headT[:, [0, 1]], headT[:, [1, 2]], headT[:, [2, 0]]])
+_A = _sp.coo_matrix((np.ones(len(_e) * 2), (np.concatenate([_e[:, 0], _e[:, 1]]), np.concatenate([_e[:, 1], _e[:, 0]]))), shape=(len(Va), len(Va))).tocsr()
+_A.data[:] = 1; _deg = np.maximum(np.asarray(_A.sum(1)).ravel(), 1)
+scs = vsc.astype(float)
+for _ in range(int(st.get('cap_smooth', 5))): scs = 0.5 * scs + 0.5 * (_A @ scs) / _deg
+scs[Va[:, 1] > top_y - 3] = 1.0
+capT = headT[(scs[headT] > 0.2).any(1)]
 cv_ = np.unique(capT); remap = -np.ones(len(Va), int); remap[cv_] = np.arange(len(cv_))
 Pc = Va[cv_] + HN[cv_] * 0.15; Ic = remap[capT]
 cdome = np.array([0, eye_y - 2, cz])
@@ -246,7 +260,10 @@ ccol = cv2.resize(bake.fill(ccol.reshape(CS, CS, 3), (cw > 1e-4).reshape(CS, CS)
 noise = cv2.GaussianBlur(rng2.random((CAPW, CAPW)).astype(np.float32), (0, 0), sigmaX=0.6, sigmaY=4)
 noise = (noise - noise.mean()) / (noise.std() + 1e-6)
 atlas[:CAPW, TW - CAPW:, :3] = ccol * np.clip(0.68 + 0.16 * noise, 0.4, 0.95)[..., None]
-atlas[:CAPW, TW - CAPW:, 3] = 255
+_ht = cKDTree(Va[_hv]); _dq, _iq = _ht.query(pcap, k=4); _wq = 1 / np.maximum(_dq, 1e-3)
+_sa = (scs[_hv][_iq] * _wq).sum(1) / _wq.sum(1); _sa[np.setdiff1d(np.arange(len(dirs)), ri)] = 0
+_sa = cv2.resize(_sa.reshape(CS, CS).astype(np.float32), (CAPW, CAPW), interpolation=cv2.INTER_LINEAR)
+atlas[:CAPW, TW - CAPW:, 3] = np.clip((_sa - 0.3) / 0.25, 0, 1) * 255
 cv2.imwrite(f'{D}/tex_hair.png', np.clip(atlas, 0, 255).astype(np.uint8))
 Pall = np.concatenate(Vs + [Pc]); UVall = np.concatenate(UVs + [UVc]); Iall = np.concatenate(Is + [Ic + nv]); Lall = np.concatenate(Ls + [np.zeros(len(Pc), int)])
 print('머리 점', len(Pall), '삼각형', len(Iall))

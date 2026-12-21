@@ -63,7 +63,9 @@ for it in range(4):
             yy, xx = int(round(y + ny * (off - 2))), int(round(x + nx * (off - 2)))
             c = cls[np.clip(yy, 0, H - 1), np.clip(xx, 0, W - 1)]
             skin = c in (2, 3)
-            if not skin: continue  # 옷·신발: 맨몸은 맞추지 않음 (옷 만들 때 옷 쪽에서 맞춤)
+            if not skin: continue
+            if V[vv, 1] > R.bind['Bip01_Neck'][1, 3] - 4 and c != 2: continue
+            if V[vv, 1] > R.bind['Bip01_Neck'][1, 3]: continue  # 목 위쪽(턱 밑)은 맞추지 않고 머리와 목 아래 사이를 부드럽게 이음 (턱 밑 턱짐 방지)  # 목 점은 목 피부(2)에만: 턱·귀(얼굴 3) 윤곽에 끌려 목 앞·옆이 튀어나와 날개처럼 보였음  # 옷·신발: 맨몸은 맞추지 않음 (옷 만들 때 옷 쪽에서 맞춤)
             off = float(np.clip(off, -2.5 * cam.s, 2.5 * cam.s))
             dpx = np.array([nx * off, ny * off])
             dm = (dpx[0] * cam.r - dpx[1] * cam.u) / cam.s  # 자세 좌표 cm

@@ -1,7 +1,7 @@
 # 피부 텍스처: 머리 부위 = 얼굴 사진 투영(얼굴·두피의 머리카락 색) + 전신 사진은 머리카락 칸만(두피 색), 나머지는 피부색
 #              몸 부위 = 얼굴 사진 볼 색을 고른 피부색 (낮은 해상도 전신 사진의 얼룩·조명 대신), 목 이음새는 머리 텍스처 색에서 이어짐
 # python3 skintex.py <n> → d<n>/tex_head.png, d<n>/tex_body.png, d<n>/parts.npz, d<n>/skin.json
-import sys, json, numpy as np, cv2
+import sys, os, json, numpy as np, cv2
 from scipy.spatial import cKDTree
 sys.path.insert(0, '/home/user/ly')
 import mhbody, parts, bake, photocam, common, gl
@@ -38,10 +38,23 @@ em = np.zeros(face_cls.shape, np.uint8)
 for ids in (EYE_L, EYE_R): cv2.fillPoly(em, [poly(ids)], 255)
 em = cv2.erode(em, np.ones((3, 3), np.uint8))  # 가장자리(속눈썹 선)는 남김
 face_img = cv2.inpaint(face_img, em, 9, cv2.INPAINT_TELEA)
-views = [bake.View('face', face_proj, fdir, face_img, face_cls, [1, 2, 3], weight=8.0, power=1.0, erode=6)]
-for v in ('front', 'side', 'back'):
+HAIR_IN_HEAD = bool(json.load(open(f'{D}/style.json')).get('hair_in_head', False)) if os.path.exists(f'{D}/style.json') else False
+# 머리 텍스처에는 피부만 (머리카락 칸을 구우면 귀 앞·목덜미에 머리 얼룩이 남음. 두피는 머리카락 덮개가 가림)
+views = [bake.View('face', face_proj, fdir, face_img, face_cls, [1, 2, 3] if HAIR_IN_HEAD else [2, 3], weight=8.0, power=1.0, erode=6)]
+for v in (('front', 'side', 'back') if HAIR_IN_HEAD else ()):  # 몸 사진은 얼굴 사진과 밝기가 달라 볼에 경계가 생김: 얼굴 사진만 쓰고 나머지는 부드럽게 채움
     pc = photocam.PhotoCam(n, v)
-    views.append(bake.View(v, pc.proj, pc.vdir, cv2.imread(f'{IN}/{v}.png'), cv2.imread(f'{IN}/{v}_cls.png', 0), [1], weight=0.5, power=2.0, erode=2))
+    views.append(bake.View(v, pc.proj, pc.vdir, cv2.imread(f'{IN}/{v}.png'), cv2.imread(f'{IN}/{v}_cls.png', 0), [1] if HAIR_IN_HEAD else [2, 3], weight=0.5, power=2.0, erode=2))
+if not HAIR_IN_HEAD:
+    # 피부 칸이라도 피부색과 먼 픽셀(머리카락 끝·비녀 등 구분이 번진 곳)은 굽지 않음
+    _sl = cv2.cvtColor(np.uint8([[np.clip(skin_col, 0, 255)]]), cv2.COLOR_BGR2LAB)[0, 0].astype(np.float32)
+    for _v in views:
+        _lb = cv2.cvtColor(_v.img, cv2.COLOR_BGR2LAB).astype(np.float32)
+        _ab = np.linalg.norm(_lb[..., 1:] - _sl[1:], axis=-1); _ok = (_ab < 16) & (_lb[..., 0] > _sl[0] - 55)
+        _ok = cv2.erode(_ok.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        if _v.name == 'face':  # 얼굴 안(눈·눈썹·입술)은 색과 상관없이 그대로
+            _fh = np.zeros(_ok.shape, np.uint8); cv2.fillPoly(_fh, [cv2.convexHull(np.stack([Lm[:, 0], -Lm[:, 1]], 1).astype(np.int32))], 1)
+            _ok |= cv2.erode(_fh, np.ones((9, 9), np.uint8)) > 0
+        _v.okmask = _v.okmask * _ok.astype(np.float32)
 vi, uv, I = mhbody.split_uv(V0, T, TT, VT, head); UV = remap(uv)
 col, w, cov = bake.bake(views, Pp[vi], I, UV, 2048, match=False)
 known = w > 1e-6
