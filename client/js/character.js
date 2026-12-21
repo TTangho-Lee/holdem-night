@@ -213,6 +213,15 @@ export class Character {
         const rim = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.035, 8, 20), mat('#f4f1ea', 1)); rim.rotation.x = Math.PI / 2;
         const pom = new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 8), mat('#f4f1ea', 1)); pom.position.y = 0.24;
         g.add(cone, rim, pom); this.headParts.add(g);
+      } else if (look.hat === 'bunny') { // 빨간 토끼 머리띠 (1번 딜러, 낮은 화질)
+        const g = new THREE.Group(); g.position.set(0, 0.13, 0.01);
+        const red = mat('#b3121c', 0.6);
+        g.add(new THREE.Mesh(new THREE.TorusGeometry(0.158, 0.012, 6, 24, Math.PI), red)); // 귀에서 귀로 정수리를 넘는 띠
+        for (const sx of [-1, 1]) {
+          const ear = new THREE.Mesh(new THREE.SphereGeometry(0.5, 12, 10), red);
+          ear.scale.set(0.05, 0.17, 0.024); ear.position.set(sx * 0.075, 0.21, 0); ear.rotation.z = -sx * 0.35; g.add(ear);
+        }
+        this.headParts.add(g);
       } else if (look.hat === 'beret') {
         const b = new THREE.Mesh(new THREE.SphereGeometry(0.17, 20, 10), mat('#c4141f', 0.95));
         b.scale.set(1.05, 0.38, 1.05); b.position.set(0.02, 0.29, -0.01); b.rotation.z = -0.2; this.headParts.add(b);
