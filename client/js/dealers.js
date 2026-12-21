@@ -74,11 +74,13 @@ export function loadDealerAssets(id) {
 
 // 실사풍 몸 (화질 높음에서만, 휴대폰 포함, dealer.json의 real 폴더가 있는 딜러): MakeHuman 기본 몸(CC0)을 Rocketbox 뼈에 맞춰 얹은 촘촘한 메시 + 그 몸에 옮겨 그린 사진 텍스처
 // 위치는 Rocketbox 바인드 자세 좌표(cm)라 원래 모델의 뼈 역행렬을 그대로 씀. 얼굴 근육 뼈(입·눈꺼풀·눈썹)도 같이 묶여 웃음·깜빡임이 따라감
-const REAL = QUALITY === 'mid'; // 휴대폰도 화질 높음이면 사진 딜러 (옷감 지도·세부 지도는 안 받고 가벼운 재질)
+const REAL = true; // 화질 높음·낮음, PC·휴대폰 모두 사진 딜러. 낮음: 작은 텍스처(skin_s.jpg, hair_s.png)·가벼운 재질 / 휴대폰: 옷감·세부 지도 없이 가벼운 재질
+const LITE = small || isMobile;
+const texS = (u, n) => (small ? texture(u + n.replace(/\.(\w+)$/, '_s.$1')).catch(() => texture(u + n)) : texture(u + n));
 function loadReal(u) {
-  return fetch(u + 'body.json').then(r => r.json()).then(j => Promise.all([j, fetch(u + 'body.bin').then(r => { if (!r.ok) throw new Error('body.bin ' + r.status); return r.arrayBuffer(); }), texture(u + 'skin.jpg'),
-    j.mat && !isMobile ? texture(u + j.mat, false).catch(e => { console.warn('fabric map', e); return null; }) : null,
-    j.det && !isMobile ? texture(u + j.det, false).catch(e => { console.warn('detail map', e); return null; }) : null]))
+  return fetch(u + 'body.json').then(r => r.json()).then(j => Promise.all([j, fetch(u + 'body.bin').then(r => { if (!r.ok) throw new Error('body.bin ' + r.status); return r.arrayBuffer(); }), texS(u, 'skin.jpg'),
+    j.mat && !LITE ? texture(u + j.mat, false).catch(e => { console.warn('fabric map', e); return null; }) : null,
+    j.det && !LITE ? texture(u + j.det, false).catch(e => { console.warn('detail map', e); return null; }) : null]))
     .then(([j, buf, skin, fab, det]) => {
       const at = (k, T) => { const [o, n] = j.layout[k]; return new T(buf, o, n / T.BYTES_PER_ELEMENT); };
       const g = new THREE.BufferGeometry();
@@ -93,7 +95,7 @@ function loadReal(u) {
 }
 // 실사 딜러 전용 머리카락 (real/hair.json·hair.bin·hair.png): 실사 몸과 같은 뼈·바인드 좌표에 붙인 카드 메시. 있으면 원래 머리카락 묶음·머리 덩어리 껍데기를 대신함
 function loadRealHair(u, j) {
-  return Promise.all([fetch(u + j.bin).then(r => { if (!r.ok) throw new Error('hair.bin ' + r.status); return r.arrayBuffer(); }), texture(u + j.tex)]).then(([buf, tex]) => {
+  return Promise.all([fetch(u + j.bin).then(r => { if (!r.ok) throw new Error('hair.bin ' + r.status); return r.arrayBuffer(); }), texS(u, j.tex)]).then(([buf, tex]) => {
     const at = (k, T) => { const [o, n] = j.layout[k]; return new T(buf, o, n / T.BYTES_PER_ELEMENT); };
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(at('pos', Float32Array), 3));
@@ -107,7 +109,7 @@ function loadRealHair(u, j) {
 }
 // 실사풍 피부: 빛이 살짝 속으로 번지는 느낌(그림자 쪽 경계를 붉게 감쌈)과 피부 결 광택. fab(옷감 지도)이 있으면 옷 칸은 옷감마다 다른 재질
 function realSkin(map, fab, g, det) {
-  if (isMobile) return new THREE.MeshStandardMaterial({ map, roughness: 0.6, metalness: 0 }); // 휴대폰: 셰이더를 가볍게
+  if (LITE) return new THREE.MeshStandardMaterial({ map, roughness: 0.6, metalness: 0 }); // 휴대폰·화질 낮음: 셰이더를 가볍게
   const m = new THREE.MeshPhysicalMaterial({ map, roughness: 0.52, metalness: 0, specularIntensity: 0.35, sheen: fab ? 1 : 0.25, sheenRoughness: 0.55, sheenColor: '#ffd8c8',
     ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.35 } : {}) });
   m.onBeforeCompile = sh => {
