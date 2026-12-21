@@ -5,3 +5,6 @@ home-server/config.json
 home-server/data/
 home-server/지금-주소.txt
 /dealer-faces/
+/Claude outputs/
+/gemini*/
+Gemini_Generated_Image_*
