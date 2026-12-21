@@ -8,7 +8,7 @@ import { loadAvatar, AvatarBody, PLAYER_AVATARS, DEALER_AVATAR, avatarsEnabled, 
 import { AVATAR_LOOKS } from './makechar-core.js';
 import { DEALER_COUNT, loadDealerAssets, dressDealer, setDealerEnvironment } from './dealers.js';
 import { PostFX, AutoTier, FX_TIERS, initialTier, backroomEnvironment, softEnvironment } from './graphics.js';
-const DEALER_NECK = { 1: [0.661, 1.05], 2: [0.59, 1.05], 3: [0.583, 1.05], 4: [0.672, 1.05], 5: [0.56, 1.05], 6: [0.735, 1.05], 7: [0.726, 1.05], 8: [0.614, 1.05], 9: [0.578, 1.05], 10: [0.73, 1.05] }; // 사진 딜러 번호: [목 비율, 머리 크기]
+const DEALER_NECK = { 1: [0.397, 1.05], 2: [0.59, 1.05], 3: [0.583, 1.05], 4: [0.672, 1.05], 5: [0.56, 1.05], 6: [0.735, 1.05], 7: [0.726, 1.05], 8: [0.614, 1.05], 9: [0.578, 1.05], 10: [0.73, 1.05] }; // 사진 딜러 번호: [목 비율, 머리 크기]
 
 const softKnee = x => x - 0.04 * (1 - Math.exp(-x / 0.04)); // 0에서 기울기 0으로 시작해 점점 x-0.04에 가까워짐
 const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
