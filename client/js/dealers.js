@@ -65,10 +65,8 @@ export function loadDealerAssets(id) {
       meta.skirt ? texture(dir(id) + `skirt${s}.jpg`) : null, meta.hat ? texture(dir(id) + `hat${s}.jpg`) : null,
       headMorph(id, hu), loadHair(meta.hairFrom).catch(() => null), skinMaps(),
       meta.trim && QUALITY === 'mid' ? texture(dir(id) + 'trim.png', false).then(pixels).catch(() => null) : null]);
-    const layers = REAL && meta.layers ? await loadLayers(dir(id) + meta.layers).catch(e => { console.warn('layered dealer', e); return null; }) : null;
-    if (layers && meta.handTint) layers.handTex = await texture(`avatars/${DEALER_BASE}/body_color.jpg`).catch(() => null); // 원래 모델 손 피부 (옷 칠 없는 원본)
-    const real = !layers && REAL && meta.real ? await loadReal(dir(id) + meta.real).catch(e => { console.warn('real dealer', e); return null; }) : null;
-    return { src, meta, tex: { body, head, hair, skirt, hat, ...skin }, morph, hairMesh, trim, real, layers };
+    const real = REAL && meta.real ? await loadReal(dir(id) + meta.real).catch(e => { console.warn('real dealer', e); return null; }) : null;
+    return { src, meta, tex: { body, head, hair, skirt, hat, ...skin }, morph, hairMesh, trim, real };
   });
   texCache[id].catch(() => { delete texCache[id]; });
   return texCache[id];
@@ -92,76 +90,6 @@ function loadReal(u) {
       g.setIndex(new THREE.BufferAttribute(at('ind', Uint32Array), 1));
       return { g, bones: j.bones, skin, fab, det, keep: new Set(j.keep || []) };
     });
-}
-// 겹친 실사 딜러 (dealer.json "layers": 폴더): 맨몸(머리·몸) 위에 머리카락과 옷을 따로 얹은 메시들. tools/dealers/layered 가 사진으로 만듦
-// layers.json: { layers: [{ name, kind: skin|cloth|hair, bin, map, layout, fabric?, clip?, dark? }], bones, eye }
-function geomFrom(j, buf) {
-  const at = (k, T) => { const [o, n] = j.layout[k]; return new T(buf, o, n / T.BYTES_PER_ELEMENT); };
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(at('pos', Float32Array), 3));
-  g.setAttribute('normal', new THREE.BufferAttribute(at('nrm', Float32Array), 3));
-  g.setAttribute('uv', new THREE.BufferAttribute(at('uv', Float32Array), 2));
-  g.setAttribute('skinWeight', new THREE.BufferAttribute(at('sw', Float32Array), 4));
-  g.setAttribute('skinIndex', new THREE.BufferAttribute(at('si', Uint16Array), 4));
-  g.setIndex(new THREE.BufferAttribute(at('ind', Uint32Array), 1));
-  return g;
-}
-function loadLayers(u) {
-  return fetch(u + 'layers.json').then(r => { if (!r.ok) throw new Error('layers.json ' + r.status); return r.json(); }).then(async j => {
-    const maps = {};
-    for (const l of j.layers) maps[l.map] ||= texture(u + l.map);
-    const parts = await Promise.all(j.layers.map(l => fetch(u + l.bin).then(r => { if (!r.ok) throw new Error(l.bin + ' ' + r.status); return r.arrayBuffer(); })
-      .then(async buf => ({ ...l, g: geomFrom(l, buf), map: await maps[l.map] }))));
-    const eye = j.eye ? await texture(u + j.eye).catch(() => null) : null;
-    return { parts, bones: j.bones, eye };
-  });
-}
-// 머리카락: 알파로 자른 가닥 끝, 앞·뒤 면 다 그림(뒷면·안쪽 겹은 어둡게), 머리 결 방향(세로)으로 늘어난 약한 광택
-function hairMat(map, dark, cap = false) {
-  const m = isMobile ? new THREE.MeshStandardMaterial({ map, roughness: 0.6, metalness: 0, alphaTest: 0.5, side: THREE.DoubleSide })
-    : new THREE.MeshPhysicalMaterial({ map, roughness: 0.48, metalness: 0, alphaTest: 0.5, alphaToCoverage: true, side: THREE.DoubleSide, specularIntensity: 0.5,
-      sheen: 0.4, sheenRoughness: 0.5, sheenColor: '#806a5a', ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.25 } : {}) });
-  m.color.setScalar(dark ?? 1);
-  m.onBeforeCompile = sh => {
-    sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
-      if (!gl_FrontFacing) diffuseColor.rgb *= 0.55;`);
-    // 겹친 머리 아틀라스 오른쪽 위 칸은 두피 덮개: 매끈한 공처럼 번들거리지 않게 거칠게
-    if (cap) sh.fragmentShader = sh.fragmentShader.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-      if (vMapUv.x > 0.75 && vMapUv.y > 0.75) roughnessFactor = 0.95;`);
-  };
-  m.customProgramCacheKey = () => 'dealerHair' + (isMobile ? 'M' : '') + (cap ? 'C' : '');
-  return m;
-}
-function layeredBody(base, L, meta, body) {
-  const byName = {}; base.skeleton.bones.forEach((b, i) => { byName[b.name] = i; });
-  const idx = L.bones.map(n => byName[n] ?? byName.Bip01_Head);
-  const skel = new THREE.Skeleton(idx.map(i => base.skeleton.bones[i]), idx.map(i => base.skeleton.boneInverses[i].clone()));
-  const out = [];
-  for (const p of L.parts) {
-    let mat;
-    if (p.kind === 'hair') mat = rim(hairMat(p.map, p.dark, true), 1.25);
-    else if (p.kind === 'cloth') {
-      mat = QUALITY === 'mid' && !isMobile ? new THREE.MeshPhysicalMaterial({ map: p.map, roughness: 0.8, metalness: 0, side: THREE.DoubleSide, ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.32 } : {}) })
-        : new THREE.MeshStandardMaterial({ map: p.map, roughness: 0.8, metalness: 0, side: THREE.DoubleSide });
-      if (p.fabric && mat.isMeshPhysicalMaterial) fabric(mat, p.fabric, p.g);
-      mat.onBeforeCompile = (prev => (sh, r) => { // 옷 안쪽(뒷면)은 그늘
-        if (prev && prev !== THREE.Material.prototype.onBeforeCompile) prev(sh, r);
-        sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n if (!gl_FrontFacing) diffuseColor.rgb *= 0.35;');
-      })(mat.onBeforeCompile);
-      const pk = mat.customProgramCacheKey?.bind(mat); mat.customProgramCacheKey = () => 'clothIn' + (pk ? pk() : '');
-      mat = rim(mat);
-    } else mat = rim(realSkin(p.map, null, p.g, null));
-    if (p.clip && body) {
-      const clip = body.skirtClip ||= { value: new THREE.Vector4(0, 0, 0, 99) };
-      clipUnderTable(mat, clip);
-    }
-    const m = new THREE.SkinnedMesh(p.g, mat);
-    m.bind(skel, new THREE.Matrix4());
-    m.castShadow = p.kind !== 'hair' || !isMobile; m.receiveShadow = true; m.frustumCulled = false;
-    if (p.clip && body) m.customDepthMaterial = clipUnderTable(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }), body.skirtClip);
-    out.push(m);
-  }
-  return out;
 }
 // 실사풍 피부: 빛이 살짝 속으로 번지는 느낌(그림자 쪽 경계를 붉게 감쌈)과 피부 결 광택. fab(옷감 지도)이 있으면 옷 칸은 옷감마다 다른 재질
 function realSkin(map, fab, g, det) {
@@ -288,54 +216,24 @@ function realBody(base, R) {
   return m;
 }
 // 원래 몸·얼굴은 숨기고 눈알·입안(이·혀)·머리카락 묶음과 머리 덩어리(긴 머리 모양 껍데기)만 남김
-function hideOldSkin(base, M, keep, noLids = false, eyeMat = null, handMat = null) { // noLids: 눈가 조각(원래 눈꺼풀)도 숨김 — 겹친 실사 몸은 자기 눈꺼풀이 있음
+function hideOldSkin(base, M, keep) {
   const hide = new THREE.MeshBasicMaterial({ visible: false }), mats = [base.material].flat();
   const g = base.geometry = base.geometry.clone(), seq = !g.index; // 인덱스 없는 원래 모델: 삼각형 번호 = 점 번호 / 3 (keep: 남길 긴 머리 덩어리 삼각형)
   if (!g.index) g.setIndex(Array.from({ length: g.attributes.position.count }, (_, i) => i));
   const ia = g.index.array, uv = g.attributes.uv, out = [];
   const inEye = (u, w) => { const du = u - 0.262, dv = 1 - w - 0.93; return du * du + dv * dv < 0.065 * 0.065; };
-  // 입안·눈 칸은 머리 쪽 뼈(머리·턱·혀·눈)에 붙은 점만: 같은 UV 칸이 등에도 있어서 그쪽 조각이 남아 보였음
-  const si0 = g.attributes.skinIndex, sw0 = g.attributes.skinWeight, bn = base.skeleton.bones.map(b => b.name);
-  const dom = v => { let k = 0, w = -1; for (let j = 0; j < 4; j++) { const x = sw0.getComponent(v, j); if (x > w) { w = x; k = si0.getComponent(v, j); } } return bn[k] || ''; };
-  const headish = v => /Head|Eye|Jaw|Tongue|Lip|Mouth|Nose|Cheek|Brow|Caninus|Masseter/.test(dom(v));
-  const eyeBall = v => /_?[LR]Eye$/.test(dom(v));
-  const eyeUV = (u, w) => u > 0.2 && u < 0.33 && w < 0.135;
-  const mouth = v => { const u = uv.getX(v), w = uv.getY(v); return headish(v) && !(noLids && eyeUV(u, w)) && ((u < 0.105 && w < 0.37) || (u < 0.3 && w < 0.185) || (!noLids && inEye(u, w))); };
+  const mouth = v => { const u = uv.getX(v), w = uv.getY(v); return (u < 0.105 && w < 0.37) || (u < 0.3 && w < 0.185) || inEye(u, w); };
   const groups = g.groups.length ? g.groups : [{ start: 0, count: ia.length, materialIndex: 0 }];
   const hi = mats.length; mats.push(hide);
-  const ei = eyeMat ? mats.push(eyeMat) - 1 : -1; // noLids: 원래 머리 재질 안의 눈알 조각을 따로 눈 재질로
-  const hiH = handMat ? mats.push(handMat) - 1 : -1, handish = v => /Hand|Finger/.test(dom(v)); // handMat: 원래 모델 손만 남김 (겹친 몸 손은 숨김)
   for (const gr of groups) {
     const mt = mats[gr.materialIndex];
-    if (mt === M.hair) { out.push(gr); continue; }
-    if (mt === M.eye) { // noLids: 눈 재질 칸에서도 눈알(눈 뼈에 붙은 점)만 남기고 원래 눈꺼풀 살은 숨김
-      if (!noLids) { out.push(gr); continue; }
-      const a = [], b = [];
-      for (let i = gr.start; i < gr.start + gr.count; i += 3) (eyeBall(ia[i]) && eyeBall(ia[i + 1]) && eyeBall(ia[i + 2]) ? a : b).push(ia[i], ia[i + 1], ia[i + 2]);
-      ia.set(a, gr.start); ia.set(b, gr.start + a.length);
-      if (a.length) out.push({ start: gr.start, count: a.length, materialIndex: gr.materialIndex });
-      if (b.length) out.push({ start: gr.start + a.length, count: b.length, materialIndex: hi });
-      continue;
-    }
-    if (mt !== M.head) {
-      if (hiH < 0 || mt !== M.body) { out.push({ ...gr, materialIndex: hi }); continue; }
-      const a = [], b = [];
-      for (let i = gr.start; i < gr.start + gr.count; i += 3) (handish(ia[i]) && handish(ia[i + 1]) && handish(ia[i + 2]) ? a : b).push(ia[i], ia[i + 1], ia[i + 2]);
-      ia.set(a, gr.start); ia.set(b, gr.start + a.length);
-      if (a.length) out.push({ start: gr.start, count: a.length, materialIndex: hiH });
-      if (b.length) out.push({ start: gr.start + a.length, count: b.length, materialIndex: hi });
-      continue;
-    }
-    const a = [], b = [], e = [];
-    for (let i = gr.start; i < gr.start + gr.count; i += 3) {
-      const tri = [ia[i], ia[i + 1], ia[i + 2]];
-      if (ei >= 0 && tri.every(eyeBall)) e.push(...tri);
-      else ((tri.every(mouth)) || (seq && keep.has(ia[i] / 3)) ? a : b).push(...tri);
-    }
-    ia.set(a, gr.start); ia.set(e, gr.start + a.length); ia.set(b, gr.start + a.length + e.length);
+    if (mt === M.eye || mt === M.hair) { out.push(gr); continue; }
+    if (mt !== M.head) { out.push({ ...gr, materialIndex: hi }); continue; }
+    const a = [], b = [];
+    for (let i = gr.start; i < gr.start + gr.count; i += 3) ((mouth(ia[i]) && mouth(ia[i + 1]) && mouth(ia[i + 2])) || (seq && keep.has(ia[i] / 3)) ? a : b).push(ia[i], ia[i + 1], ia[i + 2]);
+    ia.set(a, gr.start); ia.set(b, gr.start + a.length);
     if (a.length) out.push({ start: gr.start, count: a.length, materialIndex: gr.materialIndex });
-    if (e.length) out.push({ start: gr.start + a.length, count: e.length, materialIndex: ei });
-    if (b.length) out.push({ start: gr.start + a.length + e.length, count: b.length, materialIndex: hi });
+    if (b.length) out.push({ start: gr.start + a.length, count: b.length, materialIndex: hi });
   }
   g.clearGroups(); for (const x of out) g.addGroup(x.start, x.count, x.materialIndex);
   g.index.needsUpdate = true; base.material = mats;
@@ -575,24 +473,6 @@ export function dressDealer(body, assets) {
   if (!base) return body;
   smoothShoulders(base);
   if (M.eye) splitEyes(base, M.head, M.eye);
-  if (assets.layers) { // 겹친 실사 딜러: 원래 몸·머리카락은 눈알·입안만 남기고 숨김, 부위 메시들을 같은 뼈에 붙임
-    const hide = new THREE.MeshBasicMaterial({ visible: false });
-    const eyeMat = assets.layers.eye ? (M.eye ? Object.assign(M.eye, { map: assets.layers.eye }) : new THREE.MeshStandardMaterial({ map: assets.layers.eye, roughness: 0.3 })) : null;
-    if (eyeMat) eyeMat.needsUpdate = true;
-    const ht = assets.layers.handTex && assets.meta.handTint; // 원래 손(손가락이 또렷함)을 원본 피부 텍스처 × 겹친 몸 피부색 비율로
-    if (ht) { M.body.map = assets.layers.handTex; M.body.color.setRGB(...ht); M.body.needsUpdate = true; }
-    hideOldSkin(base, M, new Set(), true, eyeMat, ht ? M.body : null);
-    base.material = [base.material].flat().map(x => (x === M.hair ? hide : x));
-    const ms = layeredBody(base, assets.layers, assets.meta, body);
-    for (const m of ms) base.parent.add(m);
-    body.realMesh = ms[0]; body.layerMeshes = ms;
-    const eo = assets.meta.eyeOff; // 눈알을 새 눈꺼풀 구멍에 맞춤 (머리 뼈 기준 cm, tools/dealers/layered/eyefit.py)
-    if (eo) for (const S of ['L', 'R']) { // eo: 바인드(모델) 좌표의 옮길 양 → 부모 뼈 로컬로 바꿔 더함
-      const b = body.B?.[S + 'Eye'], sk = base.skeleton, ip = b ? sk.bones.indexOf(b.parent) : -1;
-      if (b && eo[S] && ip >= 0) b.position.add(new THREE.Vector3(...eo[S]).applyMatrix3(new THREE.Matrix3().setFromMatrix4(sk.boneInverses[ip])));
-    }
-    return body; // 치마·모자 껍데기, 기증 머리, 얼굴 모양 값은 쓰지 않음 (부위 메시에 다 들어 있음)
-  }
   if (assets.real) {
     // 실사 몸에서 원래 머리 재질은 머리 모양 껍데기·입안만 그림: 번들거리지 않게 광택을 줄이고, 머리카락 카드는 반투명 회색 테두리가 덜 보이게 더 잘라 냄
     if (M.head.isMeshPhysicalMaterial) Object.assign(M.head, { specularIntensity: 0.12, sheen: 0, envMapIntensity: 0.12 });

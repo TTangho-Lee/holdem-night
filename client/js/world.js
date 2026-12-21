@@ -978,7 +978,7 @@ export class World {
       if (id) { // 사진 딜러: 손을 6cm 몸 쪽에 두고, 팔이 거의 펴지면 몸을 더 숙여 팔꿈치가 굽은 채 닿게
         dressDealer(body, res);
         // 원본 사진과 맞춤: 목 길이(머리 뼈를 목뼈 쪽으로 당긴 비율)·머리 크기. 머리카락·귀·모자도 같은 뼈라 함께 바뀜 (tools/dealers/real/projbake.py NECKK·HEADS 와 같은 값)
-        const nk = res.meta?.neck || DEALER_NECK[id], hd = body.B?.Head;
+        const nk = DEALER_NECK[id], hd = body.B?.Head;
         if (nk && hd) { hd.position.multiplyScalar(nk[0]); hd.scale.setScalar(nk[1]); }
         d.rest.r.z -= 0.06; d.rest.l.z -= 0.06; d.rest.r.x = -0.09; d.rest.l.x = 0.07; // 두 손을 트레이 앞 가운데에 모음
         d.leanGain = 8; d.leanCap = 0.6; d.reachComfort = 0.85;

@@ -96,9 +96,6 @@ npm run app       # PC 앱 개발 실행
 - 파이썬: 3.12에 `numpy scipy pillow trimesh opencv-python`, 얼굴 점은 python3.11 + `mediapipe`(클라우드는 pip 최신판) + `opencv-python`. 리눅스에서는 `libegl1 libgles2` 필요.
 - 클라우드 작업 중에만 있던 몇몇 일회용 스크립트(1번 얼굴 손으로 칠하기 `paint1/paint.py`, 옷 색 바꾸기 `recolor.py`)는 컨테이너와 함께 사라져 저장소에 없습니다. 결과물(face-pack의 `head_celeb_painted*`)만 프로젝트 파일에 있습니다.
 
-### 6.5 겹친 실사 딜러 (2026-12-21)
-지금 PC 중간 이상 화질의 딜러 1~10번은 `client/js/dealers.js` 의 `loadLayers`/`layeredBody` 로 그리는 겹친 딜러입니다(dealer.json `"layers": "layers/"`). 만드는 도구는 `tools/dealers/layered/` (README 에 단계·옵션·확인 방법), 남은 문제와 다음 순서는 [PLAN.md](PLAN.md) 0절. 얼굴 묶음은 프로젝트 파일 `holdem-night/dealers-layered/face-pack` 이고 저장소에는 넣지 않습니다(사진에서 만든 텍스처·메시).
-
 ### 6.4 화면 찍는 도구 (`tools/dealers/`)
 - `motionshot.cjs`: 실제 게임을 띄워 시간을 멈추고(`W.step`) 딜러 교대·섞기·걷기를 찍음. `realshot.cjs`(실사풍 폴더)는 여기에 카메라 `OFFS`·`AT`, 자세 조정 `ADJ` 환경값을 더한 것.
 - `closeshot.cjs`: 얼굴·손·어깨 가까이. `neckshot.cjs`: 목·어깨. `diag.cjs`: 지금/재질/조명 비교, `FACES=`로 얼굴 폴더 바꿈. `gameshot.cjs`, `gameplay*.cjs`: 실제 플레이 화면. `prev.cjs`: 5방향 미리보기. `paintloop.cjs`: 얼굴 텍스처를 바꿔 가며 찍기.
