@@ -80,6 +80,10 @@ if cfg.get('arm_band'):  # 어깨 내린 옷의 팔 띠: 윗팔 뼈 축을 따�
 if cfg.get('fill_to_y'):  # 둥근 목(티셔츠 등): 몸통을 이 높이까지 옷으로 (앞은 2.5cm 낮게), 사진에서 목 피부로 잡혀 깊게 파인 목선이 되던 것
     _fy = float(cfg['fill_to_y']) - 2.5 * np.clip((Va[:, 2] - 2) / 4, 0, 1)
     cloth |= inb & (armw < 0.3) & (wh < 0.1) & (handw < 0.1) & (Va[:, 1] < _fy) & (Va[:, 1] > R.bind['Bip01_Spine1'][1, 3] - 10)
+if cfg.get('mirror'):  # 좌우 같은 옷(재킷 등): 사진에서 머리카락에 가려 한쪽 어깨가 빠진 것을 반대쪽으로 채움
+    from scipy.spatial import cKDTree as _KDm
+    _mi = _KDm(Va).query(Va * [-1, 1, 1])[1]
+    cloth = cloth | (cloth[_mi] & inb & (wh < 0.3) & (handw < 0.1))
 print('옷 점', cloth.sum())
 # ---- 윗옷: 부드럽게 한 "옷 확률" 0.5 등고선으로 몸 삼각형을 잘라 가장자리를 매끈하게
 split = cfg['split'] if cfg['lower'] == 'skirt' else -1e9
@@ -220,6 +224,14 @@ for v in ('front', 'side', 'back'):
     views.append(bake.View(v, pc.proj, pc.vdir, cv2.imread(f'{IN}/{v}.png'), cv2.imread(f'{IN}/{v}_cls.png', 0), [4, 5], weight=1.0, power=2.0, erode=2))
 col, w, cv_ = bake.bake(views, Pp_top, TOP_I, TOP_UV, 2048, match=False)
 kn = w > 1e-6
+if cfg.get('mirror'):  # 사진에서 못 본 텍셀(머리카락에 가린 어깨 등)은 좌우 반대 자리 텍셀 색으로
+    _pos, _nrm, _cov = bake.texel_map(Pp_top, TOP_I, TOP_UV, 2048)
+    from scipy.spatial import cKDTree as _KDt
+    _kn = kn & _cov; _un = (~kn) & _cov
+    if _kn.any() and _un.any():
+        _tr = _KDt(_pos[_kn]); _d, _j = _tr.query(_pos[_un] * [-1, 1, 1])
+        _ok = _d < 1.5; _ci = col[_kn][_j]; _tmp = col[_un]; _tmp[_ok] = _ci[_ok]; col[_un] = _tmp
+        _k2 = kn.copy(); _uu = np.where(_un.ravel())[0]; _k2.ravel()[_uu[_ok]] = True; kn = _k2
 tex_top = np.where(kn[..., None], col, bake.fill(col, kn))
 cv2.imwrite(f'{D}/tex_top.png', np.clip(tex_top, 0, 255).astype(np.uint8))
 np.savez(f'{D}/cloth_top.npz', P=TOP_P, UV=TOP_UV, I=TOP_I, si=TOP_SI, sw=TOP_SW)
