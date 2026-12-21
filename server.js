@@ -536,15 +536,7 @@ function startHand(room) {
     const t = room.tourney; if (!t.started) { t.started = true; t.since = Date.now(); }
     const lv = tLevel(room); g.sb = (lv + 1) * 100; g.bb = (lv + 1) * 200;
   }
-  // 딜러 교대: 10판을 채웠거나 방장이 다른 딜러를 골라 두었으면, 이번 판 전에 바꾸고 교대 연출만큼 기다렸다 시작
-  const cr = room.croupier;
-  if (cr && (cr.next || cr.hands >= CROUPIER_HANDS) && g.players.filter(p => p.chips > 0).length >= 2) {
-    room.croupier = { id: cr.next || newCroupier(cr.id), hands: 0, swapUntil: Date.now() + SWAP_MS };
-    broadcast(room);
-    clearTimeout(room.nextTimer); room.timerKind = 'next';
-    room.nextTimer = setTimeout(() => startHand(room), SWAP_MS);
-    return;
-  }
+  // 딜러는 1번으로 고정 (교대 없음)
   const st = g.startHand();
   if (st && room.croupier) room.croupier.hands++;
   if (!st) {
@@ -763,7 +755,7 @@ io.on('connection', socket => {
       sockets: new Map(), tokens: new Map(), hostToken: tok, approved: new Set(), pending: new Map(), deniedUntil: new Map(),
       tourney: tour ? { min: clampInt(lvlMin, 1, 120, 10), elapsed: 0, since: null, started: false } : null,
       listed: ROOM_LIST && listed === true,
-      croupier: { id: newCroupier(0), hands: 0 },
+      croupier: { id: 1, hands: 0 }, // 딜러 1번 고정
     };
     r.game.dealAway = tour; // 토너먼트: 자리 비운 사람도 블라인드를 내며 자동 체크/폴드 (안 그러면 칩이 묶여 우승자가 안 나오고 멈춤)
     rooms.set(r.code, r);
@@ -897,18 +889,6 @@ io.on('connection', socket => {
     seat = -1;
     room.sockets.set(socket.id, { seat, token });
     socket.emit('joined', { code: room.code, seat });
-    broadcast(room);
-  });
-
-  // 방장: 딜러 고르기 (1~10). 판이 진행 중이면 이번 판이 끝난 뒤 바뀜, 아니면 바로 교대. 새 딜러는 0판부터 다시 셈
-  socket.on('setCroupier', ({ id } = {}) => {
-    if (!room || token !== room.hostToken || !room.croupier) return;
-    id = Math.floor(Number(id));
-    if (!(id >= 1 && id <= CROUPIERS)) return;
-    const g = room.game, live = ['preflop', 'flop', 'turn', 'river'].includes(g.stage), cr = room.croupier;
-    if (id === cr.id) { cr.next = null; cr.hands = 0; return broadcast(room); }
-    if (live || g.stage === 'showdown') cr.next = id; // 판 사이(startHand)에서 바뀜
-    else room.croupier = { id, hands: 0, swapUntil: Date.now() + SWAP_MS };
     broadcast(room);
   });
 

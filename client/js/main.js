@@ -764,20 +764,6 @@ function renderKick() {
   });
 }
 // 방장: 딜러 고르기 (판이 진행 중이면 이번 판이 끝난 뒤 바뀜). 딜러는 10판마다 저절로 교대
-let croupierWant = null;
-function renderCroupier() {
-  const c = state?.croupier; if (!c) return;
-  if (croupierWant === c.id) croupierWant = null;
-  $('#croupierSub').textContent = `지금 딜러: ${c.id}번 ${DEALER_NAMES[c.id - 1] || ''} · ${c.hands}판째. 딜러는 10판마다 다른 딜러로 바뀌어요.${croupierWant ? ` 이번 판이 끝나면 ${croupierWant}번으로 바뀌어요.` : ' 판이 진행 중이면 그 판이 끝난 뒤 바뀌어요.'}`;
-  $('#croupierList').innerHTML = DEALER_NAMES.map((n, i) => `<button data-id="${i + 1}" class="${c.id === i + 1 ? 'on' : croupierWant === i + 1 ? 'next' : ''}"><em>${i + 1}</em>${esc(n)}</button>`).join('');
-  $('#croupierList').querySelectorAll('button').forEach(b => b.onclick = () => {
-    const id = +b.dataset.id; if (!state?.isHost) return;
-    croupierWant = id === state.croupier?.id ? null : id;
-    socket.emit('setCroupier', { id }); renderCroupier();
-  });
-}
-$('#croupierBtn').onclick = () => { if (!state?.isHost || !state.croupier) return; $('#croupierModal').classList.remove('hidden'); renderCroupier(); };
-$('#croupierClose').onclick = () => $('#croupierModal').classList.add('hidden');
 $('#kickBtn').onclick = () => { if (!state?.isHost) return; $('#kickModal').classList.remove('hidden'); renderKick(); };
 $('#kickClose').onclick = () => $('#kickModal').classList.add('hidden');
 // 방장이 나를 내보냄: 로비로 돌아가 안내
@@ -893,8 +879,6 @@ function updateHud() {
   $('#settleBtn').classList.toggle('hidden', !st.isHost);
   $('#closeBtn').classList.toggle('hidden', !st.isHost);
   $('#kickBtn').classList.toggle('hidden', !st.isHost);
-  $('#croupierBtn').classList.toggle('hidden', !st.isHost || !st.croupier); // 예전 서버엔 딜러 교대가 없음
-  if (!$('#croupierModal').classList.contains('hidden')) { if (st.isHost && st.croupier) renderCroupier(); else $('#croupierModal').classList.add('hidden'); }
   if (!$('#kickModal').classList.contains('hidden')) { if (st.isHost) renderKick(); else $('#kickModal').classList.add('hidden'); }
   if (!$('#inviteModal').classList.contains('hidden')) { if (st.isHost) renderInvite(); else $('#inviteModal').classList.add('hidden'); }
   $('#settleBtn').disabled = !st.paused; // 일시정지 상태에서만 정산
@@ -1002,7 +986,7 @@ function updateAfterHand() {
 // 메뉴 (☰): 소리·화질·일어나기·일시정지·정산
 $('#menuBtn').onclick = e => { e.stopPropagation(); $('#menu').classList.toggle('hidden'); };
 document.addEventListener('pointerdown', e => { if (!$('#menu').contains(e.target) && e.target !== $('#menuBtn')) $('#menu').classList.add('hidden'); });
-['#standBtn', '#pauseBtn', '#settleBtn', '#kickBtn', '#croupierBtn', '#closeBtn'].forEach(q => $(q).addEventListener('click', () => $('#menu').classList.add('hidden')));
+['#standBtn', '#pauseBtn', '#settleBtn', '#kickBtn', '#closeBtn'].forEach(q => $(q).addEventListener('click', () => $('#menu').classList.add('hidden')));
 document.querySelectorAll('#cerRow button').forEach(b => b.onclick = () => {
   if (!state || cerDoneHand === state.handNo) return;
   cerDoneHand = state.handNo; socket.emit('ceremony', { type: b.dataset.c }); world.ceremony(mySeat, b.dataset.c); updateAfterHand();

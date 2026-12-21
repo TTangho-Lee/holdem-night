@@ -948,7 +948,7 @@ export class World {
     this.dealer.root.visible = false;
     this.croupierId = undefined; this.croupierSeq = 0;
     // 방에 들어가기 전(로비 뒤 화면): 사진 딜러 10명 중 한 명. 방에 들어가면 서버가 정한 딜러로 바뀜
-    this.setCroupier(1 + Math.floor(Math.random() * DEALER_COUNT));
+    this.setCroupier(1); // 딜러 1번 고정
     const edge = new THREE.MeshStandardMaterial({ color: '#eee8da', roughness: 0.6 });
     this.deckEdge = edge;
     this.deck = new THREE.Mesh(new THREE.BoxGeometry(CW, 0.022, CL), [edge, edge, backMat, edge, edge, edge]);

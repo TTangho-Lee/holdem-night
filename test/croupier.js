@@ -1,4 +1,4 @@
-// 딜러 10명: 방이 생길 때 1~10 중 하나, 10판마다 다른 딜러로 교대(판 사이), 방장만 고를 수 있고 판 중이면 끝난 뒤 바뀜
+// 딜러는 1번 고정: 방이 생길 때 1번, 판을 계속해도 교대 없음, 딜러 고르기 요청은 무시
 // node test/croupier.js
 const { spawn } = require('child_process');
 const path = require('path');
@@ -44,54 +44,26 @@ const get = (srv, p) => new Promise(r => require('http').get(srv.url + p, res =>
     H.emit('sit', { seat: 0, name: 'Host', chips: 100000 }); await until(() => st(H)?.seats?.[0]);
     const code = H.last.joined.code;
     const c0 = st(H).croupier;
-    ok(c0 && c0.id >= 1 && c0.id <= 10 && c0.hands === 0, `딜러 ${c0?.id}번, 0판`);
+    ok(c0 && c0.id === 1 && c0.hands === 0, `딜러 ${c0?.id}번, 0판`);
     const G = client(srv); await until(() => G.connected);
     G.emit('watch', { code, token: tok() }); await until(() => G.last.needKnock);
     G.emit('knock', { code, name: 'Guest' }); await until(() => (H.last.joinReqs || []).length);
     H.emit('admit', { sid: H.last.joinReqs[0].sid, ok: true }); await until(() => st(G));
     G.emit('sit', { seat: 1, name: 'Guest', chips: 100000 }); await until(() => st(G)?.seats?.[1]);
 
-    console.log('방장 아닌 사람은 딜러를 못 바꿈');
-    const other = c0.id === 3 ? 4 : 3;
-    G.emit('setCroupier', { id: other }); await sleep(200);
-    ok(st(H).croupier.id === c0.id, '그대로');
-    console.log('방장이 기다리는 중에 고르면 바로 바뀜 (교대 연출 시간 포함)');
-    H.emit('setCroupier', { id: other }); await until(() => st(H).croupier.id === other);
-    ok(st(H).croupier.id === other && st(H).croupier.swap > 0, `${other}번으로, swap ${st(H).croupier.swap}ms`);
-    H.emit('setCroupier', { id: 99 }); H.emit('setCroupier', { id: 'x' }); await sleep(150);
-    ok(st(H).croupier.id === other, '잘못된 번호는 무시');
+    console.log('딜러 고르기 요청은 무시');
+    H.emit('setCroupier', { id: 3 }); G.emit('setCroupier', { id: 4 }); await sleep(200);
+    ok(st(H).croupier.id === 1, '1번 그대로');
 
-    // 판 진행: 차례인 사람이 폴드 → 판이 빨리 끝남
+    console.log('12판 넘게 해도 교대 없음');
     const play = setInterval(() => {
       for (const [c, seat] of [[H, 0], [G, 1]]) { const s = st(c); if (s && LIVE.includes(s.stage) && s.toAct === seat && Date.now() > (c.acted || 0)) { c.acted = Date.now() + 60; c.emit('action', { type: 'fold' }); } }
     }, 30);
     H.emit('start');
-    console.log('판 중에 고르면 이번 판이 끝난 뒤 바뀜');
-    await until(() => LIVE.includes(st(H).stage), 8000);
-    const want = other === 5 ? 6 : 5;
-    const hn = st(H).handNo;
-    H.emit('setCroupier', { id: want }); await sleep(100);
-    ok(st(H).croupier.id === other, '판 중엔 그대로');
-    await until(() => st(H).croupier.id === want, 15000);
-    ok(st(H).croupier.id === want && st(H).handNo === hn && st(H).croupier.hands === 0, `판이 끝난 뒤 ${want}번, 0판부터`);
-    const swapHand = st(H).handNo;
-    await until(() => st(H).handNo > swapHand, 15000);
-    ok(st(H).handNo === swapHand + 1 && st(H).croupier.hands === 1, '교대 뒤 다음 판 시작, 1판째');
-
-    console.log('10판마다 교대 (앞 딜러와 다른 딜러)');
-    const seen = [];
-    let lastId = want, swaps = 0;
-    const t0 = Date.now();
-    while (swaps < 2 && Date.now() - t0 < 60000) {
-      await sleep(30);
-      const c = st(H).croupier;
-      if (c.id !== lastId) { seen.push({ from: lastId, to: c.id, hands: c.hands }); swaps++; lastId = c.id; }
-      if (!seen.length) { if (c.hands > 10) break; }
-    }
+    let changed = false;
+    await until(() => { if (st(H).croupier.id !== 1) changed = true; return st(H).croupier.hands >= 12; }, 60000);
     clearInterval(play);
-    ok(seen.length === 2, `교대 ${seen.length}번`);
-    ok(seen.every(x => x.to !== x.from && x.to >= 1 && x.to <= 10), '매번 다른 딜러로: ' + seen.map(x => `${x.from}→${x.to}`).join(', '));
-    ok(st(H).croupier.hands <= 10, '한 딜러가 10판을 넘지 않음');
+    ok(!changed && st(H).croupier.id === 1 && st(H).croupier.hands >= 12, `${st(H).croupier.hands}판째도 1번`);
 
     console.log('딜러 얼굴 묶음 폴더 (서버 PC에만 있는 얼굴)');
     const f = await get(srv, '/avatars/dealers/d1/head_celeb.jpg');
