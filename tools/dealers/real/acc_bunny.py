@@ -9,15 +9,18 @@ at = lambda k, T, c: np.frombuffer(buf, T, j['layout'][k][1] // np.dtype(T).item
 pos, nrm, uv, sw, si, ind = at('pos', np.float32, 3), at('nrm', np.float32, 3), at('uv', np.float32, 2), at('sw', np.float32, 4), at('si', np.uint16, 4), at('ind', np.uint32, 1)
 HI = j['bones'].index('Bip01_Head')
 # 머리 겉면 = 실사풍 머리 점 + F08 머리카락·머리 덩어리
-hv = pos[(si[:, 0] == HI) & (sw[:, 0] > 0.9)]
-F = load(); Pf = F['P'].astype(np.float32); hair = Pf[(F['mat'] == 2) | ((F['mat'] == 1) & (Pf[:, 1] > 150))]
+_used = np.zeros(len(pos), bool); _used[ind] = True
+hv = pos[(si[:, 0] == HI) & (sw[:, 0] > 0.9) & _used]  # 지운 예전 장식 점은 빼고
+import os
+if os.environ.get('HAIRPTS'): hair = np.load(os.environ['HAIRPTS']).astype(np.float32); hair = hair[(hair[:, 1] > 150) & (np.linalg.norm(hair - np.array([0, 160, -1.5]), axis=1) < 13.5)]  # 머리에 붙은 부분만 (늘어진 가닥 빼고)   # 새 머리카락(real/hair.bin) 점
+else: F = load(); Pf = F['P'].astype(np.float32); hair = Pf[(F['mat'] == 2) | ((F['mat'] == 1) & (Pf[:, 1] > 150))]
 S = np.concatenate([hv, hair])
 zb = -3.0; c = np.array([0, 158.0, zb])
 slab = S[np.abs(S[:, 2] - zb) < 1.5]
 th = np.radians(np.arange(-100, 101, 2.0))
 ang = np.arctan2(slab[:, 0] - c[0], slab[:, 1] - c[1]); rad = np.hypot(slab[:, 0] - c[0], slab[:, 1] - c[1])
-Rt = np.array([rad[np.abs(ang - t) < np.radians(4)].max() for t in th]) + 0.3
-for _ in range(3): Rt[1:-1] = (Rt[:-2] + Rt[1:-1] * 2 + Rt[2:]) / 4
+Rt = np.array([rad[np.abs(ang - t) < np.radians(4)].max() for t in th]) + float(os.environ.get("BAND_GAP", 0.3))
+for _ in range(int(os.environ.get("BAND_SMOOTH", 3))): Rt[1:-1] = (Rt[:-2] + Rt[1:-1] * 2 + Rt[2:]) / 4
 Rof = lambda t: np.interp(t, th, Rt)
 V, UVs, I = [], [], []
 def add(P, Uv, T):

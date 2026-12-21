@@ -89,7 +89,21 @@ function loadReal(u) {
       g.setAttribute('skinIndex', new THREE.BufferAttribute(at('si', Uint16Array), 4));
       g.setIndex(new THREE.BufferAttribute(at('ind', Uint32Array), 1));
       return { g, bones: j.bones, skin, fab, det, keep: new Set(j.keep || []) };
-    });
+    }).then(R => (R.hair = null, fetch(u + 'hair.json').then(r => (r.ok ? r.json() : null)).catch(() => null).then(h => h && loadRealHair(u, h)).then(h => ((R.hair = h), R))));
+}
+// 실사 딜러 전용 머리카락 (real/hair.json·hair.bin·hair.png): 실사 몸과 같은 뼈·바인드 좌표에 붙인 카드 메시. 있으면 원래 머리카락 묶음·머리 덩어리 껍데기를 대신함
+function loadRealHair(u, j) {
+  return Promise.all([fetch(u + j.bin).then(r => { if (!r.ok) throw new Error('hair.bin ' + r.status); return r.arrayBuffer(); }), texture(u + j.tex)]).then(([buf, tex]) => {
+    const at = (k, T) => { const [o, n] = j.layout[k]; return new T(buf, o, n / T.BYTES_PER_ELEMENT); };
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(at('pos', Float32Array), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(at('nrm', Float32Array), 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(at('uv', Float32Array), 2));
+    g.setAttribute('skinWeight', new THREE.BufferAttribute(at('sw', Float32Array), 4));
+    g.setAttribute('skinIndex', new THREE.BufferAttribute(at('si', Uint16Array), 4));
+    g.setIndex(new THREE.BufferAttribute(at('ind', Uint32Array), 1));
+    return { g, bones: j.bones, tex, rough: j.rough ?? 0.5 };
+  }).catch(e => { console.warn('real hair', e); return null; });
 }
 // 실사풍 피부: 빛이 살짝 속으로 번지는 느낌(그림자 쪽 경계를 붉게 감쌈)과 피부 결 광택. fab(옷감 지도)이 있으면 옷 칸은 옷감마다 다른 재질
 function realSkin(map, fab, g, det) {
@@ -206,11 +220,11 @@ function fabric(m, src, g, det) {
   m.customProgramCacheKey = () => 'fabric' + (isMap ? 'Map' : 'One') + (det ? 'Det' : '') + (prevKey ? prevKey() : '');
   return m;
 }
-function realBody(base, R) {
+function realBody(base, R, mat = null) {
   const byName = {}; base.skeleton.bones.forEach((b, i) => { byName[b.name] = i; });
   const idx = R.bones.map(n => byName[n] ?? byName.Bip01_Head);
   const bones = idx.map(i => base.skeleton.bones[i]), inv = idx.map(i => base.skeleton.boneInverses[i].clone());
-  const m = new THREE.SkinnedMesh(R.g, rim(realSkin(R.skin, R.fab, R.g, R.det))); // 테두리 빛 1.5배는 검정 코트 팔이 회색으로 바래서 되돌림
+  const m = new THREE.SkinnedMesh(R.g, mat || rim(realSkin(R.skin, R.fab, R.g, R.det))); // 테두리 빛 1.5배는 검정 코트 팔이 회색으로 바래서 되돌림
   m.bind(new THREE.Skeleton(bones, inv), new THREE.Matrix4());
   m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
   return m;
@@ -243,6 +257,26 @@ function hideOldSkin(base, M, keep) {
     if ([0, 1, 2].every(k => { const v = ia[i + k], u = uv.getX(v), w = uv.getY(v); return mouth(v) && !inEye(u, w); })) for (let k = 0; k < 3; k++) mv.add(ia[i + k]);
   for (const v of mv) P.setX(v, P.getX(v) * 0.8);
   P.needsUpdate = true;
+}
+
+// 원래 머리카락 묶음에서 눈 둘레(눈알에서 3cm 안) 삼각형만 남김 = 속눈썹 카드. 나머지 머리카락 카드는 숨김
+function keepLashes(base, M) {
+  const g = base.geometry, ia = g.index.array, P = g.attributes.position, mats = [base.material].flat();
+  const eyes = [[0, 0, 0, 0], [0, 0, 0, 0]];
+  for (const gr of g.groups) if (mats[gr.materialIndex] === M.eye) for (let i = gr.start; i < gr.start + gr.count; i++) { const v = ia[i], e = eyes[P.getX(v) > 0 ? 0 : 1]; e[0] += P.getX(v); e[1] += P.getY(v); e[2] += P.getZ(v); e[3]++; }
+  const C = eyes.filter(e => e[3]).map(e => [e[0] / e[3], e[1] / e[3], e[2] / e[3]]);
+  const near = v => C.some(c => Math.hypot(P.getX(v) - c[0], P.getY(v) - c[1], P.getZ(v) - c[2]) < 3);
+  let hi = mats.findIndex(m => m && m.visible === false); if (hi < 0) { hi = mats.length; mats.push(new THREE.MeshBasicMaterial({ visible: false })); base.material = mats; }
+  const out = [];
+  for (const gr of g.groups) {
+    if (mats[gr.materialIndex] !== M.hair) { out.push(gr); continue; }
+    const a = [], b = [];
+    for (let i = gr.start; i < gr.start + gr.count; i += 3) (near(ia[i]) && near(ia[i + 1]) && near(ia[i + 2]) ? a : b).push(ia[i], ia[i + 1], ia[i + 2]);
+    ia.set(a, gr.start); ia.set(b, gr.start + a.length);
+    if (a.length) out.push({ start: gr.start, count: a.length, materialIndex: gr.materialIndex });
+    if (b.length) out.push({ start: gr.start + a.length, count: b.length, materialIndex: hi });
+  }
+  g.clearGroups(); for (const x of out) g.addGroup(x.start, x.count, x.materialIndex); g.index.needsUpdate = true;
 }
 
 // PC 화질 높음: 얼굴 잔주름(원래 모델의 노멀맵)과 부위별 거칠기(입술·코끝은 매끈, 볼은 덜)를 열 명이 같이 씀. 휴대폰·저사양은 안 받음
@@ -477,13 +511,19 @@ export function dressDealer(body, assets) {
     // 실사 몸에서 원래 머리 재질은 머리 모양 껍데기·입안만 그림: 번들거리지 않게 광택을 줄이고, 머리카락 카드는 반투명 회색 테두리가 덜 보이게 더 잘라 냄
     if (M.head.isMeshPhysicalMaterial) Object.assign(M.head, { specularIntensity: 0.12, sheen: 0, envMapIntensity: 0.12 });
     if (M.hair) M.hair.alphaTest = 0.5;
-    hideOldSkin(base, M, assets.real.keep);
+    const RH = assets.real.hair;
+    hideOldSkin(base, M, RH ? new Set() : assets.real.keep); // 새 머리카락이 있으면 원래 머리 덩어리 껍데기도 숨김
     const rm = realBody(base, assets.real);
     base.parent.add(rm); body.realMesh = rm;
+    if (RH) {
+      keepLashes(base, M); // 원래 머리카락 묶음에서 속눈썹만 남김
+      const hm = realBody(base, { g: RH.g, bones: RH.bones, skin: null }, new THREE.MeshStandardMaterial({ map: RH.tex, alphaTest: 0.45, side: THREE.DoubleSide, roughness: RH.rough, metalness: 0 }));
+      base.parent.add(hm); body.realHair = hm;
+    }
     assets = { ...assets, morph: null }; // 얼굴 모양은 실사 몸에 이미 맞춰 둠
   }
-  const hairMesh = assets.hairMesh && donorHair(base, assets.hairMesh, M.hair, assets.real ? assets.meta.hairPuff : 0, !!assets.real);
-  if (!hairMesh && assets.real && M.hair) { // 원래 머리카락을 쓰는 실사풍 딜러도 이마 띠 가닥은 뺌
+  const hairMesh = !assets.real?.hair && assets.hairMesh && donorHair(base, assets.hairMesh, M.hair, assets.real ? assets.meta.hairPuff : 0, !!assets.real);
+  if (!hairMesh && assets.real && !assets.real.hair && M.hair) { // 원래 머리카락을 쓰는 실사풍 딜러도 이마 띠 가닥은 뺌
     const mats = [base.material].flat(), g = base.geometry = base.geometry.clone(), hairT = new Uint8Array((g.index ? g.index.count : g.attributes.position.count) / 3 + 1);
     for (const gr of g.groups) if (mats[gr.materialIndex] === M.hair) for (let t = gr.start; t < gr.start + gr.count; t += 3) hairT[t / 3] = 1;
     cutFringe(g, base.skeleton.bones.map(b => b.name), t => hairT[t / 3]);
