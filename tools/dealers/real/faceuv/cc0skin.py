@@ -25,6 +25,7 @@ M = M * (1 - 0.9 * sc) + (hairc + (M - cv2.GaussianBlur(M, (0, 0), 6)) * 0.35) *
 lab = cv2.cvtColor(np.clip(M, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB).astype(np.float32)
 lab[..., 0] = np.clip(lab[..., 0] * 1.04 + 4, 0, 255); lab[..., 2] -= 5
 M = cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR).astype(np.float32)
+cv2.imwrite('/tmp/uvb/cc0_full.png', np.clip(M, 0, 255).astype(np.uint8))
 use = np.isin(cc, [2, 3, 4, 5, 6, 9]) | ((cc == 1) & (lb == 0))
 use = use.astype(np.uint8)
 # 칸 바깥 여백까지 (이음새 번짐 방지). 단 옷 칸은 안 침범
