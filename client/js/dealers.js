@@ -232,13 +232,13 @@ function realBody(base, R, mat = null) {
   return m;
 }
 // 원래 몸·얼굴은 숨기고 눈알·입안(이·혀)·머리카락 묶음과 머리 덩어리(긴 머리 모양 껍데기)만 남김
-function hideOldSkin(base, M, keep) {
+function hideOldSkin(base, M, keep, sealed = false) { // sealed: 실사 몸 입이 다물려 막혀 있어 원래 입안(이·혀)이 필요 없음 (dealer.json sealedMouth)
   const hide = new THREE.MeshBasicMaterial({ visible: false }), mats = [base.material].flat();
   const g = base.geometry = base.geometry.clone(), seq = !g.index; // 인덱스 없는 원래 모델: 삼각형 번호 = 점 번호 / 3 (keep: 남길 긴 머리 덩어리 삼각형)
   if (!g.index) g.setIndex(Array.from({ length: g.attributes.position.count }, (_, i) => i));
   const ia = g.index.array, uv = g.attributes.uv, out = [];
   const inEye = (u, w) => { const du = u - 0.262, dv = 1 - w - 0.93; return du * du + dv * dv < 0.065 * 0.065; };
-  const mouth = v => { const u = uv.getX(v), w = uv.getY(v); return (u < 0.105 && w < 0.37) || (u < 0.3 && w < 0.185) || inEye(u, w); };
+  const mouth = v => { const u = uv.getX(v), w = uv.getY(v); return (!sealed && ((u < 0.105 && w < 0.37) || (u < 0.3 && w < 0.185))) || inEye(u, w); };
   const groups = g.groups.length ? g.groups : [{ start: 0, count: ia.length, materialIndex: 0 }];
   const hi = mats.length; mats.push(hide);
   for (const gr of groups) {
@@ -514,7 +514,7 @@ export function dressDealer(body, assets) {
     if (M.head.isMeshPhysicalMaterial) Object.assign(M.head, { specularIntensity: 0.12, sheen: 0, envMapIntensity: 0.12 });
     if (M.hair) M.hair.alphaTest = 0.5;
     const RH = assets.real.hair;
-    hideOldSkin(base, M, RH ? new Set() : assets.real.keep); // 새 머리카락이 있으면 원래 머리 덩어리 껍데기도 숨김
+    hideOldSkin(base, M, RH ? new Set() : assets.real.keep, !!assets.meta.sealedMouth); // 새 머리카락이 있으면 원래 머리 덩어리 껍데기도 숨김
     const rm = realBody(base, assets.real);
     base.parent.add(rm); body.realMesh = rm;
     if (RH) {
