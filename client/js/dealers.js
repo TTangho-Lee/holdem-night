@@ -104,12 +104,54 @@ function loadRealHair(u, j) {
     g.setAttribute('skinWeight', new THREE.BufferAttribute(at('sw', Float32Array), 4));
     g.setAttribute('skinIndex', new THREE.BufferAttribute(at('si', Uint16Array), 4));
     g.setIndex(new THREE.BufferAttribute(at('ind', Uint32Array), 1));
-    return { g, bones: j.bones, tex, rough: j.rough ?? 0.5 };
+    if (j.layout.str) g.setAttribute('strand', new THREE.BufferAttribute(at('str', Float32Array), 4)); // 가닥 방향(xyz)·안쪽 그늘(w): 가닥 카드로 만든 머리카락
+    return { g, bones: j.bones, tex, rough: j.rough ?? 0.5, gloss: j.gloss ?? 1 };
   }).catch(e => { console.warn('real hair', e); return null; });
+}
+// 화질 높음의 화면 톤(Neutral)은 어두운 색에서 가장 약한 색(대개 파랑)을 거의 0 으로 깎아, 검은 갈색 머리는 국방색·피부 그늘은 초록빛 갈색으로 보임
+// → 딜러 살·머리카락만 톤에 들어가기 전에 그만큼 거꾸로 더해 둠 (화면에는 원래 색 그대로 나옴)
+const TOE = `{ float mn = min(outgoingLight.r, min(outgoingLight.g, outgoingLight.b)) * 1.1; outgoingLight += (mn < 0.04 ? sqrt(max(mn, 0.0) / 6.25) - mn : 0.04) / 1.1; }
+      #include <opaque_fragment>`;
+const toe = fs => (QUALITY === 'low' ? fs : fs.replace('#include <opaque_fragment>', TOE));
+// 가닥 머리카락 재질: 빛이 가닥을 따라 길게 맺히는 윤기(흰 띠 + 머리색 띠, Kajiya-Kay)와 안쪽 그늘. 가닥 방향 값(strand)이 있는 머리카락에만 씀
+function strandHair(m, gloss) {
+  m.onBeforeCompile = sh => {
+    sh.uniforms.uGloss = { value: gloss };
+    sh.vertexShader = 'attribute vec4 strand;\nvarying vec4 vStrand;\n' + sh.vertexShader.replace('#include <skinnormal_vertex>', `#include <skinnormal_vertex>
+      vStrand = vec4(normalMatrix * (skinMatrix * vec4(strand.xyz, 0.0)).xyz, strand.w);`);
+    sh.fragmentShader = 'uniform float uGloss;\nvarying vec4 vStrand;\n' + sh.fragmentShader
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        #ifdef DOUBLE_SIDED
+          normal *= faceDirection; // 카드 뒷면도 머리 바깥을 향한 법선 그대로
+        #endif
+        hairT = normalize(vStrand.xyz); hairS = vStrand.w; hairJ = (dot(diffuseColor.rgb, vec3(0.333)) - 0.02) * 3.0;`)
+      .replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>
+        vec3 hairT; float hairS, hairJ;
+        float strandLobe(vec3 n, vec3 h, float shift, float k) { float d = dot(normalize(hairT + n * shift), h); return pow(max(1.0 - d * d, 0.0), k); }
+        void RE_Direct_Hair(const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in PhysicalMaterial material, inout ReflectedLight reflectedLight) {
+          float nl = dot(geometryNormal, directLight.direction); vec3 h = normalize(directLight.direction + geometryViewDir), L = directLight.color * hairS;
+          reflectedLight.directDiffuse += clamp(nl * 0.7 + 0.3, 0.0, 1.0) * L * BRDF_Lambert(diffuseHair);
+          float j = clamp(hairJ, -0.06, 0.12), a = clamp(nl * 1.3 + 0.15, 0.0, 1.0) * uGloss;
+          reflectedLight.directSpecular += L * a * (0.016 * strandLobe(geometryNormal, h, -0.09 + j, 70.0) + (0.004 + 1.4 * diffuseHair) * 0.45 * strandLobe(geometryNormal, h, 0.13 + j, 14.0));
+        }
+        #undef RE_Direct
+        #define RE_Direct RE_Direct_Hair`)
+      .replace('#include <lights_pars_begin>', '#include <lights_pars_begin>\nvec3 diffuseHair;')
+      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\ndiffuseHair = diffuseColor.rgb;')
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        reflectedLight.indirectSpecular *= 0.22 * hairS; reflectedLight.indirectDiffuse *= hairS;`);
+    sh.fragmentShader = toe(sh.fragmentShader);
+  };
+  m.customProgramCacheKey = () => 'strandHair';
+  return m;
 }
 // 실사풍 피부: 빛이 살짝 속으로 번지는 느낌(그림자 쪽 경계를 붉게 감쌈)과 피부 결 광택. fab(옷감 지도)이 있으면 옷 칸은 옷감마다 다른 재질
 function realSkin(map, fab, g, det) {
-  if (LITE) return new THREE.MeshStandardMaterial({ map, roughness: 0.6, metalness: 0 }); // 휴대폰·화질 낮음: 셰이더를 가볍게
+  if (LITE) { // 휴대폰·화질 낮음: 셰이더를 가볍게. 휴대폰 화질 높음은 장면 반사광(초록 펠트가 비쳐 얼굴 그늘이 초록빛) 대신 딜러용 주변광
+    const l = new THREE.MeshStandardMaterial({ map, roughness: 0.6, metalness: 0, ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.42 } : {}) });
+    if (QUALITY !== 'low') { l.onBeforeCompile = sh => { sh.fragmentShader = toe(sh.fragmentShader); }; l.customProgramCacheKey = () => 'liteSkin'; }
+    return l;
+  }
   const m = new THREE.MeshPhysicalMaterial({ map, roughness: 0.52, metalness: 0, specularIntensity: 0.35, sheen: fab ? 1 : 0.25, sheenRoughness: 0.55, sheenColor: '#ffd8c8',
     ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.35 } : {}) });
   m.onBeforeCompile = sh => {
@@ -120,6 +162,7 @@ function realSkin(map, fab, g, det) {
         reflectedLight.directDiffuse += a * vec3(0.20, 0.05, 0.03) * smoothstep(0.0, 0.25, l) * (1.0 - smoothstep(0.25, 0.9, l)) * sk;
         reflectedLight.indirectDiffuse *= mix(vec3(1.0), vec3(1.04, 0.98, 0.96), sk);
       }`);
+    sh.fragmentShader = toe(sh.fragmentShader);
   };
   m.customProgramCacheKey = () => 'realSkin';
   return fab ? fabric(m, fab, g, det) : m;
@@ -519,7 +562,14 @@ export function dressDealer(body, assets) {
     base.parent.add(rm); body.realMesh = rm;
     if (RH) {
       keepLashes(base, M); // 원래 머리카락 묶음에서 속눈썹만 남김
-      const hm = realBody(base, { g: RH.g, bones: RH.bones, skin: null }, new THREE.MeshStandardMaterial({ map: RH.tex, alphaTest: 0.45, side: THREE.DoubleSide, roughness: RH.rough, metalness: 0 }));
+      const hm = realBody(base, { g: RH.g, bones: RH.bones, skin: null }, new THREE.MeshStandardMaterial({ map: RH.tex, alphaTest: 0.45, side: THREE.DoubleSide, roughness: RH.rough, metalness: 0, ...(RH.g.attributes.strand && dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.3 } : {}) }));
+      if (RH.g.attributes.strand) {
+        strandHair(hm.material, RH.gloss);
+        if (!LITE) { // 가닥 끝의 반투명한 가장자리: 속은 위에서 또렷하게 그렸고, 그 둘레만 한 번 더 옅게 (PC 화질 높음)
+          const soft = strandHair(new THREE.MeshStandardMaterial({ map: RH.tex, alphaTest: 0.04, transparent: true, depthWrite: false, depthFunc: THREE.LessDepth, side: THREE.DoubleSide, roughness: RH.rough, metalness: 0, ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.3 } : {}) }), RH.gloss);
+          const sm = new THREE.SkinnedMesh(hm.geometry, soft); sm.bind(hm.skeleton, hm.bindMatrix); sm.frustumCulled = false; sm.receiveShadow = true; sm.renderOrder = 2; base.parent.add(sm); body.realHairSoft = sm;
+        }
+      }
       base.parent.add(hm); body.realHair = hm;
     }
     assets = { ...assets, morph: null }; // 얼굴 모양은 실사 몸에 이미 맞춰 둠
