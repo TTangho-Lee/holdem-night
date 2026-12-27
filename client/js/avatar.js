@@ -381,9 +381,13 @@ export class AvatarBody {
     setWorldQuat(B.Neck, headQ(0.4, B.Neck));
     setWorldQuat(B.Head, headQ(1, B.Head));
     // 눈동자 (웹캠 시선 추적을 켠 사람): 고개 기준으로 눈알 뼈만 조금 더 돌림
-    if ((C.eyeYaw || C.eyePitch) && B.LEye && B.REye) {
-      _q3.setFromEuler(_e.set(C.eyePitch || 0, C.eyeYaw || 0, 0, 'YXZ'));
-      for (const eb of [B.LEye, B.REye]) setWorldQuat(eb, headQ(1, eb).multiply(_q3.clone().multiply(this.restRel.get(eb)).premultiply(this.restRel.get(eb).clone().invert())));
+    // eyeFix [안쪽, 위] 라디안: 얼굴을 새로 만든 딜러는 눈알의 쉬는 방향이 새 얼굴과 어긋나 바깥·아래를 봄 → 딜러마다 바로잡음 (dealer.json eyes)
+    const EF = this.eyeFix;
+    if ((C.eyeYaw || C.eyePitch || EF) && B.LEye && B.REye) {
+      for (const eb of [B.LEye, B.REye]) {
+        _q3.setFromEuler(_e.set((C.eyePitch || 0) - (EF?.[1] || 0), (C.eyeYaw || 0) + (EF?.[0] || 0) * (eb === B.LEye ? -1 : 1), 0, 'YXZ'));
+        setWorldQuat(eb, headQ(1, eb).multiply(_q3.clone().multiply(this.restRel.get(eb)).premultiply(this.restRel.get(eb).clone().invert())));
+      }
     }
 
     // 표정 (웹캠 표정을 켠 사람): 얼굴 뼈. 한 번 움직였으면 표정이 꺼진 뒤 한 번 더 불러 쉬는 얼굴로 되돌림
