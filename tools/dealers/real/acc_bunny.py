@@ -17,7 +17,7 @@ else: F = load(); Pf = F['P'].astype(np.float32); hair = Pf[(F['mat'] == 2) | ((
 S = np.concatenate([hv, hair])
 zb = -3.0; c = np.array([0, 158.0, zb])
 slab = S[np.abs(S[:, 2] - zb) < 1.5]
-th = np.radians(np.arange(-100, 101, 2.0))
+BE = float(os.environ.get("BAND_END", 100)); th = np.radians(np.arange(-BE, BE + 1, 2.0))
 ang = np.arctan2(slab[:, 0] - c[0], slab[:, 1] - c[1]); rad = np.hypot(slab[:, 0] - c[0], slab[:, 1] - c[1])
 Rt = np.array([rad[np.abs(ang - t) < np.radians(4)].max() for t in th]) + float(os.environ.get("BAND_GAP", 0.3))
 for _ in range(int(os.environ.get("BAND_SMOOTH", 3))): Rt[1:-1] = (Rt[:-2] + Rt[1:-1] * 2 + Rt[2:]) / 4

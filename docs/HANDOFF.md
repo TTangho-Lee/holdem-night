@@ -23,7 +23,7 @@
 | `scripts/` | `set-version.cjs`(버전 넣기), `set-home.cjs`(알림판 번호 굽기), `build-client.js`, `build-pages.cjs` | |
 | `test/` | `npm test`가 도는 23개 시험(`package.json`의 `test`)과 손으로 돌리는 화면 시험(`*.py`, `bot.js` 등) | |
 | `tools/dealers/` | 딜러 텍스처·모양 만드는 파이썬·헤드리스 크롬 도구, `real/`은 실사풍 8번 | docs/dealers.md, tools/dealers/real/README.md |
-| 루트의 `QA_플레이일지*.md`, `새채팅_*검수_프롬프트.md`, `Holdem_Night_배포계획.md`, `Claude outputs/` | 예전 검수 기록과 검수용 프롬프트, 그때 화면 | |
+| `docs/기록/` (`QA_플레이일지*.md`, `새채팅_*검수_프롬프트.md`, `Holdem_Night_배포계획.md`), `Claude outputs/` | 예전 검수 기록과 검수용 프롬프트, 그때 화면 | |
 
 ## 3. 실행과 시험
 ```bash
