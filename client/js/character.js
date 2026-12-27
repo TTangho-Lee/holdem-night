@@ -599,7 +599,7 @@ export class Character {
       const k = EN.dir > 0 ? 1 - easeIO(seg(u, 0.22, 0.85)) : EN.dir < 0 ? easeIO(seg(u, 0.0, 0.5)) : 0; // 일어선 정도 (0: 앉은 채로 나타나기만)
       const vis = EN.dir > 0 ? easeIO(seg(u, 0, 0.3)) : EN.dir < 0 ? 1 - easeIO(seg(u, 0.62, 1)) : easeIO(u);
       if (k > 0) {
-        P.stand = Math.max(P.stand || 0, k); P.fwd = Math.max(P.fwd || 0, 0.18 * k * (1 - Math.min(1, -z / 0.24))); // 의자와 테이블 사이에 섬 (응징 때와 같은 자리)
+        P.stand = Math.max(P.stand || 0, k); P.fwd = Math.max(P.fwd || 0, 0.18 * k); // 의자와 테이블 사이에 섬 (응징 때와 같은 자리)
         P.rH = lerpV(P.rH, v3(-0.22, 0.42, 0.02), k); P.lH = lerpV(P.lH, v3(0.22, 0.42, 0.02), k); // 서 있을 땐 팔을 옆으로 내림
         P.rCurl += (0.3 - P.rCurl) * k; P.lCurl += (0.3 - P.lCurl) * k; P.rPitch *= 1 - k; P.lPitch *= 1 - k; P.rRoll *= 1 - k; P.lRoll *= 1 - k;
         P.lean = P.lean * (1 - k) + 0.04 * k;
