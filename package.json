@@ -1,6 +1,6 @@
 {
   "name": "holdem-night",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "친구끼리 하는 3D 홀덤 (웹 서버 + PC 방장 앱)",
   "main": "desktop/main.cjs",
   "scripts": {
