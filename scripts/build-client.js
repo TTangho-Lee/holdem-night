@@ -29,11 +29,11 @@ function copy(from, to) { fs.mkdirSync(path.dirname(to), { recursive: true }); f
 
 // three.js 에서 화면이 실제로 쓰는 파일만 복사 (examples/jsm 전체는 11MB)
 // 'three/addons/...' 를 쓰는 화면 파일에서 시작해 상대 경로 import 를 따라감
-const IMPORT_RE = /(?:import|export)\s[^'"]*?from\s*['"]([^'"]+)['"]|import\s*['"]([^'"]+)['"]/g;
+const IMPORT_RE = /(?:import|export)\s[^'"]*?from\s*['"]([^'"]+)['"]|import\s*['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g; // 필요할 때 받는 import('...') 도
 function importsOf(file) {
   const out = [];
   const src = fs.readFileSync(file, 'utf8');
-  for (const m of src.matchAll(IMPORT_RE)) out.push(m[1] || m[2]);
+  for (const m of src.matchAll(IMPORT_RE)) out.push(m[1] || m[2] || m[3]);
   return out;
 }
 function collectThree() {
@@ -57,7 +57,7 @@ function collectThree() {
 }
 
 fs.rmSync(OUT, { recursive: true, force: true });
-fs.cpSync(SRC, OUT, { recursive: true });
+fs.cpSync(SRC, OUT, { recursive: true, filter: f => !f.endsWith('.slim') }); // 줄인 모양 파일은 서버가 보내 줄 때만 씀
 const threeFiles = collectThree();
 for (const rel of threeFiles) copy(path.join(THREE, rel), path.join(OUT, 'vendor/three', rel));
 copy(path.join(THREE, 'LICENSE'), path.join(OUT, 'vendor/three/LICENSE'));

@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { analyzePhoto, rankAvatars, cleanMade, AVATAR_LOOKS } from './makechar-core.js';
 import { openCamera, cameraClosed, bindCameraSelect } from './camera.js';
-import { loadAvatar, AvatarBody, customizeBody, avatarsEnabled, PLAYER_AVATARS } from './avatar.js';
+import { loadAvatar, AvatarBody, customizeBody, avatarsEnabled, PLAYER_AVATARS, QUALITY } from './avatar.js';
 import { Character } from './character.js';
 
 const ROOT = new URL('../', import.meta.url).href;
@@ -51,14 +51,16 @@ export async function readPhoto(canvas) {
 }
 
 // 만든 캐릭터 미리보기 (작은 3D 화면). 화질 높음: 실사 기본 캐릭터에 색을 입힘 / 낮음: 도형 캐릭터
-async function preview(el, name, made) {
+const STAND = 1.9;
+export async function preview(el, name, made) {
   if (!view) {
     const r = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     r.outputColorSpace = THREE.SRGBColorSpace; r.setPixelRatio(Math.min(2, devicePixelRatio || 1));
-    const sc = new THREE.Scene();
-    sc.add(new THREE.HemisphereLight(0xffffff, 0x445566, 2.0));
-    sc.add(new THREE.AmbientLight(0x808080, 1)); // 예전엔 캐릭터 파일에 딸려 오던 주변광 (avatar.js에서 뺌) — 미리보기 밝기 그대로
-    const dl = new THREE.DirectionalLight(0xffffff, 1.8); dl.position.set(0.6, 1.5, 2); sc.add(dl);
+    const sc = new THREE.Scene(), low = QUALITY === 'low';
+    // 게임 화면과 같은 톤·비슷한 빛. 앞 조명은 캐릭터 재질 안에 있고 테이블 가운데(원점)에서 비추므로, 미리보기도 자리에 앉은 것처럼 원점에서 떨어뜨려 놓음 (STAND)
+    r.toneMapping = low ? THREE.ACESFilmicToneMapping : THREE.NeutralToneMapping; r.toneMappingExposure = low ? 1 : 1.1;
+    sc.add(new THREE.HemisphereLight(low ? '#fff6ea' : '#ffe2c4', low ? '#6b5a48' : '#3a2a1c', low ? 1.6 : 0.7), new THREE.AmbientLight('#ffffff', low ? 0.35 : 0.25));
+    const dl = new THREE.DirectionalLight('#fff0dc', low ? 1.1 : 0.6); dl.position.set(0.6, 1.5, 2); sc.add(dl);
     view = { r, sc, cam: new THREE.PerspectiveCamera(30, 1, 0.05, 20), obj: null, n: 0 };
   }
   const n = ++view.n;
@@ -81,7 +83,7 @@ async function preview(el, name, made) {
   }
   if (view.obj) view.sc.remove(view.obj);
   view.obj = obj; view.sc.add(obj);
-  view.cam.position.set(0, headY - 0.05, 1.25); view.cam.lookAt(0, headY - 0.12, 0);
+  obj.position.z -= STAND; view.cam.position.set(0, headY - 0.05, 1.25 - STAND); view.cam.lookAt(0, headY - 0.12, -STAND);
   view.t0 = performance.now();
   if (!view.raf) {
     // 천천히 좌우로 돌려 보여줌 (그림이 늦게 불러와져도 다시 그려짐). 창이 닫히면 멈춤

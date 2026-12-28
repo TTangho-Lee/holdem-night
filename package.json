@@ -21,7 +21,8 @@
     "test:android": "node test/android.js",
     "test:applink": "node test/applink.js",
     "test:autohome": "node test/autohome.js",
-    "test:kick": "node test/kick.js"
+    "test:kick": "node test/kick.js",
+    "slim": "node tools/slim/slim.mjs"
   },
   "keywords": [],
   "author": "",
@@ -38,6 +39,7 @@
   "devDependencies": {
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0",
+    "meshoptimizer": "^1.3.0",
     "socket.io-client": "^4.8.4"
   },
   "productName": "Hold'em Night",
@@ -80,6 +82,7 @@
           "curves/NURBSCurve.js",
           "curves/NURBSUtils.js",
           "libs/fflate.module.js",
+          "libs/meshopt_decoder.module.js",
           "environments/RoomEnvironment.js"
         ]
       }

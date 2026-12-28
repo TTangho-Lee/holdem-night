@@ -1,12 +1,17 @@
 import * as THREE from 'three';
-import { Character, SEAT, TABLE_Y, RAIL_Y, LEDGE_Y, GRIP_G } from './character.js';
+import { Character, SEAT, TABLE_Y, RAIL_Y, LEDGE_Y, GRIP_G, FOLD, SHOW, BET, showFlip, tipOff, MUG_IN } from './character.js';
+import { HandTrack } from './handtrack.js';
 import { LookInterp } from './headtrack-core.js';
 import { FACE_KEYS, unpackFace } from './face-core.js';
 import * as TX from './textures.js';
+import * as RM from './room.js';
 import { sfx } from './sound.js';
-import { loadAvatar, AvatarBody, PLAYER_AVATARS, DEALER_AVATAR, avatarsEnabled, QUALITY, setAnisotropy, customizeBody } from './avatar.js';
+import { loadAvatar, holdAvatar, releaseAvatar, AvatarBody, PLAYER_AVATARS, DEALER_AVATAR, avatarsEnabled, QUALITY, setAnisotropy, customizeBody, tapCount } from './avatar.js';
 import { AVATAR_LOOKS } from './makechar-core.js';
-import { DEALER_COUNT, loadDealerAssets, dressDealer, setDealerEnvironment } from './dealers.js';
+import { DEALER_COUNT, loadDealerAssets, freeDealer, dressDealer, setDealerEnvironment } from './dealers.js';
+import { bakeStatic, mergeParts, shadowOnlyLayer, SHADOW_ONLY, hideOriginal, ChipPile, ChipBatch, RigidBody, Copies, quickBody } from './batch.js';
+import { tidyMesh } from './tidy.js';
+import { TexFit, leanShadow } from './texfit.js';
 import { PostFX, AutoTier, FX_TIERS, initialTier, backroomEnvironment, softEnvironment } from './graphics.js';
 const DEALER_NECK = { 1: [0.397, 1.05], 2: [0.59, 1.05], 3: [0.583, 1.05], 4: [0.672, 1.05], 5: [0.56, 1.05], 6: [0.735, 1.05], 7: [0.726, 1.05], 8: [0.614, 1.05], 9: [0.578, 1.05], 10: [0.73, 1.05] }; // 사진 딜러 번호: [목 비율, 머리 크기]
 
@@ -29,14 +34,15 @@ const DENOMS = [[5000, '#e0761c', '#fbe2b0', '5000'], [1000, '#1c1c1c', '#d6bc98
 // 고액은 네모난 플라크: [금액, 바탕, 테두리, 표기, 글자색]
 const PLAQUES = [[10000000, '#ece6d6', '#b8912e', '10M', '#5a3f00'], [5000000, '#7b1e3a', '#e2b93b', '5M', '#fbe7b0'], [1000000, '#1e3f8a', '#dfe6ee', '1M', '#ffffff'], [500000, '#127a7a', '#f3d27a', '500K', '#ffffff'], [250000, '#c2477a', '#fbe2ef', '250K', '#ffffff'], [100000, '#151515', '#e2b93b', '100K', '#f3d27a'], [50000, '#d9662b', '#fff0c8', '50K', '#2a1200'], [25000, '#2e8a57', '#e8f5d0', '25K', '#ffffff'], [10000, '#e2b93b', '#6b4a00', '10000', '#2a1a00'], [5000, '#5b2a86', '#e8d9a8', '5000', '#fff4d6'], [2500, '#a3262a', '#f0d79a', '2500', '#fff4d6']];
 const PL_W = 0.095, PL_D = 0.065, PL_H = 0.006, PL_CAP = 14;
-const plaqueGeo = new THREE.BoxGeometry(PL_W, PL_H, PL_D);
+const plaqueGeo = new THREE.BoxGeometry(PL_W, PL_H, PL_D); // 옆면(재질 0)·위아래(재질 1) 두 묶음으로
+{ const g = plaqueGeo, a = g.index.array, o = [0, 1, 4, 5, 2, 3].flatMap(f => [...a.slice(f * 6, f * 6 + 6)]); a.set(o); g.clearGroups(); g.addGroup(0, 24, 0); g.addGroup(24, 12, 1); }
 const plaqueMats = {};
 function plaqueMat(v) {
   if (!plaqueMats[v]) {
     const [, c, trim, l, ink] = PLAQUES.find(p => p[0] === v);
     const side = new THREE.MeshStandardMaterial({ color: c, roughness: 0.35, metalness: 0.1 });
     const top = new THREE.MeshStandardMaterial({ map: TX.plaqueTexture(c, trim, l, ink), roughness: 0.3, metalness: 0.1 });
-    plaqueMats[v] = [side, side, top, top, side, side];
+    plaqueMats[v] = [side, top];
   }
   return plaqueMats[v];
 }
@@ -45,7 +51,7 @@ const CAM_OFF = new THREE.Vector3(0, 0.2, 0.32); // 눈 위치에서 조금 뒤�
 const BOARD_S = 1.8, BOARD_Z = -0.06;
 const POT_POS = v3(0, TABLE_Y, -0.3);
 const BURN_POS = v3(-0.2, TABLE_Y, -0.265); // 딜러 오른손 쪽 (덱 든 왼팔 위로 팔이 교차하지 않게). 보드 칸 테두리에 걸치지 않게 조금 딜러 쪽으로
-const MUCK_POS = v3(-0.3, TABLE_Y, -0.33);
+const MUCK_POS = v3(-0.41, TABLE_Y, -0.335); // 쉬는 오른손 밑에 깔리지 않게 바깥쪽
 const notchBulge = r => NOTCH_CY - (NOTCH_R0 + RO - r); // 해당 층의 딜러 쪽 가장 안쪽 (shape y)
 const DEALER_POS = v3(0, 0, -notchBulge(RO) - 0.12);
 export const TURN_MS = 30000;
@@ -146,8 +152,26 @@ function dropFlatTris(g) {
   g.clearGroups(); for (const gr of groups) if (gr.count) g.addGroup(gr.start, gr.count, gr.materialIndex);
   return g;
 }
+// 윗면을 채운 삼각형이 길게 늘어져 있으면 세 점이 모두 바깥 둘레에 놓여 나무결 좌표가 한 값으로 뭉개짐(레일이 번진 얼룩처럼 보이던 까닭)
+// → 좌표가 어긋나는 모서리만 반으로 나눔. 모서리마다 정하므로 이웃한 삼각형도 같은 자리에서 나뉨(틈이 안 생김). 모양은 그대로
+function splitCaps(g) {
+  const P = g.attributes.position.array, N = g.attributes.normal.array, n = P.length / 9, D = (x, y) => Math.hypot(x > A ? x - A : x < -A ? x + A : 0, y), pos = [], nor = [];
+  const bad = (ax, ay, ad, as, bx, by, bd, bs) => { if (Math.abs(ax - bx) + Math.abs(ay - by) < 0.03) return 0; const x = (ax + bx) / 2, y = (ay + by) / 2; return Math.max(Math.abs(D(x, y) - (ad + bd) / 2) / 0.004, Math.abs(as - bs) > RING_P / 2 ? 0 : Math.abs(ringParam(x, y) - (as + bs) / 2) / 0.02); };
+  const put = (ax, ay, ad, as, bx, by, bd, bs, cx, cy, cd, cs, z, k) => {
+    const e = bad(ax, ay, ad, as, bx, by, bd, bs), f = bad(bx, by, bd, bs, cx, cy, cd, cs), h = bad(cx, cy, cd, cs, ax, ay, ad, as);
+    if (k > 12 || (e <= 1 && f <= 1 && h <= 1)) { pos.push(ax, ay, z, bx, by, z, cx, cy, z); nor.push(0, 0, 1, 0, 0, 1, 0, 0, 1); return; }
+    if (e >= f && e >= h) { const x = (ax + bx) / 2, y = (ay + by) / 2, d = D(x, y), s = ringParam(x, y); put(ax, ay, ad, as, x, y, d, s, cx, cy, cd, cs, z, k + 1); put(x, y, d, s, bx, by, bd, bs, cx, cy, cd, cs, z, k + 1); }
+    else if (f >= h) put(bx, by, bd, bs, cx, cy, cd, cs, ax, ay, ad, as, z, k); else put(cx, cy, cd, cs, ax, ay, ad, as, bx, by, bd, bs, z, k); // 가장 어긋난 모서리가 앞에 오게
+  };
+  for (let t = 0; t < n; t++) {
+    const o = t * 9; if (N[o + 2] < 0.99) { for (let i = 0; i < 9; i++) { pos.push(P[o + i]); nor.push(N[o + i]); } continue; } // 보이는 윗면만
+    const q = [0, 3, 6].flatMap(i => [P[o + i], P[o + i + 1], D(P[o + i], P[o + i + 1]), ringParam(P[o + i], P[o + i + 1])]); put(...q, P[o + 2], 0);
+  }
+  g.clearGroups(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(pos.length / 3 * 2), 2));
+}
 function ringFinish(g, rep) {
-  dropFlatTris(g);
+  dropFlatTris(g); splitCaps(g);
+  g.computeBoundingBox(); const top = g.boundingBox.max.z, mid = g.boundingBox.max.x - A - 0.05; // 옆으로 넘어가는 면: 안쪽은 안으로, 바깥쪽은 밖으로 결을 이어 감
   const pos = g.attributes.position, nor = g.attributes.normal, uv = g.attributes.uv;
   const N = Math.max(1, Math.round(RING_P * rep)); // 정수 번 반복 → 한 바퀴 돌아온 곳에서도 결이 이어짐
   const tmp = new THREE.Vector2(), cand = new THREE.Vector2();
@@ -157,7 +181,7 @@ function ringFinish(g, rep) {
     tmp.set(x - cx, y); const d = tmp.length();
     let sp = ringParam(x, y);
     // 둘레 끝(0 ↔ 한 바퀴)에서 한 삼각형 안에 두 값이 섞이지 않게: 삼각형 단위로 아래에서 보정
-    uv.setXY(i, sp / RING_P * N, (d + z) * rep);
+    uv.setXY(i, sp / RING_P * N, (d + (d > mid ? top - z : z - top)) * rep);
     // 법선: 수평 성분 방향만 해석적으로 (위·아래 성분은 원래 면 그대로)
     const nx = nor.getX(i), ny = nor.getY(i), nz = nor.getZ(i), h = Math.hypot(nx, ny);
     if (h < 1e-3) continue;
@@ -176,6 +200,55 @@ function ringFinish(g, rep) {
   uv.needsUpdate = true; nor.needsUpdate = true;
 }
 
+// 유리잔: three.js 의 투과(transmission)는 유리 뒤를 비추려고 방 전체를 한 번 더 그림(그리기 횟수가 두 배, 4배 표본 그림판 하나 더).
+// 잔은 얇아서(1cm) 뒤가 거의 휘지 않으므로, 투과 식을 풀어 "이미 그려진 뒤 배경 × 비율 + 유리에 맺힌 빛" 한 번 섞기로 바꿈
+//   원래 식: 결과 = a·보이는색(x + t·(1-F)·비친것) + (1-a)·배경    (x = 유리 표면의 빛, a = 불투명도, t = 투과율, F = 반사 비율)
+//   비친것 = 배경 그대로. 단 유리 벽 끝에서는 꺾인 빛이 안쪽 맥주·거품에 닿으므로, 그 자리만 맥주·거품 색을 섞음(잔 모양을 알고 있어 바로 계산됨)
+//   화면에 바로 그릴 때는 톤 곡선을 거친 값에 섞이므로, 뒤에 있는 색(맥주·거품·그 밖) 둘레에서 기울기를 맞춤
+const MUG_GLSL = `
+  // 잔 좌표에서 눈 c → p 로 가는 선이 처음 닿는 곳: x 맥주, y 거품 옆, z 거품 위 (0~1, 가장자리는 e 만큼 부드럽게)
+  vec3 mugHit(vec3 c, vec3 p, float e, float k) {
+    vec3 d = p - c; float dd = max(dot(d.xz, d.xz), 1e-9), cr = abs(c.x * d.z - c.z * d.x) / sqrt(dd), top = vMugL.x, th = vMugL.y, b = dot(c.xz, d.xz);
+    float r = 0.0345, y = c.y + d.y * (-b - sqrt(max(r * r - cr * cr, 0.0) * dd)) / dd;
+    r = k * (y > top - th ? 0.035 : 0.031 + 0.003 * clamp((y - 0.002) * 10.0, 0.0, 1.0)); // 맥주는 아래가 좁고, 거품은 조금 넓음
+    y = c.y + d.y * (-b - sqrt(max(r * r - cr * cr, 0.0) * dd)) / dd; float side = 1.0 - smoothstep(r - e, r + e, cr);
+    float over = smoothstep(top - e, top + e, y), foam = th > 0.0 ? smoothstep(top - th - e, top - th + e, y) : 0.0, low = smoothstep(0.002 - e, 0.002 + e, y);
+    vec2 q = c.xz + d.xz * ((top - c.y) / (d.y > -1e-4 ? -1e-4 : d.y));
+    return vec3(side * (1.0 - foam) * (1.0 - over) * low, side * foam * (1.0 - over), over * (d.y < 0.0 ? 1.0 - smoothstep(0.035 * k - e, 0.035 * k + e, length(q)) : 0.0));
+  }`;
+export function clearGlass(a, t, inside = 1) { // inside: 안에 맥주가 비치는 부품(잔 몸통)이면 1, 손잡이는 0
+  const m = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.05, transparent: true, opacity: a, premultipliedAlpha: true });
+  m.onBeforeCompile = sh => {
+    sh.vertexShader = 'attribute vec2 mug;\nvarying vec3 vMugP, vMugC;\nvarying vec2 vMugL;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
+      vMugP = transformed; vMugL = mug; // 모양을 잔 바닥 기준 좌표로 만들어 둠. mug: 잔마다 [맥주·거품 꼭대기 높이, 거품 두께]
+      vMugC = (inverse(modelMatrix * instanceMatrix) * vec4(cameraPosition, 1.0)).xyz;`);
+    sh.fragmentShader = 'varying vec3 vMugP, vMugC;\nvarying vec2 vMugL;\n' + sh.fragmentShader
+      .replace('#include <clipping_planes_pars_fragment>', '#include <clipping_planes_pars_fragment>\n' + MUG_GLSL)
+      .replace('#include <opaque_fragment>', `
+      vec3 gT = vec3(${t.toFixed(3)}) * (1.0 - EnvironmentBRDF(normal, geometryViewDir, material.specularColorBlended, material.specularF90, material.roughness));
+      vec3 gX = totalDiffuse * ${(1 - t).toFixed(3)} + totalSpecular + totalEmissiveRadiance;
+      vec3 vDir = normalize(vMugP - vMugC); float px = length(fwidth(vDir)) * distance(vMugP, vMugC) * 1.4;
+      vec3 nL = normalize(vec3(vMugP.x, -0.0008, vMugP.z)), own = mugHit(vMugC, vMugP, 1e-4, 0.985) * inside; // 0.985: 맥주·거품은 18각형이라 원보다 조금 작음
+      vec3 rf = mugHit(vMugC, vMugP + refract(vDir, nL, 1.0 / 1.5) * 0.01, px, 0.993) * inside;
+      vec3 cBeer = totalDiffuse * vec3(0.694, 0.262, 0.0103) + vec3(0.0405, 0.0093, 0.0), cFoam = totalDiffuse * vec3(1.0, 0.939, 0.807), cTop = (vMugL.y > 0.0 ? cFoam : cBeer) * MUG_TOP;
+      float in0 = own.x + own.y + own.z, out1 = max(1.0 - rf.x - rf.y - rf.z, 0.0);
+      float w = dot(own, rf) + (1.0 - in0) * out1; // 비친것 중 바로 뒤 배경과 같은 몫. 나머지(cT)는 옆에 있는 색
+      vec3 cT = cBeer * rf.x * (1.0 - own.x) + cFoam * rf.y * (1.0 - own.y) + cTop * rf.z * (1.0 - own.z) + vec3(0.05, 0.08, 0.03) * in0 * out1;
+      #ifdef TONE_MAPPING
+        #define G_ENC(c) sRGBTransferOETF(vec4(toneMapping(c), 1.0)).rgb
+        vec3 b0 = in0 > 0.5 ? cBeer * own.x + cFoam * own.y + cTop * own.z : vec3(0.045, 0.05, 0.012), b1 = b0 * 1.1 + 0.002;
+        vec3 e0 = G_ENC(b0), f0 = G_ENC(gX + gT * (cT + b0 * w)), f1 = G_ENC(gX + gT * (cT + b1 * w)), e1 = G_ENC(b1);
+        vec3 k3 = opacity * (f1 - f0) / max(e1 - e0, vec3(1e-4)) + (1.0 - opacity);
+        float gK = clamp(dot(k3, vec3(0.3333)), 0.0, 1.0);
+        gl_FragColor = vec4(max(opacity * f0 + (1.0 - opacity) * e0 - gK * e0, 0.0), 1.0 - gK);
+      #else
+        gl_FragColor = vec4(opacity * (gX + gT * cT), opacity - opacity * w * dot(gT, vec3(0.3333)));
+      #endif`.replaceAll('inside', inside.toFixed(1)).replaceAll('MUG_TOP', HQ ? 'vec3(6.3, 5.3, 4.9)' : 'vec3(1.56, 1.6, 1.52)'))
+      .replace('#include <tonemapping_fragment>', '').replace('#include <colorspace_fragment>', '').replace('#include <fog_fragment>', '#ifdef USE_FOG\n gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor * gl_FragColor.a, 1.0 - exp(-fogDensity * fogDensity * vFogDepth * vFogDepth));\n#endif').replace('#include <premultiplied_alpha_fragment>', '');
+  };
+  m.customProgramCacheKey = () => 'clearGlass' + a + '_' + t + '_' + inside;
+  return m;
+}
 // ---------- 칩 ----------
 const HQ = QUALITY !== 'low'; // 화질 높음 (조명을 받는 재질·질감)
 const chipGeo = new THREE.CylinderGeometry(CHIP_R, CHIP_R, CHIP_H, 40);
@@ -196,6 +269,7 @@ function chipMat(denom) {
   }
   return chipMats[denom];
 }
+const layerOf = d => DENOMS.findIndex(x => x[0] === d);
 let MAX_DENOM = 100;
 function setChipScale(bb) { MAX_DENOM = Math.max(1, bb * 25); } // 100/200이면 5000칩까지
 function breakdown(amount) {
@@ -214,8 +288,9 @@ function breakdown(amount) {
 }
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _qa = new THREE.Quaternion();
 function makePile(amount, { cap = 18, maxCols = 8, row = false } = {}) {
-  const g = new THREE.Group();
+  const g = new ChipPile();
   if (amount <= 0) return g;
+  chipBatch?.piles.add(g);
   let cols = [];
   const parts = breakdown(amount);
   const plaques = parts.filter(p => p.plaque);
@@ -230,16 +305,14 @@ function makePile(amount, { cap = 18, maxCols = 8, row = false } = {}) {
   }
   const offs = [[0, 0], [1, 0], [0.5, 0.87], [-0.5, 0.87], [-1, 0], [-0.5, -0.87], [0.5, -0.87], [1.5, 0.87]];
   cols.forEach((col, i) => {
-    const im = new THREE.InstancedMesh(chipGeo, chipMat(col.d), col.k);
+    const layer = layerOf(col.d);
     let [ox, oz] = offs[i % offs.length];
     if (row) { const per = Math.min(cols.length, 4); ox = (per - 1) / 2 - (i % 4); oz = Math.floor(i / 4) * 1.05; } // 4줄씩, 넘치면 테이블 안쪽으로 (펠트 밖으로 안 나가게)
     for (let j = 0; j < col.k; j++) {
       _e.set(0, Math.random() * 6.28, 0); _q.setFromEuler(_e);
       _m.compose(v3(ox * CHIP_R * 2.1 + (Math.random() - 0.5) * 0.002, CHIP_H / 2 + j * CHIP_H, oz * CHIP_R * 2.1 + (Math.random() - 0.5) * 0.002), _q, v3(1, 1, 1));
-      im.setMatrixAt(j, _m);
+      g.addChip(layer, _m);
     }
-    im.castShadow = true; im.receiveShadow = true;
-    g.add(im);
   });
   // 플라크는 칩 옆에 따로 겹쳐 쌓음. 한 줄에 PL_CAP장까지, 넘치면 옆·안쪽으로 줄을 더 놓고 (예전엔 큰 판돈에서 한 줄로 천장까지 솟음)
   let py = 0;
@@ -258,7 +331,14 @@ function makePile(amount, { cap = 18, maxCols = 8, row = false } = {}) {
   });
   return g;
 }
-function disposePile(g) { if (!g) return; g.parent?.remove(g); g.traverse(o => o.isInstancedMesh && o.dispose()); }
+let chipBatch = null; // 테이블 위 모든 칩을 한꺼번에 그림 (World 가 만듦)
+function disposePile(g) { if (!g) return; chipBatch?.piles.delete(g); g.parent?.remove(g); g.traverse(o => o.isInstancedMesh && o.dispose()); }
+// 칩 더미가 가운데에서 dir(바닥 방향, 더미 좌표계) 쪽으로 얼마나 뻗는지 (m)
+function pileReach(g, dir) {
+  let m = 0; for (let i = 0; i < (g.local?.length || 0); i += 16) m = Math.max(m, g.local[i + 12] * dir.x + g.local[i + 14] * dir.z + CHIP_R); // 둥근 칩은 자리만 적혀 있음 (batch.js ChipPile)
+  g.children.forEach(im => { if (!im.isInstancedMesh || !im.count) return; im.getMatrixAt(0, _m); const e = _m.elements, pl = im.geometry === plaqueGeo; m = Math.max(m, e[12] * dir.x + e[14] * dir.z + (pl ? Math.abs(dir.x) * PL_W / 2 + Math.abs(dir.z) * PL_D / 2 : CHIP_R)); });
+  return m;
+}
 
 // ---------- 휘어지는 카드 ----------
 const backMat = new THREE.MeshStandardMaterial({ map: TX.cardBack(), roughness: HQ ? 0.5 : 0.4, side: THREE.FrontSide, alphaTest: 0.5 });
@@ -357,6 +437,12 @@ function updateAnims(dt) {
   }
   anims.unshift(...keep); // done 안에서 새로 등록된 동작은 뒤에 그대로
 }
+// 카드가 밀려난 빠르기로 미끄러지다 마찰로 멈춤 (처음이 가장 빠르고 끝에서 0)
+function slideCard(card, to, { yaw, flip, dur = 0.8, done } = {}) {
+  const gen = card.gen; let p0, y0, f0; card.busy = true;
+  anim(dur, 0, (u, first) => { if (card.gen !== gen) return; if (first) { p0 = card.pos.clone(); y0 = card.yaw; f0 = card.flip; } const e = 1 - (1 - u) * (1 - u); card.pos.lerpVectors(p0, to, e); if (yaw != null) card.yaw = y0 + (yaw - y0) * e; if (flip != null) card.flip = f0 + (flip - f0) * Math.min(1, u * 2.2); card.apply(); },
+    () => { if (card.gen !== gen) return; card.busy = false; done && done(); });
+}
 // 게임 시계 기준으로 나중에 실행 (setTimeout은 실제 시간이라 프레임이 끊기면 카드·칩 애니메이션과 어긋남)
 function later(sec, fn) { const a = { t: -Math.max(0, sec), dur: 0.0001, started: false, cancel: false, fn: (u, f) => { if (f && !a.cancel) fn(); } }; anims.push(a); return a; }
 const ease = u => 1 - Math.pow(1 - u, 3);
@@ -400,12 +486,16 @@ class SeatView {
     this.yaw = xf.yaw;
     this.group.rotation.y = this.yaw;
     world.scene.add(this.group);
-    this.group.add(world.makeChair());
+    this.group.add(this.chair = world.makeChair());
     this.group.updateMatrixWorld(true);
     this.char = null;
     this.cards = [new Card3D(world.scene), new Card3D(world.scene)];
     this.cards[0].setPeelDir(-0.13); this.cards[1].setPeelDir(0.13);
     this.mugLocal = this.group.worldToLocal(mugWorld(idx)); this.mugLocal.y = SEAT.mug.y;
+    { // 잔을 쥐는 방향: 레일이 굽은 자리에서는 그만큼 돌려 쥠 (안 그러면 손목 아래가 레일에 겹침). 잔도 같은 각으로 놓아 둠
+      const w = mugWorld(idx), n = v3(w.x - Math.max(-A, Math.min(A, w.x)), 0, w.z).applyAxisAngle(v3(0, 1, 0), -this.group.rotation.y);
+      this.mugYaw = -Math.atan2(n.x, -n.z); this.mugRot = new THREE.Quaternion().setFromAxisAngle(v3(0, 1, 0), this.mugYaw);
+    }
     this.stackLocal = this.group.worldToLocal(stackWorld(idx)); this.stackLocal.y = SEAT.stack.y;
     this.mug = world.makeMug(); this.mug.position.copy(this.mugLocal); this.mug.visible = false;
     this.group.add(this.mug);
@@ -425,7 +515,7 @@ class SeatView {
     this.group.add(this.glow);
     this.shuffleChips = new THREE.Group();
     // 두 색 칩 더미 (5개씩) — 사진처럼 50(파랑)·100(검정)이 기본, 내 칩 구성에 맞춰 바뀜
-    for (let i = 0; i < 8; i++) { const m = new THREE.Mesh(chipGeo, chipMat(i < 4 ? 500 : 1000)); m.castShadow = true; this.shuffleChips.add(m); }
+    for (let i = 0; i < 8; i++) { const m = new THREE.Object3D(); m.userData.layer = layerOf(i < 4 ? 500 : 1000); this.shuffleChips.add(m); chipBatch.loose.push(m); }
     this.shuffleChips.position.copy(SEAT.shuffle); this.shuffleChips.visible = false;
     this.group.add(this.shuffleChips);
     // 시선 판정용 (보이지 않음)
@@ -458,16 +548,17 @@ class SeatView {
     const key = p ? `${p.name}|${p.color}|${p.avatar}|${isSelf}|${p.made ? JSON.stringify(p.made) : ''}` : '';
     if (key === this.playerKey) return;
     this.playerKey = key;
-    if (this.leaving) { this.group.remove(this.leaving.root); this.leaving = null; }
+    if (this.leaving) { this.drop(this.leaving); this.leaving = null; }
     if (this.char) {
       const old = this.char; this.char = null;
-      if (anim && !p && !this.isSelf) { this.leaving = old; old.startEnter(-1, () => { if (this.leaving === old) { this.group.remove(old.root); this.leaving = null; this.mug.visible = !!this.char; } }); }
-      else this.group.remove(old.root);
+      if (anim && !p && !this.isSelf) { this.leaving = old; old.startEnter(-1, () => { if (this.leaving === old) { this.drop(old); this.leaving = null; this.mug.visible = !!this.char; } }); }
+      else this.drop(old);
     }
     if (p) {
       const ch = this.char = new Character({ color: p.color || '#3a6ea5', seed: hash(p.name) + this.idx, isSelf, made: p.made || null });
-      ch.mugPos = this.mugLocal.clone(); ch.stackPos = this.stackLocal.clone();
+      ch.mugPos = this.mugLocal.clone(); ch.mugYaw = this.mugYaw; ch.stackPos = this.stackLocal.clone(); ch.side = this.idx < 4 ? -1 : 1; // 드나드는 쪽
       this.group.add(ch.root);
+      if (!avatarsEnabled) ch.batch = RigidBody.of(ch, this.world.scene); // 도형 몸을 한 번에 그림
       const enter = anim && !isSelf;
       let go = null;
       // 실사 아바타를 받는 동안엔 숨겨 두었다가(도형 몸이 잠깐 보였다 바뀌는 것 방지) 받으면 그 몸으로 나타남
@@ -479,12 +570,15 @@ class SeatView {
       }
       if (avatarsEnabled) {
         const name = PLAYER_AVATARS.includes(p.avatar) ? p.avatar : PLAYER_AVATARS[hash(p.name) % PLAYER_AVATARS.length];
-        loadAvatar(name).then(src => { if (this.char === ch) { const body = new AvatarBody(src, { firstPerson: isSelf }); if (p.made) { try { customizeBody(body, name, p.made, AVATAR_LOOKS[name]); } catch (e) { console.warn('made', e); } } ch.attachBody(body); go?.(); } }).catch(e => { console.warn('avatar', e); go?.(); });
+        loadAvatar(name).then(src => { if (this.char === ch) { const body = new AvatarBody(src, { firstPerson: isSelf }); if (p.made) { try { customizeBody(body, name, p.made, AVATAR_LOOKS[name]); } catch (e) { console.warn('made', e); } } ch.attachBody(body); quickBody(ch); ch.avatarName = name; holdAvatar(name); go?.(); } }).catch(e => { console.warn('avatar', e); go?.(); });
       }
     }
     this.isSelf = isSelf;
     this.mug.visible = !!p || !!this.leaving; // 일어나 떠나는 동안엔 잔도 그대로
   }
+
+  // 떠난 사람: 장면에서 빼고 묶은 몸도 버림
+  drop(ch) { this.group.remove(ch.root); ch.batch?.dispose(); ch.batch = null; freeCharacter(ch); }
 
   updateLabel(p, active, progress) {
     if (!p || this.isSelf) { this.label.visible = false; return; }
@@ -524,34 +618,8 @@ class SeatView {
     const ch = this.char;
     if (ch) ch.update(dt, t);
     this.leaving?.update(dt, t);
-    const bf = this.betFollow;
-    if (bf) {
-      const os = ch?.oneShot;
-      if (!ch || os !== bf.os) { bf.pile.position.copy(bf.to); this.betFollow = null; }
-      else {
-        bf.both = os.name === 'allin';
-        const u = os.t / os.dur, [g0, g1] = bf.both ? [0.27, 0.66] : [0.3, 0.7];
-        // 칩은 항상 테이블 위에서, 손가락 끝 바로 앞에 붙어 밀려감 (위에서 봐도 손 앞에 칩이 보이게, 공중으로 들리지 않게)
-        const tip = bf.both ? this.tipWorld('l').lerp(this.tipWorld('r'), 0.5) : this.tipWorld('l');
-        const dir = bf.to.clone().sub(bf.from).setY(0).normalize();
-        const tgt = v3(tip.x, TABLE_Y, tip.z).addScaledVector(dir, 0.026);
-        const lc = this.group.worldToLocal(tgt.clone()); if (lc.z < 0.47) { lc.z = 0.47; tgt.copy(this.group.localToWorld(lc)); } // 펠트 밖(레일)으로 안 나가게
-        // 손가락이 칩 뒤에 닿는 순간부터 같이 움직임 (그 전엔 스택 옆 제자리)
-        if (!bf.grab && u >= g0 - 0.06 && (tgt.distanceTo(bf.from) < 0.03 || u >= g0 + 0.06)) bf.grab = true;
-        if (!bf.grab) bf.pile.position.copy(bf.from);
-        else if (u < g1) {
-          bf.pile.position.lerp(tgt, Math.min(1, dt * 20));
-        } else {
-          // 손을 뗀 자리에 그대로 내려놓음 (칩이 혼자 미끄러져 가지 않게)
-          // 손을 떼면 밀던 힘으로 베팅 라인 너머(내 칸 밖)까지 미끄러져 멈춤
-          if (!bf.released) {
-            bf.released = true; const lc = this.group.worldToLocal(bf.pile.position.clone().setY(TABLE_Y));
-            lc.z = Math.max(lc.z, SEAT.bet.z); bf.to = this.group.localToWorld(lc);
-          }
-          bf.pile.position.lerp(bf.to, Math.min(1, dt * 9));
-        }
-      }
-    }
+    ch?.batch?.sync(); this.leaving?.batch?.sync();
+    { const c = ch?.chairAt ?? this.leaving?.chairAt; this.chair.position.z += ((c ? c.z : 0) - this.chair.position.z) * (c ? 1 : 1 - Math.exp(-dt * 5)); } // 앉거나 일어날 때 의자가 몸과 같이 밀려 나왔다 들어감 (떠난 뒤엔 천천히 제자리)
     const C = ch?.cur;
     // 카드 들춰보기: 엄지로 들어 올리면 카드가 휨
     const lift = C && !this.inMuck ? C.cardLift : 0;
@@ -563,32 +631,12 @@ class SeatView {
       c.setBend(lift * (i ? 1 : 0.95), (i ? 1 : 1.12) * (ch && ch.isSelf ? (this.world.selfTight ?? 4.5) : 1)); // 내 카드는 숫자가 보이게 더 들춤
     });
     const mw = C ? Math.min(1, Math.max(0, C.mugHeld)) : 0;
-    // 잔을 잡으러 가는/내려놓는 동안: 손 안의 잔 자리가 컵홀더의 잔과 정확히 겹치도록 손 위치를 보정 → 잔이 손가락 사이로 미끄러지지 않음
-    if (ch && ch.body && ch.oneShot && (ch.oneShot.name === 'drink' || ch.oneShot.name === 'beer')) {
-      const { p, n } = ch.body.palm(ch, 'l');
-      const hp0 = p.clone().addScaledVector(n, this.world.mugN ?? 0.065); hp0.y -= this.world.mugY ?? 0.065;
-      const err = this.mugLocal.clone().sub(hp0);
-      ch.mugCorr ||= v3(0, 0, 0);
-      const uu = ch.oneShot.t / ch.oneShot.dur;
-      if (err.length() < 0.12 && (uu < 0.2 || (uu > 0.74 && uu < 0.84))) ch.mugCorr.addScaledVector(err, Math.min(1, dt * 8)); // 잡기 직전·내려놓기 직전에만 보정
-    } else if (ch && ch.mugCorr) ch.mugCorr.multiplyScalar(0.9);
     if (mw > 0.001) {
-      // 잡는 순간 순간이동하지 않게: 컵홀더 위치 ↔ 손 안 위치를 잡는 정도(mw)로 섞음
-      const hp = new THREE.Vector3(); let tilt = 0;
-      if (ch.body) {
-        const { p, n } = ch.body.palm(ch, 'l');
-        tilt = Math.max(0, Math.min(1, (p.y - 0.95) / 0.25)); // 입 높이에 가까울수록 잔을 기울임
-        hp.copy(p).addScaledVector(n, this.world.mugN ?? 0.065); hp.y -= this.world.mugY ?? 0.065;
-      } else { const h = C.lH; hp.set(h.x - 0.02, h.y - 0.07, h.z + 0.03); tilt = Math.max(0, Math.min(1, (h.y - 0.95) / 0.25)); }
-      // 잔은 손이 쥔 곳(잔 가운데 높이)을 축으로 기울임 → 기울여도 잔이 손에서 빠져나가거나 손가락을 뚫고 들어가지 않음
-      // (예전엔 잔 바닥을 축으로 기울여, 마실 때 잔 몸통이 손에서 5cm쯤 밀려나 손과 잔이 겹쳐 보였음)
-      const gy = this.world.mugY ?? 0.065;
-      // 맥주 끼얹기: 잔 입구를 맞힐 사람 쪽(mugAimYaw)으로 확 기울임. 기울기 시작할 때 방향이 툭 바뀌지 않게 기울기에 맞춰 돌림
-      const pour = Math.max(0, Math.min(1, C.mugPour || 0));
-      this.mug.rotation.set((-1.0 * tilt * (1 - pour) + 1.9 * pour) * mw, (C.mugAimYaw || 0) * Math.min(1, pour * 4), 0, 'YXZ');
-      hp.y += gy; hp.sub(v3(0, gy, 0).applyEuler(this.mug.rotation));
-      this.mug.position.copy(this.mugLocal).lerp(hp, mw);
-      this.mugLast = hp.clone();
+      if (ch.body) { // 잔은 실제 손 뼈에 붙어 있음 (손 모양을 잔에 맞출 때 잰 자리: character.js MUG_IN)
+        const h = ch.body.B.L_Hand, q = h.getWorldQuaternion(new THREE.Quaternion()).multiply(ch.body.handOff.l.clone().invert()), gq = this.group.getWorldQuaternion(new THREE.Quaternion()).invert();
+        this.mug.position.copy(this.group.worldToLocal(MUG_IN.p.clone().applyQuaternion(q).add(h.getWorldPosition(new THREE.Vector3())))); this.mug.quaternion.copy(gq.multiply(q).multiply(MUG_IN.q));
+      } else { const h = ch.arms.l.hand.group, q = h.getWorldQuaternion(new THREE.Quaternion()), gq = this.group.getWorldQuaternion(new THREE.Quaternion()).invert(); this.mug.position.copy(this.group.worldToLocal(MUG_IN.p.clone().add(v3(0, 0, -0.055)).applyQuaternion(q).add(h.getWorldPosition(new THREE.Vector3())))); this.mug.quaternion.copy(gq.multiply(q).multiply(MUG_IN.q)); }
+      this.mugLast = this.mug.position.clone();
       this.mugMw = mw;
     } else {
       // 내려놓는 순간: 손이 놓은 자리에 그대로 둠 (컵홀더 중심에서 3cm 이내) → 잔이 손가락 쪽으로 튀지 않게
@@ -599,25 +647,19 @@ class SeatView {
         if (ch) ch.mugPos = this.mugLocal.clone();
       }
       this.mugMw = 0;
-      this.mug.position.copy(this.mugLocal);
-      this.mug.rotation.set(0, 0, 0, 'YXZ');
+      const far = this.mug.position.distanceTo(this.mugLocal); // 마시다가 다른 동작이 끼어들면 잔이 순간이동하지 않고 재빨리 제자리로 내려감
+      if (far > 0.004) { const k = 1 - Math.exp(-dt * 9); this.mug.position.lerp(this.mugLocal, k); this.mug.quaternion.slerp(this.mugRot, k); } else { this.mug.position.copy(this.mugLocal); this.mug.quaternion.copy(this.mugRot); }
     }
-    const sh = C && C.shuffle > 0.5;
-    this.shuffleChips.visible = !!sh;
-    if (sh && ch.body) { // 칩이 손 안에 오도록 손바닥 바로 아래에 둠
-      const { p } = ch.body.palm(ch, 'r'), tip = ch.body.fingertip(ch, 'r');
-      const fw = tip.clone().sub(p).setY(0); if (fw.lengthSq() < 1e-6) fw.set(0, 0, 1); fw.normalize();
-      const sd = v3(fw.z, 0, -fw.x);
-      const F = this.world.shufF ?? -0.005, S = this.world.shufS ?? 0.03; // 손바닥 아래(엄지 쪽으로 약간): 엄지와 새끼로 두 더미를 감싸고 엄지·검지 사이로 칩이 보이게
-      const q = v3(p.x + fw.x * F + sd.x * S, TABLE_Y, p.z + fw.z * F + sd.z * S), h = SEAT.shuffle; // 좌석 기준 좌표
-      // 손이 셔플 자리로 오는 중에도 칩은 셔플 자리 근처(펠트 위)에만 — 음료칸·레일로 끌려가지 않게
-      q.x = h.x + Math.max(-0.07, Math.min(0.07, q.x - h.x)); q.z = h.z + Math.max(-0.05, Math.min(0.05, q.z - h.z));
-      this.shuffleChips.position.set(q.x, TABLE_Y, q.z);
-    } else this.shuffleChips.position.copy(SEAT.shuffle);
+    // 칩은 손에 쥐고 와서 내려놓고, 끝나면 쥐고 돌아감 (예전: 손이 오면 칩이 갑자기 생기고 손을 따라 미끄러졌음)
+    const sh = ch && (ch.shufW || 0) > (ch.body ? 0.36 : 0.5);
+    this.shuffleChips.visible = !!sh; this.shuffleChips.position.copy(SEAT.shuffle);
+    if (sh && ch.body && ch.shufW < 1) {
+      const k = Math.min(1, (1 - ch.shufW) / 0.12), d = C.rH.clone().sub(v3(-0.179, 0.87, 0.539)).multiplyScalar(k * k * (3 - 2 * k)); d.y = Math.max(0, d.y); this.shuffleChips.position.add(d);
+    }
     if (sh) {
       // 칩 리플 셔플 (4+4): 나란히 둔 두 더미를 번갈아 끼워 한 더미로 → 위 절반을 옆으로 나눔 → 반복
       // 순서 변화: 색 분리 → 1개씩 번갈아 → 2개씩 번갈아 → 다시 색 분리 (3번마다 원래대로)
-      const T = 2.4, cyc = Math.floor(t / T), p = (t / T) % 1, H = CHIP_H, D = CHIP_R * 1.02;
+      const T = 2.4, tt = ch.shufT || 0, cyc = Math.floor(tt / T), p = (tt / T) % 1, H = CHIP_H, D = CHIP_R * 1.02;
       let L = [0, 1, 2, 3], R = [4, 5, 6, 7]; // 아래→위 순서의 칩 번호
       for (let c = 0; c < cyc % 3; c++) { const m = []; for (let i = 0; i < 4; i++) m.push(L[i], R[i]); L = m.slice(0, 4); R = m.slice(4); }
       const merged = []; for (let i = 0; i < 4; i++) merged.push(L[i], R[i]);
@@ -639,11 +681,11 @@ class SeatView {
         m.position.set(x, H / 2 + y * H, 0);
         m.rotation.set(0, 0, 0.3 * tilt);
       });
-      const ph = Math.floor((t / T) * 2);
+      const ph = Math.floor((tt / T) * 2);
       if (ph !== this._shT) { this._shT = ph; if (ph % 2) sfx.chips(5); }
     }
     if (C && C.tap > 0.5) {
-      const k = Math.floor(t * 16 / (Math.PI * 2) * 4);
+      const k = ch.body ? tapCount(t) : Math.floor(t * 16 / (Math.PI * 2) * 4);
       if (k !== this._tapK) { this._tapK = k; sfx.tap(); }
     }
     if (this.glow.visible) {
@@ -651,6 +693,15 @@ class SeatView {
       this.glow.material.opacity = mine ? 0 : 0.45 + Math.sin(t * 4) * 0.2;
     }
   }
+}
+
+// 떠난 사람이 쓰던 것을 그래픽 메모리에서 내림. 실사 몸의 모양·그림은 같은 몸을 쓰는 사람이 없을 때만 (다시 앉으면 그때 다시 올라감)
+function freeCharacter(ch) {
+  const body = ch.body?.model, own = new Set();
+  ch.root.traverse(o => { if (!o.isMesh) return; for (let a = o; a; a = a.parent) if (a === body) return; own.add(o); });
+  for (const o of own) { o.geometry.dispose(); [o.material].flat().forEach(m => m.dispose()); }
+  ch.fadeBase?.forEach((_, m) => m.dispose()); // 등장·퇴장 때 복제한 재질
+  if (ch.body) { ch.body.dispose?.(); releaseAvatar(ch.avatarName); ch.avatarName = null; }
 }
 
 // ---------- 월드 ----------
@@ -662,7 +713,7 @@ export class World {
     r.setPixelRatio(Math.min(window.devicePixelRatio, { high: 2, mid: 1.5, low: 1 }[QUALITY]));
     r.shadowMap.enabled = !this.low;
     this.maxAniso = r.capabilities.getMaxAnisotropy(); setAnisotropy(this.maxAniso);
-    r.shadowMap.type = THREE.PCFShadowMap;
+    r.shadowMap.type = THREE.PCFShadowMap; shadowOnlyLayer(r);
     r.toneMapping = THREE.ACESFilmicToneMapping;
     r.toneMappingExposure = 1.0;
     r.outputColorSpace = THREE.SRGBColorSpace;
@@ -684,6 +735,7 @@ export class World {
     if (this.hq) { s.environment = backroomEnvironment(r); s.environmentIntensity = 0.9; setDealerEnvironment(softEnvironment(r)); }
     this.buildRoom();
     this.buildTable();
+    this.statics = []; s.traverse(o => { if (o.isMesh && !/^칩/.test(o.name)) this.statics.push(o); });
     this.seats = Array.from({ length: NSEAT }, (_, i) => new SeatView(this, i));
     this.board = Array.from({ length: 5 }, () => { const c = new Card3D(s); c.group.scale.setScalar(BOARD_S); if (!HQ) c.faceMat.emissiveIntensity = 0.05; return c; });
     this.burns = Array.from({ length: 3 }, () => new Card3D(s));
@@ -696,6 +748,10 @@ export class World {
     this.potHit.position.copy(POT_POS).add(v3(0, 0.05, 0));
     this.potHit.userData = { kind: 'pot' };
     s.add(this.potHit);
+    this.fit = new TexFit(r, s, this.camera);
+    this.batches = []; this.drawCam = this.camera;
+    this.bakeRoom(); this.bakeMugs(); this.bakeCards();
+    s.onBeforeRender = (_r, _s, cam) => { this.drawCam = cam; this.chips.fill(); for (const b of this.batches) b.fill(cam); }; // 위치가 모두 정해진 뒤, 그리기 바로 전에 묶음의 자리를 채움
     this.raycaster = new THREE.Raycaster();
     this.state = null;
     this.turnEnd = 0;
@@ -720,57 +776,7 @@ export class World {
   buildRoom() {
     const s = this.scene;
     const hq = this.hq;
-    const floorT = TX.plankTexture(); floorT.repeat.set(4, 4);
-    const floorM = hq ? new THREE.MeshStandardMaterial({ map: floorT, normalMap: TX.normalFrom(floorT, 3), roughnessMap: TX.roughFrom(floorT, 0.45, 0.9), roughness: 1, color: '#c9b29a' }) : new THREE.MeshLambertMaterial({ map: floorT });
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), floorM);
-    floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; s.add(floor);
-    const brick = TX.brickTexture(); brick.repeat.set(3, 1.5);
-    const wallM = hq ? new THREE.MeshStandardMaterial({ map: brick, normalMap: TX.normalFrom(brick, 4), normalScale: new THREE.Vector2(1.2, 1.2), roughness: 0.92 }) : new THREE.MeshLambertMaterial({ map: brick });
-    for (let i = 0; i < 4; i++) {
-      const w = new THREE.Mesh(new THREE.PlaneGeometry(14, 5), wallM);
-      w.position.y = 2.5; w.rotation.y = i * Math.PI / 2;
-      w.position.x = Math.sin(i * Math.PI / 2) * -5.5; w.position.z = Math.cos(i * Math.PI / 2) * -5.5;
-      s.add(w);
-    }
-    const shelfM = hq ? new THREE.MeshStandardMaterial({ map: TX.woodTexture('#3b2112'), roughness: 0.6 }) : new THREE.MeshLambertMaterial({ map: TX.woodTexture('#3b2112') });
-    const stripM = new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.72, 0.42).multiplyScalar(hq ? 3 : 1) });
-    const bottleMats = {};
-    const bottleCols = ['#3c6e2f', '#7a3d12', '#244a6e', '#8a7a2a', '#5e1d1d'];
-    for (const [z, ry] of [[-5.3, 0], [5.3, Math.PI]]) for (let k = 0; k < 2; k++) {
-      const g = new THREE.Group(); g.rotation.y = ry; s.add(g);
-      const shelf = new THREE.Mesh(new THREE.BoxGeometry(4, 0.05, 0.35), shelfM);
-      shelf.position.set(0, 1.4 + k * 0.6, -5.3); g.add(shelf);
-      if (hq) { const st = new THREE.Mesh(new THREE.BoxGeometry(3.9, 0.012, 0.02), stripM); st.position.set(0, 1.37 + k * 0.6, -5.17); g.add(st); } // 선반 아래 조명 줄 (병이 뒤에서 빛남)
-      for (let b = 0; b < 14; b++) {
-        const h = 0.25 + Math.random() * 0.15;
-        const col = bottleCols[(b + k) % 5];
-        const m = bottleMats[col] || (bottleMats[col] = hq ? new THREE.MeshStandardMaterial({ color: col, roughness: 0.12, metalness: 0.1, emissive: col, emissiveIntensity: 0.35, envMapIntensity: 1.6 }) : new THREE.MeshLambertMaterial({ color: col, emissive: col, emissiveIntensity: 0.25 }));
-        const bt = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.05, h, 12), m);
-        bt.position.set(-1.8 + b * 0.27, 1.425 + k * 0.6 + h / 2, -5.25);
-        const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.03, 0.1, 8), m);
-        neck.position.y = h / 2 + 0.05; bt.add(neck); g.add(bt);
-      }
-    }
-    if (hq) { // 배경 네온 (빛번짐이 나는 진짜 네온관 + 벽을 물들이는 빛)
-      const neon = new THREE.PointLight('#ff3050', 2.2, 5, 2); neon.position.set(-3, 2.5, -5.0); s.add(neon);
-      const neon2 = new THREE.PointLight('#3a8cff', 1.4, 5, 2); neon2.position.set(3.5, 2, 5.0); s.add(neon2);
-      const tube = (w, h, col, k) => {
-        const sh = new THREE.Shape(), r = h / 2; sh.absarc(-w / 2 + r, 0, r, Math.PI / 2, Math.PI * 1.5); sh.absarc(w / 2 - r, 0, r, -Math.PI / 2, Math.PI / 2); sh.closePath();
-        const pts = sh.getPoints(48).map(p => new THREE.Vector3(p.x, p.y, 0));
-        return new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 96, 0.012, 6, true), new THREE.MeshBasicMaterial({ color: new THREE.Color(col).multiplyScalar(k) }));
-      };
-      const n1 = tube(1.5, 0.42, '#ff2a4a', 4); n1.position.set(-3, 2.5, -5.47); s.add(n1);
-      const n1b = tube(1.2, 0.2, '#ffd0d8', 3); n1b.position.set(-3, 2.5, -5.47); s.add(n1b);
-      const n2 = tube(1.0, 0.3, '#3a9cff', 4); n2.position.set(3.5, 2.0, 5.47); n2.rotation.y = Math.PI; s.add(n2);
-      // 양쪽 벽등 (방이 완전히 검게 묻히지 않게, 그림자 없는 약한 빛)
-      for (const x of [-5.3, 5.3]) {
-        const sc = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.32, 0.22), new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.75, 0.48).multiplyScalar(2.5) }));
-        sc.position.set(x, 2.2, 0); s.add(sc);
-      }
-    } else if (this.q === 'high') { // (예전 'high' 값은 이제 쓰지 않음)
-      const neon = new THREE.PointLight('#ff4060', 1, 6, 2); neon.position.set(-3, 2.5, -4.8); s.add(neon);
-      const neon2 = new THREE.PointLight('#40a0ff', 0.6, 6, 2); neon2.position.set(3.5, 2, 3.5); s.add(neon2);
-    }
+    this.floor = RM.buildShell(s, hq, this.renderer.toneMappingExposure); // 벽·천장·병·네온은 다 받으면 저절로 나타남
     // 높음: 방은 어둡게 두고 빛은 거의 램프에서만 (주변광은 환경맵이 대신함). 낮음: 예전처럼 방 전체를 고르게 밝힘
     this.lights = { spots: [] };
     s.add(this.lights.hemi = new THREE.HemisphereLight(hq ? '#ffe2c4' : '#fff6ea', hq ? '#3a2a1c' : '#6b5a48', hq ? 0.45 : 1.6));
@@ -781,6 +787,7 @@ export class World {
     sun.castShadow = true; sun.shadow.mapSize.set(sm, sm);
     Object.assign(sun.shadow.camera, { left: -2.3, right: 2.3, top: 2.0, bottom: -2.0, near: 1.5, far: 6 }); sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.02; // 테이블 주변만 그림자
     if (hq) { sun.shadow.radius = 5; sun.shadow.blurSamples = 12; }
+    leanShadow(sun);
     s.add(sun); this.lights.sun = sun;
     // 긴 테이블이라 램프 2개
     for (const x of [-0.75, 0.75]) {
@@ -788,18 +795,8 @@ export class World {
       spot.position.set(x, 2.5, 0); spot.target.position.set(x * 0.8, 0, 0);
       spot.castShadow = false; spot.shadow.mapSize.set(1024, 1024); spot.shadow.bias = -0.0004; spot.shadow.normalBias = 0.02;
       s.add(spot, spot.target); this.lights.spots.push(spot);
-      const shadeM = hq ? new THREE.MeshStandardMaterial({ color: '#16271b', metalness: 0.7, roughness: 0.35 }) : new THREE.MeshLambertMaterial({ color: '#1b2a1f', side: THREE.DoubleSide });
-      const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.34, 0.24, 32, 1, true), shadeM);
-      shade.position.set(x, 2.6, 0); s.add(shade); (this.lamps = this.lamps || []).push(shade);
-      if (hq) { // 갓 안쪽: 전구 빛을 받아 밝게
-        const inner = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.335, 0.235, 32, 1, true), new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.85, 0.62).multiplyScalar(1.6), side: THREE.BackSide }));
-        inner.position.set(x, 2.6, 0); s.add(inner); this.lamps.push(inner);
-      }
-      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 10), new THREE.MeshBasicMaterial({ color: hq ? new THREE.Color(1, 0.92, 0.75).multiplyScalar(12) : '#fff2cc' }));
-      bulb.position.set(x, 2.54, 0); s.add(bulb); this.lamps.push(bulb);
-      const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 2.5, 6), new THREE.MeshBasicMaterial({ color: '#111' }));
-      cord.position.set(x, 3.95, 0); s.add(cord); this.lamps.push(cord);
     }
+    this.lamps = RM.makeLamps(hq, [-0.75, 0.75]); s.add(...this.lamps);
     const fill = new THREE.PointLight(hq ? '#ffd2a8' : '#ffb070', hq ? 2.0 : 0.6, hq ? 4 : 5, 2); fill.position.set(0, hq ? 1.3 : 1.7, 0); // 화질 높음: 펠트에서 튀어 올라 얼굴을 비추는 빛 느낌 s.add(fill); this.lights.fill = fill;
     // 딜러 얼굴·옷 보조등: 바 조명이 붉어서 검은 코트가 갈색, 짙은 머리가 빨갛게 보였음 → 앞 위에서 흰빛으로 딜러만 좁게 비춤
     const dk = new THREE.SpotLight('#fff3e6', hq ? 3.2 : 1.6, 3.2, 0.36, 0.7, 2);
@@ -812,7 +809,7 @@ export class World {
     for (let i = 0; i < n; i++) { pos[i * 3] = (Math.random() - 0.5) * 3; pos[i * 3 + 1] = 0.9 + Math.random() * 1.6; pos[i * 3 + 2] = (Math.random() - 0.5) * 1.6; }
     const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     this.dust = new THREE.Points(pg, new THREE.PointsMaterial({ color: '#ffe2b0', size: 0.008, transparent: true, opacity: 0.0, depthWrite: false }));
-    s.add(this.dust);
+    s.add(this.dust); this.dust.visible = false; // 투명도 0이라 보이지 않음 → 그리지 않음
   }
 
   buildTable() {
@@ -820,7 +817,7 @@ export class World {
     const ext = (outer, hole, depth, mat, y, bevel = 0, rep = 1) => {
       const sh = outer; sh.holes.push(hole);
       const g = new THREE.ExtrudeGeometry(sh, { depth, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 4, curveSegments: 40 });
-      ringFinish(g, rep); if (mat.map) mat.map.repeat.set(1, 1);
+      ringFinish(g, rep);
       const m = new THREE.Mesh(g, mat);
       m.rotation.x = -Math.PI / 2; m.position.y = y; m.castShadow = true; m.receiveShadow = true;
       s.add(m); return m;
@@ -845,17 +842,21 @@ export class World {
     const feltSide = new THREE.Mesh(new THREE.ExtrudeGeometry(feltShape(), { depth: 0.05, bevelEnabled: false, curveSegments: 40 }), new THREE.MeshStandardMaterial({ color: '#174a30', roughness: 1 }));
     feltSide.rotation.x = -Math.PI / 2; feltSide.position.y = TABLE_Y - 0.0505; s.add(feltSide);
     // 음료 칸 (한 단 낮은 원목 선반)
-    const ledgeWood = TX.woodTexture('#6b3d1f', 'rgba(30,12,4,0.3)'); ledgeWood.repeat.set(3, 3);
-    const ledgeM = hq ? new THREE.MeshPhysicalMaterial({ map: ledgeWood, normalMap: TX.normalFrom(ledgeWood, 2.5), roughnessMap: TX.roughFrom(ledgeWood, 0.3, 0.6), roughness: 1, clearcoat: 0.35, clearcoatRoughness: 0.35 })
-      : new THREE.MeshStandardMaterial({ map: ledgeWood, roughness: 0.4, metalness: 0.05 });
-    ext(tableShape(RO - RAIL_W), tableShape(RF, THREE.Path, railInnerR), 0.03, ledgeM, LEDGE_Y - 0.03, 0, 3);
+    const ledgeW = RM.tableWood([0.1204, 0.0379, 0.0111], hq), WR = RM.WOOD_REP; // 숫자: 예전 나무 그림의 평균 색 (밝기는 그대로, 결만 진짜처럼)
+    const ledgeM = hq ? new THREE.MeshPhysicalMaterial({ ...ledgeW, normalScale: new THREE.Vector2(0.45, 0.45), roughness: 0.45, clearcoat: 0.35, clearcoatRoughness: 0.35 })
+      : new THREE.MeshStandardMaterial({ ...ledgeW, roughness: 0.4, metalness: 0.05 });
+    ext(tableShape(RO - RAIL_W), tableShape(RF, THREE.Path, railInnerR), 0.03, ledgeM, LEDGE_Y - 0.03, 0, WR);
+    { // 딜러 자리 양옆에서 음료 칸이 끝나는 곳의 틈으로 바닥이 보이던 것: 바로 아래에 같은 나무를 깔아 둠 (모양·높이는 그대로)
+      const g = new THREE.RingGeometry(railInnerR - 0.04, railInnerR + 0.05, 48, 1, Math.PI * 1.08, Math.PI * 0.84), p = g.attributes.position, u = g.attributes.uv; for (let i = 0; i < p.count; i++) u.setXY(i, p.getX(i) * WR, p.getY(i) * WR);
+      const m = new THREE.Mesh(g, ledgeM); m.rotation.x = -Math.PI / 2; m.position.set(0, LEDGE_Y - 0.002, -NOTCH_CY); m.receiveShadow = true; s.add(m);
+    }
     // 원목 레일 (가장 바깥, 가장 높음)
-    const railWood = TX.woodTexture('#3a1d0e', 'rgba(10,4,1,0.4)'); railWood.repeat.set(6, 6);
-    const railM = hq ? new THREE.MeshPhysicalMaterial({ map: railWood, normalMap: TX.normalFrom(railWood, 2), normalScale: new THREE.Vector2(0.6, 0.6), roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.12 })
-      : new THREE.MeshPhysicalMaterial({ map: railWood, roughness: 0.3, clearcoat: 0.6, clearcoatRoughness: 0.25 });
-    ext(tableShape(RO - 0.02), tableShape(RO - RAIL_W + 0.02, THREE.Path), RAIL_Y - LEDGE_Y - 0.04, railM, LEDGE_Y + 0.02, 0.02, 6);
+    const railW = RM.tableWood([0.0323, 0.0096, 0.0035], hq);
+    const railM = hq ? new THREE.MeshPhysicalMaterial({ ...railW, normalScale: new THREE.Vector2(0.35, 0.35), roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.12 })
+      : new THREE.MeshPhysicalMaterial({ ...railW, roughness: 0.3, clearcoat: 0.6, clearcoatRoughness: 0.25 });
+    ext(tableShape(RO - 0.02), tableShape(RO - RAIL_W + 0.02, THREE.Path), RAIL_Y - LEDGE_Y - 0.04, railM, LEDGE_Y + 0.02, 0.02, WR);
     // 앞판(에이프런)과 다리
-    ext(tableShape(RO), tableShape(RO - 0.06, THREE.Path), 0.14, new THREE.MeshStandardMaterial({ map: TX.woodTexture(), roughness: 0.6 }), LEDGE_Y - 0.17, 0, 2);
+    ext(tableShape(RO), tableShape(RO - 0.06, THREE.Path), 0.14, new THREE.MeshStandardMaterial({ ...RM.tableWood([0.0544, 0.0183, 0.0069], false), roughness: 0.6 }), LEDGE_Y - 0.17, 0, WR);
     for (const x of [-A * 0.8, A * 0.8]) {
       const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.38, LEDGE_Y - 0.17, 20), new THREE.MeshStandardMaterial({ color: '#1e0f08', roughness: 0.6 }));
       ped.position.set(x, (LEDGE_Y - 0.17) / 2, 0); s.add(ped);
@@ -877,16 +878,56 @@ export class World {
     tray.position.set(0, TABLE_Y - 0.047, tz); s.add(tray);
     for (const dz of [-0.058, 0.058]) { const w = new THREE.Mesh(new THREE.BoxGeometry(0.512, 0.05, 0.002), trayM); w.position.set(0, TABLE_Y - 0.025, tz + dz); s.add(w); }
     for (const dx of [-0.256, 0.256]) { const w = new THREE.Mesh(new THREE.BoxGeometry(0.002, 0.05, 0.116), trayM); w.position.set(dx, TABLE_Y - 0.025, tz); s.add(w); }
+    chipBatch = this.chips = new ChipBatch(s, chipGeo, DENOMS.map(d => chipMat(d[0])));
+    const fixed = [];
     [10, 100, 250, 500, 1000, 1000].forEach((c, i) => {
       for (const row of [0, 1]) {
-        const col = new THREE.Mesh(new THREE.CylinderGeometry(CHIP_R * 0.9, CHIP_R * 0.9, 0.065, 16), chipMat(c));
-        col.rotation.z = Math.PI / 2; col.position.set(-0.2 + i * 0.08, TABLE_Y - 0.023, tz - 0.027 + row * 0.054);
-        s.add(col);
+        const col = new THREE.Object3D(); col.rotation.z = Math.PI / 2; col.position.set(-0.2 + i * 0.08, TABLE_Y - 0.023, tz - 0.027 + row * 0.054); col.updateMatrix();
+        fixed.push({ g: new THREE.CylinderGeometry(CHIP_R * 0.9, CHIP_R * 0.9, 0.065, 16), layer: layerOf(c), m: col.matrix, cast: false, recv: false });
       }
     });
-    this.chairMat = new THREE.MeshLambertMaterial({ map: TX.woodTexture('#5a3018') });
-    this.mugGlass = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.05, transmission: 0.6, transparent: true, opacity: 0.45, thickness: 0.01 });
+    chipBatch.fixed(fixed);
+    this.chairMat = RM.chairMaterial(hq);
     this.beer = new THREE.MeshStandardMaterial({ color: '#d98c1a', roughness: 0.3, emissive: '#5a2a00', emissiveIntensity: 0.4 });
+  }
+
+  // 방·테이블·의자처럼 움직이지 않는 것은 재질마다 하나로 합쳐 한 번에 그림 (예전: 병·의자 다리·컵홀더까지 300번 넘게 따로 그림)
+  bakeRoom() {
+    const s = this.scene, lamp = new Set(this.lamps), list = this.statics.filter(o => !lamp.has(o) && o !== this.feltMesh);
+    const top = this.dealerChair.userData.top, base = []; this.dealerChair.traverse(o => { if (o.isMesh && o.parent !== top) base.push(o); });
+    // 앞에 있는 것부터: 사람·카드·칩(0) → 테이블·의자(1) → 바닥·벽(2). 가려질 바닥과 벽을 먼저 칠했다가 덮어 칠하지 않게 (가려진 칸은 그래픽카드가 색을 계산하지 않음)
+    const later = m => { if (!m.material.transparent) { m.geometry.computeBoundingSphere(); m.renderOrder = m.geometry.boundingSphere.radius > 4 ? 2 : 1; } };
+    bakeStatic(s, [...list, ...base]).forEach(later); later(this.feltMesh);
+    bakeStatic(top, [...top.children]); // 딜러 의자 윗부분은 교대 때 돌아가므로 따로
+    this.lamps = bakeStatic(s, this.lamps); // 램프는 세로로 내려다볼 때 함께 숨김
+    // 의자 아홉 개도 한 번에. 앉거나 일어날 때 따로 밀려 움직일 수 있게 자리(빈 묶음)는 남기고 모양만 같이 씀
+    const chairs = this.seats.map(sv => sv.chair), one = chairs[0]; one.updateWorldMatrix(true, true); const inv = one.matrixWorld.clone().invert(), parts = [...one.children];
+    this.batches.push(new Copies(s, mergeParts(parts.map(o => ({ g: o.geometry, m: inv.clone().multiply(o.matrixWorld) }))), parts[0].material.clone(), chairs, { recv: true, order: 1 }));
+    for (const c of chairs) c.clear();
+    this.statics = null; s.add(this.floor);
+  }
+
+  // 잔 아홉 개를 부품마다 한 번에 (맥주·거품·유리·손잡이). 손잡이는 유리보다 뒤에 있으면 먼저, 앞에 있으면 나중에 그림
+  bakeMugs() {
+    const s = this.scene, G = this.mugGeo, mugs = this.seats.map(sv => sv.mug), q = v3(), far = (g, cam) => { const p = v3().setFromMatrixPosition(cam.matrixWorld); return q.set(-0.055, 0.065, 0).applyMatrix4(g.matrixWorld).distanceTo(p) > q.set(0, 0.065, 0).applyMatrix4(g.matrixWorld).distanceTo(p); };
+    const mug = [2, (g, j) => { const L = g.userData.level ?? 1, foam = L > 0.2; return j ? (foam ? 0.015 : 0) : foam ? 0.0155 + 0.1 * L : 0.002 + 0.1 * Math.max(0.02, L); }];
+    const hm = clearGlass(0.45, 0.6, 0);
+    this.batches.push(
+      new Copies(s, G.beer, this.beer, mugs.map(g => g.userData.beer), { cast: true }), new Copies(s, G.foam, G.foamM, mugs.map(g => g.userData.foam)),
+      new Copies(s, G.handle.clone(), hm, mugs, { order: -3, near: true, values: { mug }, show: g => far(g, this.drawCam) }),
+      new Copies(s, G.glass, clearGlass(0.45, 0.6), mugs, { order: -2, near: true, values: { mug } }),
+      new Copies(s, G.handle, hm, mugs, { order: -1, near: true, values: { mug }, show: g => !far(g, this.drawCam) }));
+  }
+  // 휘지 않은 카드의 뒷면은 모두 한 번에. 보는 쪽에서 가려진 면(엎어 놓은 카드의 앞면 등)은 그리라고 시키지도 않음
+  bakeCards() {
+    const list = [...this.seats.flatMap(sv => sv.cards), ...this.board, ...this.burns], by = new Map(list.map(c => [c.group, c])), g = new THREE.PlaneGeometry(CW, CL).rotateX(-Math.PI / 2).translate(0, CH, 0), p = v3(), y = v3();
+    const above = o => { const e = o.matrixWorld.elements; return y.set(e[4], e[5], e[6]).dot(p.setFromMatrixPosition(this.drawCam.matrixWorld).sub(v3(e[12], e[13], e[14]))) > 0; };
+    this.batches.push({ fill: () => { for (const c of list) { if (!c.group.visible) continue; const flat = !(c.bendS > 0.001), up = above(c.group); c.top.layers.mask = flat || !up ? 0 : 1; c.bot.layers.mask = up && flat ? 0 : 1; c.bot.castShadow = !flat; } } });
+    this.batches.push(new Copies(this.scene, g, backMat, list.map(c => c.group), { recv: true, show: o => !(by.get(o).bendS > 0.001) && above(o) }));
+    if (this.hq) { // 그림자용 (윗면·아랫면)
+      const c = new Copies(this.scene, mergeParts([{ g }, { g, m: new THREE.Matrix4().makeRotationX(Math.PI).setPosition(0, CH, 0) }]), backMat, list.map(c => c.group), { cast: true, show: o => !(by.get(o).bendS > 0.001) });
+      c.mesh.layers.set(SHADOW_ONLY); this.batches.push(c);
+    }
   }
 
   // 펠트 인쇄: 베팅 라인, 자리 번호와 칸 구분선, 보드 카드 자리
@@ -943,20 +984,22 @@ export class World {
     const rz = this.trayZ + 0.19 - DEALER_POS.z;
     this.dealerRest = { r: v3(-0.13, TABLE_Y + 0.05, rz + 0.02), l: v3(0.11, TABLE_Y + 0.05, rz) }; // 트레이(매립) 앞 펠트 위
     this.scene.add(this.dealerChair = this.makeSwivelChair()); // 딜러 의자: 교대 때 돌아가는 회전 의자
-    this.dealerChairYaw = 0;
+    this.dealerChairAt = null;
     this.dealer = this.makeDealer(null);
     this.dealer.root.visible = false;
     this.croupierId = undefined; this.croupierSeq = 0;
-    // 방에 들어가기 전(로비 뒤 화면): 사진 딜러 10명 중 한 명. 방에 들어가면 서버가 정한 딜러로 바뀜
-    this.setCroupier(1); // 딜러 1번 고정
+    // 방에 들어가기 전(로비 뒤 화면)의 딜러는 main.js 가 lobbyDealer 로 정함: 그 방에서 쓸 딜러를 그대로 보여 줘서 딜러를 두 명 받지 않게
     const edge = new THREE.MeshStandardMaterial({ color: '#eee8da', roughness: 0.6 });
     this.deckEdge = edge;
     this.deck = new THREE.Mesh(new THREE.BoxGeometry(CW, 0.022, CL), [edge, edge, backMat, edge, edge, edge]);
-    this.deck.castShadow = true; this.deck.scale.setScalar(0.75); // 손에 쥐는 크기 (테이블 카드는 1.5배라 덱도 그대로면 손보다 큼)
+    tidyMesh(this.deck); this.deck.castShadow = true; this.deck.scale.setScalar(0.75); // 손에 쥐는 크기 (테이블 카드는 1.5배라 덱도 그대로면 손보다 큼)
     this.scene.add(this.deck);
   }
+  // 방 상태를 받기 전 화면의 딜러 (상태를 이미 받았으면 그 방의 딜러가 있으므로 아무것도 안 함)
+  lobbyDealer(id) { if (!this.state && this.croupierId === undefined && id >= 1 && id <= DEALER_COUNT) this.setCroupier(id); }
   makeDealer(look) {
     const d = new Character({ color: '#eeeeee', seed: 1, dealer: true, look });
+    d.track = new HandTrack(); d.clock = () => wclock;
     d.root.position.copy(DEALER_POS);
     d.rest = { r: this.dealerRest.r.clone(), l: this.dealerRest.l.clone() };
     this.scene.add(d.root);
@@ -984,24 +1027,26 @@ export class World {
         d.rest.r.z -= 0.06; d.rest.l.z -= 0.06; d.rest.r.x = -0.09; d.rest.l.x = 0.07; // 두 손을 트레이 앞 가운데에 모음
         d.leanGain = 8; d.leanCap = 0.6; d.reachComfort = 0.85;
       }
-      d.attachBody(body);
+      d.attachBody(body); quickBody(d);
     };
     const go = res => {
       if (done || seq !== this.croupierSeq) return;
       done = true;
       d = this.makeDealer(res?.meta?.look || null);
+      d.croupierId = id;
       dress(res);
       const old = this.dealer;
       this.dealer = d;
-      this.dealerOld?.root.removeFromParent();
+      const gone = x => { x.root.removeFromParent(); if (x.croupierId && x.croupierId !== this.croupierId) freeDealer(x.croupierId, x.root); };
+      if (this.dealerOld) gone(this.dealerOld);
       this.dealerOld = null;
       if (walk && old.root.visible) {
         this.dealerOld = old;
-        old.walk = { t: 0, dir: -1, dx: 1.6, done: () => { if (this.dealerOld === old) this.dealerOld = null; old.root.removeFromParent(); } }; // 의자를 왼쪽으로 돌리고 일어나 왼쪽으로 나감 (character.js)
+        old.walk = { t: 0, dir: -1, dx: 1.6, done: () => { if (this.dealerOld === old) this.dealerOld = null; gone(old); } }; // 의자를 왼쪽으로 돌리고 일어나 왼쪽으로 나감 (character.js)
         d.setFade(0);
         later(2.6, () => { if (this.dealer === d) d.walk = { t: 0, dir: 1, dx: -1.6 }; }); // 오른쪽에서 걸어와 의자를 돌려 앉음
       } else {
-        old.root.removeFromParent();
+        gone(old);
         d.startEnter(0);
       }
     };
@@ -1010,24 +1055,20 @@ export class World {
   }
   deckWorld() { return this.deck.position.clone().add(v3(0, 1, 0).applyQuaternion(this.deck.quaternion).multiplyScalar(0.011 * this.deck.scale.y + 0.003)); } // 덱 윗면 (손바닥 기울기를 따라)
   dLocal(w) { this.dealer.root.updateMatrixWorld(true); return this.dealer.root.worldToLocal(w.clone()); }
-  dealerPath(pts, { hand = 'r', dur = 0.8, delay = 0, lean = 0.3, curl, minY = TABLE_Y + 0.07, roll, look, snap, grip } = {}) {
-    later(delay, () => {
-      const ex = { dur, lean, curl };
-      if (snap) ex.snap = snap; // 카드를 놓는 순간 손목을 톡 튕김 (실제 딜러의 피치)
-      if (roll) { ex.roll = roll; ex.rollIn = true; }
-      if (look) ex.look = look;
-      if (grip) ex.grip = grip;
-      const base = this.dealer.basePos || this.dealer.root.position; // 몸을 옆으로 옮긴 중이어도 원래 자리 기준
-      ex[hand] = pts.map(p => { const l = p.clone().sub(base); l.y = Math.max(l.y, minY); return l; }); // 손가락이 펠트를 뚫지 않는 최소 높이
-      if (hand === 'r') { // 팔이 닿지 않는 먼 곳이면 그쪽으로 한 걸음 옮김
-        const xs = ex.r.map(q => q.x), mx = Math.max(...xs), mn = Math.min(...xs);
-        const sh = mx > 0.16 ? Math.min(0.32, mx - 0.12) : mn < -0.42 ? Math.max(-0.22, mn + 0.42) : 0;
-        if (Math.abs(sh) > 0.02) ex.shift = sh;
-      }
-      if (hand === 'both') { ex.r = ex.both.map(q => q.clone().add(v3(-0.08, 0, 0))); ex.l = ex.both.map(q => q.clone().add(v3(0.08, 0, 0))); }
-      this.dealer.play('path', ex);
+  // 딜러 손 일정(handtrack.js)에 지점을 더함. t: 지금부터 몇 초 뒤, p: 손끝이 갈 자리(세계 좌표, 함수면 그때그때 계산)
+  hand(keys, k = 'r') { this.dealer?.track.add(k, wclock, keys.map(q => ({ ...q, t: wclock + Math.max(0.02, q.t) }))); }
+  // 지금부터 t0~t1 초 동안 매 프레임 자세가 정해진 뒤 fn(딜러 손끝, 0~1) (카드·칩이 손끝을 따라가게), 끝나면 end
+  follow(t0, t1, f, fn, end) {
+    const a = wclock + t0, b = wclock + t1, d = this.dealer;
+    (this.post ||= []).push(() => {
+      if (wclock < a && this.dealer === d) return true;
+      if (this.dealer === d) fn(this.tipAt({ char: d }, 'r', f), Math.min(1, (wclock - a) / Math.max(0.001, b - a)));
+      if (wclock >= b || this.dealer !== d) { end?.(); return false; }
+      return true;
     });
   }
+  // 딜러 손이 닿는 범위 안의 가장 가까운 자리
+  inReach(p, R = 0.86) { const b = this.dealer.basePos || this.dealer.root.position, x = p.x - b.x, z = Math.max(0.3, p.z - b.z), q = v3(Math.max(-0.6, Math.min(0.5, x)), 0, Math.min(0.78, z)), r = Math.hypot(q.x, q.z), k = Math.min(1, R / r); return v3(b.x + q.x * k, p.y, b.z + q.z * k); }
   // 차례가 바뀜: 딜러가 그 사람을 쳐다보고 (한가하면) 손바닥을 펴 그쪽을 가리킴, 그 자리 테이블 칸에 불이 켜짐 (모두에게 보임)
   onTurnSeat(seat) {
     const d = this.dealer;
@@ -1043,14 +1084,13 @@ export class World {
     d.attendLook = { yaw: head0, eyeYaw: Math.max(-0.35, Math.min(0.35, yaw - head0)), pitch: Math.atan2(1.42 - 1.12, Math.hypot(l.x, l.z)) + 0.04 };
     d.attendOn = true;
     // 손짓: 딜러가 다른 일(딜링·칩 모으기·응징 등)을 하고 있지 않고, 자리비움 중인 사람이 아닐 때만
-    if (!p || p.sitOut || this.state?.paused || d.oneShot || d.grabbed || d.flinch || this.cine) return;
+    if (!p || p.sitOut || this.state?.paused || d.oneShot || d.track.busy(wclock, 0.9) || d.grabbed || d.flinch || this.cine) return;
     later(0.25, () => {
-      if (this.turnSeat !== seat || d.oneShot || d.grabbed) return;
+      if (this.turnSeat !== seat || d.oneShot || d.track.busy(wclock, 0.9) || d.grabbed) return;
       const dir = l.clone().setY(0).normalize();
       const x = Math.max(-0.38, Math.min(0.09, dir.x * 0.42)), z = Math.max(0.24, 0.12 + dir.z * 0.36); // 오른팔이 닿는 곳까지만 (한 걸음 옮기지 않게)
-      const out = v3(base.x + x, TABLE_Y + 0.15, base.z + z);
-      const hold = out.clone().add(v3(dir.x * 0.02, 0.02, 0.02)); // 내민 채로 살짝 '어서요' 하듯 들어 올림
-      this.dealerPath([out, hold], { dur: 1.3, lean: 0.12, curl: 0.12, roll: 2.3, minY: TABLE_Y + 0.12 });
+      const out = v3(base.x + x, TABLE_Y + 0.12, base.z + z), hold = out.clone().add(v3(dir.x * 0.03, 0.025, 0.03)); // 손바닥을 위로 펴 '어서요' 하듯 살짝 들어 올림
+      this.hand([{ t: 0.6, p: out, pose: 'flat', roll: -1.5, look: head0 * 0.7, lead: 0.6 }, { t: 1.0, p: hold, pose: 'flat', roll: -1.6, look: head0 * 0.7, stay: 0.1 }]);
     });
   }
   // 지금 차례인 사람 칸: 그 자리 위에서 내려오는 따뜻한 불빛 (바닥 빛보다 넓고, 숨 쉬듯 밝아졌다 어두워짐)
@@ -1073,51 +1113,44 @@ export class World {
     if (d.body) { const { p, n } = d.body.palm(d, k); return d.root.localToWorld(p.addScaledVector(n, 0.006)); }
     return d.root.localToWorld(d.cur[k + 'H'].clone());
   }
-  // 딜러가 오른손으로 덱 맨 위 카드를 집어 → 손에 쥔 채 앞으로 → 그 지점에서 카드를 놓아 to로 미끄러뜨림
-  // 카드는 실제 손바닥 위치를 따라가므로 손과 카드가 항상 붙어 있음. 카드는 delay 시점에 손을 떠남.
-  // 실제 딜러처럼: 손은 덱 앞으로 조금만 나가고(팔꿈치는 몸 쪽), 놓는 순간 손목을 튕겨 카드가 펠트 위를 낮게 미끄러짐
-  // pack: 같이 집어 한 뭉치로 놓을 카드들 (플랍 3장)
-  pitchCard(c, to, delay, { yaw, flip = 0, dur = 0.42, arc = 0.012, done, flipHold = false, spin = 0, roll, snap = -0.45, reach = 0.11, pack = [] } = {}) {
-    const T = PITCH_T, start = Math.max(0, delay - T * 2 / 3);
-    const dk = this.deckWorld();
-    const dir = to.clone().sub(dk).setY(0).normalize();
-    // 놓는 지점: 덱에서 목표 쪽으로 내밀되, 오른손이 덱 든 왼손보다 왼쪽(딜러 기준)으로 넘어가지 않게 → 양팔 교차 방지
-    const rel = dk.clone().addScaledVector(dir, reach).add(v3(0, 0.02, 0));
-    rel.x = Math.min(rel.x, dk.x - 0.035); if (rel.z < dk.z + 0.05) rel.z = dk.z + 0.05;
-    this.dealerPath([dk.clone().add(v3(-0.02, 0.025, 0)), rel], { dur: T, delay: start, lean: 0.1, curl: 0.45, roll, snap, grip: 0.85 });
-    const hold = Math.max(0.05, delay - start - T * 0.22);
+  // 덱 맨 위 카드의 오른쪽 변 (오른손 엄지와 검지가 집는 곳)
+  deckGrab() { const q = this.deck.scale.x; return v3(-CW / 2 * q + 0.004, 0.011 * this.deck.scale.y + 0.003, 0.014).applyQuaternion(this.deck.quaternion).add(this.deck.position); }
+  // 딜러가 오른손으로 덱 맨 위 카드를 집어 → 쥔 채 앞으로 → delay 에 손목을 튕겨 놓으면 카드가 펠트 위를 낮게 미끄러져 to 로 감
+  // 카드는 쥐고 있는 동안 실제 손끝을 따라가고, 놓는 순간부터 점점 느려지며 미끄러짐. 덱 크기에서 놓이는 크기로 서서히 커짐
+  // flipHold: 쥔 채 손목을 돌려 앞면으로 (턴·리버). place: 던지지 않고 손으로 그 자리에 내려놓음 (번). pack: 같이 집어 한 뭉치로 놓을 카드들 (플랍 3장)
+  pitchCard(c, to, delay, { yaw, flip = 0, dur = 0.42, arc = 0.012, done, flipHold = false, spin = 0, place = false, reach = 0.13, pack = [] } = {}) {
+    const base = this.dealer.basePos || this.dealer.root.position, S0 = this.deck.scale.x, hw = CW / 2 * S0 - 0.004, tg = delay - (flipHold ? 0.32 : place ? 0.2 : 0.155), t1 = place ? delay + 0.08 : delay;
+    const look = Math.atan2(to.x - base.x, to.z - base.z) * 0.5, g0 = this.deckGrab(), dir = to.clone().sub(g0).setY(0).normalize();
+    // 놓는 지점: 덱에서 목표 쪽으로 내밀되, 덱을 든 왼손 위로 넘어가지 않게
+    const rel = place ? to.clone().add(v3(-hw, 0.008, 0)) : g0.clone().addScaledVector(dir, flipHold ? 0.3 : reach);
+    if (!place) { rel.y = TABLE_Y + (flipHold ? 0.06 : 0.05); rel.x = Math.min(rel.x, g0.x + (flipHold ? 0.12 : 0.03)); rel.z = Math.max(rel.z, g0.z + 0.08); }
+    this.hand([{ t: tg, p: () => this.deckGrab(), pose: 'pinch', hop: 0.012, look: look * 0.5 }, { t: t1, p: rel, pose: 'pinch', roll: flipHold ? -1.7 : 0, v: place ? null : dir.clone().multiplyScalar(flipHold ? 1.5 : 1.2), hop: place ? 0.03 : 0, look }]);
     [c, ...pack].forEach((cc, i) => {
-      cc.busy = true;
-      const gen = cc.gen; // 그사이 카드를 다시 쓰거나 치웠으면(gen 변경) 손에 다시 나타나지 않게
-      const dy = v3(0, i * 0.0016, 0), dst = to.clone().add(dy);
-      anim(hold, delay - hold, (u, first) => {
+      cc.busy = true; cc.S ??= cc.group.scale.x;
+      const gen = cc.gen, dy = v3(0, i * 0.0016, 0), dst = to.clone().add(dy); let y0 = null, last = null; // 그사이 카드를 다시 쓰거나 치웠으면(gen 변경) 손에 다시 나타나지 않게
+      const fly = () => {
         if (cc.gen !== gen) return;
-        if (first) cc.group.visible = true;
-        const w = u * u * (3 - 2 * u);
-        cc.pos.copy(this.deckWorld()).lerp(this.dealerHold(), w).add(dy);
-        if (flipHold) { const k = Math.max(0, (u - 0.25) / 0.75); cc.flip = k * k * (3 - 2 * k); } // 손 안에서 손목을 돌려 앞면으로
-        cc.apply();
-      });
-      moveCard(cc, dst, { yaw, flip, dur, delay, arc, spin, from: () => this.dealerHold().add(dy), done: i ? null : done });
+        const p0 = cc.pos.clone(), ya = cc.yaw, f0 = cc.flip, D = place ? 0.07 : dur;
+        anim(D, 0, u => {
+          if (cc.gen !== gen) return;
+          const e = 1 - (1 - u) * (1 - u); cc.pos.lerpVectors(p0, dst, e); cc.pos.y += Math.sin(u * Math.PI) * arc;
+          if (yaw != null) cc.yaw = ya + (yaw - ya) * e + Math.sin(e * Math.PI) * spin; cc.flip = f0 + (flip - f0) * Math.min(1, e * 1.4); cc.group.scale.setScalar(S0 + (cc.S - S0) * e); cc.apply();
+        }, () => { if (cc.gen !== gen) return; cc.group.scale.setScalar(cc.S); cc.busy = false; if (!i) done?.(); });
+      };
+      this.follow(tg, t1, 'ti', (tip, u) => {
+        if (cc.gen !== gen) return;
+        cc.group.visible = true; cc.group.scale.setScalar(S0);
+        y0 ??= new THREE.Euler().setFromQuaternion(this.deck.quaternion, 'YXZ').y;
+        const x = u * u * (3 - 2 * u), f = flipHold ? Math.min(1, x * 1.05) : 0; cc.yaw = y0 * (1 - x) + (yaw || 0) * 0.3 * x; cc.flip = f;
+        const side = v3(Math.cos(cc.yaw), 0, -Math.sin(cc.yaw)); cc.pos.copy(tip).addScaledVector(side, hw * Math.cos(Math.PI * f)).add(dy); cc.pos.y -= 0.004; cc.apply(); last = cc.pos;
+      }, () => { if (!last && cc.gen === gen) { cc.pos.copy(this.deckWorld()); cc.group.visible = true; } fly(); });
     });
   }
-  // 버닝 전에 손가락 마디로 펠트를 톡 침 (실제 딜러 규칙: 카드를 태우기 전 테이블을 두드림)
+  // 버닝 전에 손가락 끝으로 펠트를 톡 침 (실제 딜러 규칙: 카드를 태우기 전 테이블을 두드림)
   dealerTap(delay) {
-    const base = this.dealer.basePos || this.dealer.root.position;
-    const p = v3(base.x - 0.1, TABLE_Y + 0.03, base.z + 0.36);
-    this.dealerPath([p.clone().add(v3(0, 0.05, -0.02)), p], { dur: 0.42, delay, lean: 0.2, curl: 1, minY: TABLE_Y + 0.02 });
+    const base = this.dealer.basePos || this.dealer.root.position, p = v3(base.x - 0.235, TABLE_Y + 0.0100, base.z + 0.47);
+    this.hand([{ t: delay + 0.27, p, pose: 'press', lead: 0.27 }]);
     sfx.knock(delay + 0.27);
-  }
-  // 딜러가 카드를 쥐는 자리: 손바닥 밑이 아니라 손가락 끝에 걸쳐 앞으로 나온 곳 (카드가 손에 가려지지 않고, 손가락과 겹치지 않게)
-  dealerHold() {
-    const tip = this.dealerTip('r'), pa = this.dealerPalm('r');
-    const f = tip.clone().sub(pa).setY(0); if (f.lengthSq() < 1e-6) f.set(0, 0, 1); f.normalize();
-    return tip.addScaledVector(f, CL * 0.42).add(v3(0, -0.012, 0));
-  }
-  // 딜러 오른손이 to에 닿는 순간(손 도착 시각)을 돌려줌
-  dealerTouch(to, delay, { dur = 0.7, lean = 0.4 } = {}) {
-    this.dealerPath([to.clone().add(v3(0, 0.02, -0.03))], { dur, delay, lean });
-    return delay + dur / 2 + 0.08; // 경로 중간에 도착 + 손 따라오는 지연
   }
 
   // ---------- 판 시작 전 덱 섞기: 서버가 정한 순서 (덱 내려놓기 → 워시 → 리플 → 리플 → 박스 → 리플 → 컷 → 덱 들기) ----------
@@ -1136,7 +1169,7 @@ export class World {
     if (!this.shStacks) this.buildShuffleParts();
     const d = this.dealer, base = (d.basePos || d.root.position).clone();
     const C = v3(base.x - 0.01, TABLE_Y, this.trayZ + 0.23);
-    const sh = { list, total: at, C, base, t: -1, K: C.clone().add(v3(0.005, 0, 0.09)), B: C.clone().add(v3(-0.1, 0, 0.005)) };
+    const sh = { list, total: at, C, base, t: -1, K: C.clone().add(v3(0.005, 0, 0.09)), B: C.clone().add(v3(-0.09, 0, 0.0)) };
     // 단계마다 화면용 무작위 값 (카드 순서와는 무관: 실제 순서는 서버가 이미 정함)
     for (const s of list) {
       if (s.k === 'riffle') s.split = 23 + Math.floor(Math.random() * 7);
@@ -1144,9 +1177,11 @@ export class World {
       if (s.k === 'box') { s.sizes = []; let left = 52; for (let i = 0; i < s.n - 1; i++) { const z = Math.round(left / (s.n - i)) - 2 + Math.floor(Math.random() * 5); s.sizes.push(z); left -= z; } s.sizes.push(left); }
       if (s.k === 'wash') s.cards = this.shCards.map((m, i) => ({ a: (i / this.shCards.length) * Math.PI * 2 + Math.random() * 0.4, r: 0.045 + Math.random() * 0.07, yaw: (Math.random() - 0.5) * 2.4, dir: i % 2 ? 1 : -1, sp: 0.8 + Math.random() * 0.5 }));
     }
+    // 손은 덱에 닿기 0.42초 전부터 움직이기 시작하고, 다 섞은 뒤 0.42초에 걸쳐 쉬는 자리로
+    const lead = sh.lead = Math.min(0.42, t0); sh.D0 = this.deck.position.clone(); sh.Q0 = this.deck.quaternion.clone();
+    later(t0 - lead, () => { if (d !== this.dealer) return; d.handFn = { t: -lead, end: at + 0.42, fn: tau => this.shufHands(sh, tau) }; });
     later(t0, () => {
-      sh.start = wclock; sh.t = 0; this.shuf = sh;
-      d.play('path', { dur: at, fn: (tau, restR, restL) => this.shufHands(sh, tau, restR, restL) });
+      sh.start = wclock; sh.t = 0; sh.D0.copy(this.deck.position); sh.Q0.copy(this.deck.quaternion); this.shuf = sh;
       anim(at, 0, u => { if (this.shuf !== sh) return; sh.t = u * at; this.shufMeshes(sh); }, () => { if (this.shuf === sh) this.stopShuffle(); });
       // 소리
       for (const s of list) {
@@ -1163,14 +1198,14 @@ export class World {
     const sh = this.shuf; this.shuf = null;
     if (this.shStacks) { this.shStacks.forEach(m => (m.visible = false)); this.shCards.forEach(m => (m.visible = false)); }
     if (this.deck) this.deck.visible = true;
-    if (sh && this.dealer) { const os = this.dealer.oneShot; if (os && os.extra && os.extra.fn) this.dealer.oneShot = null; this.dealer.noDeck = 0; }
+    if (sh && this.dealer) { if (this.dealer.handFn && sh.t < sh.total - 0.05) this.dealer.handFn = null; this.dealer.noDeck = 0; }
   }
   buildShuffleParts() {
     const edge = this.deckEdge || new THREE.MeshStandardMaterial({ color: '#eee8da', roughness: 0.6 });
     const mats = [edge, edge, backMat, edge, edge, edge];
     const sg = new THREE.BoxGeometry(CW * 0.75, 1, CL * 0.75); // 높이 1: scale.y 로 장수만큼 두께를 맞춤
     const cg = new THREE.BoxGeometry(CW * 0.75, 0.0011, CL * 0.75);
-    const add = g => { const m = new THREE.Mesh(g, mats); m.castShadow = true; m.visible = false; this.scene.add(m); return m; };
+    const add = g => { const q = g.userData.tidy ||= tidyMesh(new THREE.Mesh(g.clone(), mats)), m = new THREE.Mesh(q.geometry, q.material); m.castShadow = true; m.visible = false; this.scene.add(m); return m; };
     this.shStacks = [add(sg), add(sg), add(sg)];
     this.shCards = Array.from({ length: 14 }, () => add(cg));
   }
@@ -1187,126 +1222,88 @@ export class World {
     m.rotation.set(0, yaw, rz);
     m.position.set(p.x, p.y + h / 2 * Math.cos(rz) + CW * 0.375 * Math.abs(Math.sin(rz)), p.z);
   }
+  // 섞는 중 한 순간의 모습: 뭉치 S (자리·장수·기울기), 두 손이 쥔 자리 R·L (뭉치 가운데 자리와 손 모양). 카드와 손이 같은 계산에서 나와 늘 붙어 있음
+  shufState(sh, tau) {
+    const [s, u] = this.shufStep(sh, tau), C = sh.C, S = [], H = n => n * SHUF_CT;
+    const cl = x => Math.min(1, Math.max(0, x)), sm = x => { x = cl(x); return x * x * (3 - 2 * x); }, seg = (x, a, b) => cl((x - a) / (b - a)), at = (p, x = 0, y = 0, z = 0) => p.clone().add(v3(x, y, z));
+    const lerp = (a, b, k) => a.clone().lerp(b, k), arc = (a, b, w, h) => lerp(a, b, sm(w)).add(v3(0, h * Math.sin(Math.PI * cl(w)), 0));
+    const over = (p, n = 52) => ({ p: at(p, 0, Math.max(0.006, H(n) * 0.5)), pose: 'over' }); // 뭉치를 위에서 쥔 손
+    const side = p => ({ p: at(p, 0.052, 0.0125, 0.004), pose: 'drum' });                 // 덱 왼쪽 변에 손끝을 세워 받친 왼손
+    const mix = (a, b, k, hop = 0) => ({ p: at(lerp(a.p, b.p, sm(k)), 0, hop * Math.sin(Math.PI * cl(k)), 0), pose: a.pose, to: b.pose, m: sm(k), roll: (a.roll || 0) + ((b.roll || 0) - (a.roll || 0)) * sm(k) });
+    const wd = 0.080; // 나란히 놓은 두 뭉치 사이 거리의 절반이 0.04: 안쪽 변이 살짝 떨어짐
+    let R = over(C), L = side(C);
+    if (s.k === 'down') { // 오른손이 왼손의 덱을 쥐어 펠트에 내려놓음
+      const k = seg(u, 0.3, 1); R = { p: lerp(sh.D0, at(C, 0, 0.0083), sm(k)), pose: 'over' }; S.k = sm(k);
+    } else if (s.k === 'wash') { // 손을 펴서 카드 위를 서로 반대 방향으로 휘휘 돌림
+      const e = sm(seg(u, 0.02, 0.2)) * (1 - sm(seg(u, 0.82, 1))), sw = u * Math.PI * 2 * 1.4, k = Math.max(1 - seg(u, 0, 0.16), seg(u, 0.84, 1));
+      const f = (x, a) => ({ p: at(C, x + Math.cos(a) * 0.045 * e, 0.0115 + 0.003, 0.045 + Math.sin(a) * 0.038 * e), pose: 'flat' });
+      R = mix(f(-0.062, sw), over(C), k); L = mix(f(0.062, Math.PI - sw), side(C), k); S.wash = true;
+      if (u >= 0.999) S.push([C, 52]);
+    } else if (s.k === 'riffle') {
+      const k = s.split, RP = at(C, -wd / 2 - 0.008), LP = at(C, wd / 2 + 0.008), a = seg(u, 0, 0.26), p = seg(u, 0.3, 0.72), q = seg(u, 0.72, 0.97);
+      if (u < 0.28) { // 나누기: 오른손이 위쪽 반을 떼어 오른쪽에, 왼손은 남은 반을 쥐어 왼쪽으로
+        const top = arc(at(C, 0, H(52 - k) * (1 - sm(a))), RP, a, 0.014), bot = lerp(C, LP, sm(a));
+        S.push([bot, 52 - k], [top, k]); R = over(top, k); L = mix(side(C), over(LP, 52 - k), a, 0.012);
+      } else { // 리플: 엄지로 두 뭉치의 안쪽 변을 들었다가 번갈아 떨어뜨림 → 가운데 더미가 쌓임 → 양손으로 밀어 맞춤
+        const tilt = 0.34 * Math.sin(Math.min(1, seg(u, 0.26, 0.34) * 0.5 + p * 0.5) * Math.PI), inw = 0.014 * sm(p), Rp = at(RP, inw), Lp = at(LP, -inw), n0 = (52 - k) * (1 - p), n1 = k * (1 - p);
+        S.push([Lp, n0, -tilt], [Rp, n1, tilt], [C, 52 * p, 0, (1 - q) * 0.05 * Math.sin(u * 40)]);
+        const up = 0.006 * Math.sin(Math.PI * p);
+        R = mix({ ...over(at(Rp, 0, up), Math.max(16, n1)), roll: 0.12 * Math.sin(Math.PI * p) }, over(C), q); L = mix({ ...over(at(Lp, 0, up), Math.max(16, n0)), roll: -0.12 * Math.sin(Math.PI * p) }, side(C), q);
+        if (q > 0 && q < 1) R.p.x -= 0.012 * Math.sin(Math.PI * q);
+      }
+    } else if (s.k === 'box') { // 박스: 위에서 한 뭉치씩 떼어 오른쪽에 쌓고 → 다 쌓은 더미를 가운데로 되돌림
+      const pre = 0.03 / s.D, N = s.sizes.length, per = (1 - pre - 0.14 / s.D) / N, slide = seg(u, pre + per * N, 1); let left = 52, pile = 0;
+      R = over(at(C, 0, H(40)), 12);
+      s.sizes.forEach((z, j) => {
+        const w = seg(u, pre + per * j, pre + per * (j + 1)); if (w <= 0) return;
+        const g = seg(w, 0, j === N - 1 ? 1 : 0.6), from = at(C, 0, H(left - z)), to = at(sh.B, 0, H(pile)), q = arc(from, to, g, 0.014);
+        if (w >= 1) { left -= z; pile += z; R = over(at(sh.B, 0, H(pile - z)), z); return; }
+        left -= z; S.push([q, z]); R = g < 1 ? over(q, z) : mix(over(to, z), over(at(C, 0, H(left - (s.sizes[j + 1] || 0))), s.sizes[j + 1] || z), seg(w, 0.6, 1), 0.012);
+        if (g >= 1) { pile += 0; }
+      });
+      const mid = lerp(sh.B, C, sm(slide));
+      if (slide > 0) { S.length = 0; S.push([mid, 52]); R = over(mid); } else { S.push([C, left], [sh.B, pile]); }
+    } else if (s.k === 'cut') { // 컷: 위쪽 뭉치를 앞(K)에 내려놓고, 남은 아래 뭉치를 그 위에 얹음
+      const c = s.c, a = seg(u, 0.03, 0.42), m = seg(u, 0.42, 0.56), b = seg(u, 0.56, 0.97), t0 = at(C, 0, H(52 - c)), top = arc(t0, sh.K, a, 0.015), KT = at(sh.K, 0, H(c)), bot = b > 0 ? arc(C, KT, b, 0.02) : C;
+      S.push([bot, 52 - c], [top, c]); R = m <= 0 ? over(top, c) : b > 0 ? over(bot, 52 - c) : mix(over(sh.K, c), over(C, 52 - c), m, 0.016); L = side(C);
+    } else if (s.k === 'up') { // 오른손이 덱을 들어 왼손 바닥에 얹음
+      const k = seg(u, 0, 0.8); S.k = 1 - sm(k); R = { p: lerp(at(sh.K, 0, 0.0083), sh.D0, sm(k)), pose: 'over' };
+    }
+    return { s, u, S, R, L };
+  }
   // 카드·뭉치 모양 (프레임마다)
   shufMeshes(sh) {
-    const [s, u] = this.shufStep(sh, sh.t), C = sh.C, [S0, S1, S2] = this.shStacks;
-    const sm = x => x * x * (3 - 2 * x), seg = (x, a, b) => Math.min(1, Math.max(0, (x - a) / (b - a)));
-    const arc = (a, b, w, h) => a.clone().lerp(b, sm(w)).add(v3(0, h * Math.sin(Math.PI * w), 0));
+    const { s, u, S } = this.shufState(sh, sh.t), C = sh.C, sm = x => x * x * (3 - 2 * x), seg = (x, a, b) => Math.min(1, Math.max(0, (x - a) / (b - a)));
     this.shCards.forEach(m => (m.visible = false));
-    [S0, S1, S2].forEach(m => (m.visible = false));
+    this.shStacks.forEach((m, i) => { m.visible = false; if (S[i]) this.shufStack(m, S[i][0], S[i][1], S[i][2] || 0, S[i][3] || 0); });
     this.deck.visible = s.k === 'down' || s.k === 'up';
-    if (s.k === 'wash') {
+    if (S.wash) {
       const spread = sm(seg(u, 0, 0.18)), back = sm(seg(u, 0.8, 1)), sw = seg(u, 0.12, 0.85);
-      s.cards.forEach((q, i) => {
-        const m = this.shCards[i], th = q.a + q.dir * sw * Math.PI * 1.3 * q.sp, r = q.r * (0.85 + 0.15 * Math.sin(sw * 9 + i));
-        const k = spread * (1 - back);
+      if (u < 0.999) s.cards.forEach((q, i) => {
+        const m = this.shCards[i], th = q.a + q.dir * sw * Math.PI * 1.3 * q.sp, r = q.r * (0.85 + 0.15 * Math.sin(sw * 9 + i)), k = spread * (1 - back);
         m.visible = true;
         m.position.set(C.x + Math.cos(th) * r * k, TABLE_Y + 0.0006 + i * 0.0012 * (1 - k * 0.6), C.z + Math.sin(th) * r * k * 0.8);
         m.rotation.set(0, (q.yaw + q.dir * sw * 2.2) * k, 0);
       });
-      if (u >= 0.999) this.shufStack(S0, C, 52);
-    } else if (s.k === 'riffle') {
-      const k = s.split, L = C.clone().add(v3(0.054, 0, 0)), R = C.clone().add(v3(-0.054, 0, 0));
-      const a = seg(u, 0, 0.26), p = seg(u, 0.28, 0.72);
-      if (u < 0.27) { // 나누기: 위쪽 반을 왼쪽으로 떼어 옮기고, 아래쪽 반은 오른쪽으로 밀어 둠
-        this.shufStack(S0, C.clone().lerp(R, sm(a)), 52 - k);
-        this.shufStack(S1, arc(C.clone().add(v3(0, (52 - k) * SHUF_CT * (1 - sm(a)), 0)), L, a, 0.012), k);
-      } else { // 리플: 두 뭉치 안쪽 끝을 엄지로 들어 번갈아 떨어뜨림 → 가운데 더미가 쌓임 → 양손으로 밀어 맞춤
-        const tilt = 0.32 * Math.sin(Math.min(1, p * 1.15) * Math.PI / 1.0) * (p < 1 ? 1 : 0), inw = 0.012 * p;
-        this.shufStack(S0, R.clone().add(v3(inw, 0, 0)), (52 - k) * (1 - p), tilt);
-        this.shufStack(S1, L.clone().add(v3(-inw, 0, 0)), k * (1 - p), -tilt);
-        this.shufStack(S2, C, 52 * p, 0, (1 - seg(u, 0.72, 0.95)) * 0.05 * Math.sin(u * 40));
-      }
-    } else if (s.k === 'box') { // 박스: 위에서 한 뭉치씩 떼어 오른쪽에 쌓고 → 다 쌓은 더미를 가운데로 되돌림
-      const pre = 0.06 / s.D, per = 0.13 / s.D, slide = seg(u, pre + per * s.sizes.length, 1);
-      let left = 52, pile = 0;
-      s.sizes.forEach((z, j) => {
-        const w = seg(u, pre + per * j, pre + per * (j + 1));
-        if (w >= 1) { left -= z; pile += z; return; }
-        if (w <= 0) return;
-        const mv = sm(seg(w, 0.1, 0.85));
-        if (mv > 0) { left -= z; this.shufStack(S1, arc(C.clone().add(v3(0, left * SHUF_CT, 0)), sh.B.clone().add(v3(0, pile * SHUF_CT, 0)), mv, 0.02), z); }
-      });
-      if (slide > 0) this.shufStack(S2, sh.B.clone().lerp(C, sm(slide)), 52);
-      else { this.shufStack(S0, C, left); this.shufStack(S2, sh.B, pile); }
-    } else if (s.k === 'cut') { // 컷: 위쪽 뭉치를 앞(K)에 내려놓고, 남은 아래 뭉치를 그 위에 얹음
-      const c = s.c, a = seg(u, 0.05, 0.45), b = seg(u, 0.52, 0.95);
-      this.shufStack(S1, arc(C.clone().add(v3(0, (52 - c) * SHUF_CT, 0)), sh.K, a, 0.015), c);
-      this.shufStack(S0, b > 0 ? arc(C, sh.K.clone().add(v3(0, c * SHUF_CT, 0)), b, 0.02) : C, 52 - c);
     }
   }
-  // 손 위치 (딜러 기준 좌표, 캐릭터가 프레임마다 부름)
-  shufHands(sh, tau, restR, restL) {
-    const [s, u] = this.shufStep(sh, tau), C = sh.C, b = sh.base;
-    const sm = x => x * x * (3 - 2 * x), seg = (x, a, c) => Math.min(1, Math.max(0, (x - a) / (c - a)));
-    const Y = TABLE_Y + 0.065, loc = w => w.clone().sub(b);
-    const lerp = (a, c, w) => a.clone().lerp(c, sm(Math.min(1, Math.max(0, w))));
-    const homeR = loc(C.clone().add(v3(-0.065, 0.065, -0.02))), homeL = loc(C.clone().add(v3(0.065, 0.065, -0.02))); // 덱 양옆을 감싼 자리
-    const q = { lean: 0.32, look: 0.18, rCurl: 0.45, lCurl: 0.45, rRoll: 0, lRoll: 0, elbowOut: 0.3 }; // elbowOut: 팔꿈치를 옆으로 벌린 정도 (팔이 접혀 덜 뻣뻣함)
-    if (s.k === 'down') { q.r = lerp(restR, homeR, u * 1.2); q.l = lerp(restL, homeL, u * 1.2); q.elbowOut = 0.3 * sm(Math.min(1, u * 1.2)); }
-    else if (s.k === 'wash') { // 손바닥을 펴서 카드 위를 서로 반대 방향으로 휘휘 돌림
-      const e = Math.sin(Math.PI * seg(u, 0.05, 0.95)), sw = u * Math.PI * 2 * 1.4;
-      q.r = loc(C.clone().add(v3(-0.05 + Math.cos(sw) * 0.04 * e, 0.06, -0.025 + Math.sin(sw) * 0.035 * e)));
-      q.l = loc(C.clone().add(v3(0.05 + Math.cos(-sw + Math.PI) * 0.04 * e, 0.06, -0.025 + Math.sin(-sw + Math.PI) * 0.035 * e)));
-      if (u < 0.12) { q.r = lerp(homeR, q.r, u / 0.12); q.l = lerp(homeL, q.l, u / 0.12); }
-      if (u > 0.88) { q.r = lerp(q.r, homeR, (u - 0.88) / 0.12); q.l = lerp(q.l, homeL, (u - 0.88) / 0.12); }
-      q.rCurl = q.lCurl = 0.1; q.lean = 0.38; q.elbowOut = 0.45 + 0.15 * Math.sin(u * Math.PI * 2 * 1.4); // 휘저을 때 팔꿈치도 따라 움직임
-    } else if (s.k === 'riffle') {
-      const L = C.clone().add(v3(0.054, 0, 0)), R = C.clone().add(v3(-0.054, 0, 0));
-      const outR = loc(R.clone().add(v3(-0.045, 0.062, -0.025))), outL = loc(L.clone().add(v3(0.045, 0.062, -0.025)));
-      const pushR = loc(C.clone().add(v3(-0.05, 0.062, -0.02))), pushL = loc(C.clone().add(v3(0.05, 0.062, -0.02)));
-      if (u < 0.27) { const a = u / 0.27; q.r = lerp(homeR, outR, a); q.l = lerp(homeL, outL, a); q.l.y += 0.012 * Math.sin(Math.PI * a); }
-      else if (u < 0.72) { const p = (u - 0.28) / 0.44; q.r = outR.clone().add(v3(0.012 * p, 0.008 * Math.sin(Math.PI * p), 0)); q.l = outL.clone().add(v3(-0.012 * p, 0.008 * Math.sin(Math.PI * p), 0)); q.thumb = 0.8; q.rRoll = -0.25; q.lRoll = 0.25; }
-      else { const p = (u - 0.72) / 0.28; q.r = lerp(outR, pushR, p * 1.6); q.l = lerp(outL, pushL, p * 1.6); }
-      q.rCurl = q.lCurl = 0.55;
-      q.elbowOut = 0.3 + 0.55 * Math.sin(Math.PI * seg(u, 0.05, 0.85)); // 리플: 팔꿈치를 옆으로 벌렸다가 브리지하며 모음
-    } else if (s.k === 'box') { // 왼손은 덱 옆을 받치고, 오른손이 위에서 뭉치를 떼어 오른쪽에 쌓음
-      const pre = 0.06 / s.D, per = 0.13 / s.D, j = Math.min(s.sizes.length - 1, Math.floor((u - pre) / per)), w = seg(u, pre + per * Math.max(0, j), pre + per * (Math.max(0, j) + 1));
-      const top = loc(C.clone().add(v3(-0.01, 0.07, -0.03))), pile = loc(sh.B.clone().add(v3(0, 0.072, -0.03)));
-      q.l = homeL.clone();
-      const last = j === s.sizes.length - 1;
-      if (u < pre) q.r = lerp(homeR, top, u / pre);
-      else if (u < pre + per * s.sizes.length) {
-        if (w < 0.1) q.r = top.clone();
-        else if (w < 0.85 || last) q.r = lerp(top, pile, (w - 0.1) / 0.75).add(v3(0, 0.02 * Math.sin(Math.PI * Math.min(1, (w - 0.1) / 0.75)), 0)); // 뭉치와 같은 포물선
-        else q.r = lerp(pile, top, (w - 0.85) / 0.15);
-      } else { const p = seg(u, pre + per * s.sizes.length, 1); q.r = lerp(pile, loc(C.clone().add(v3(-0.05, 0.068, -0.02))), p); } // 쌓은 더미를 가운데로 밀어 옮김
-      q.rCurl = 0.5;
-    } else if (s.k === 'cut') { // 오른손: 위쪽 뭉치를 앞에 → 아래 뭉치를 그 위에
-      const top = loc(C.clone().add(v3(-0.005, 0.07, -0.03))), Kp = loc(sh.K.clone().add(v3(-0.005, 0.075, -0.03)));
-      q.l = homeL.clone();
-      if (u < 0.05) q.r = lerp(homeR, top, u / 0.05);
-      else if (u < 0.45) q.r = lerp(top, Kp, (u - 0.05) / 0.4);
-      else if (u < 0.52) q.r = lerp(Kp, top, (u - 0.45) / 0.07);
-      else if (u < 0.95) q.r = lerp(top, Kp, (u - 0.52) / 0.43);
-      else q.r = Kp.clone();
-      q.rCurl = 0.5;
-    } else if (s.k === 'up') { // 왼손으로 덱을 집어 원래 자세로
-      const Kl = loc(sh.K.clone().add(v3(0.03, 0.065, -0.03)));
-      q.l = u < 0.4 ? lerp(homeL, Kl, u / 0.4) : lerp(Kl, restL, (u - 0.4) / 0.6);
-      q.r = lerp(loc(sh.K.clone().add(v3(-0.06, 0.07, -0.03))), restR, u);
-      q.lean = 0.32 * (1 - u); q.look = 0.18 * (1 - u); q.elbowOut = 0.3 * (1 - sm(u)); delete q.lCurl; delete q.lRoll; delete q.rRoll;
-    }
-    if (!this.dealer.body) { // 도형 몸(화질 낮음)은 손 기준점이 손목이라 손가락이 더 나감 → 조금 뒤·바깥으로 (두 손이 덱 위에서 겹치지 않게)
-      const f = s.k === 'down' ? sm(u) : s.k === 'up' ? 1 - sm(u) : 1;
-      q.r.add(v3(-0.045 * f, 0, -0.035 * f)); q.l.add(v3(0.045 * f, 0, -0.035 * f));
-    }
-    return q;
+  // 두 손 (캐릭터가 프레임마다 부름): { r, l } 손끝 자리(딜러 기준)·손 모양·w
+  shufHands(sh, tau) {
+    const { s, u, R, L } = this.shufState(sh, tau), b = sh.base, cl = x => Math.min(1, Math.max(0, x)), e5 = x => { x = cl(x); return x * x * x * (x * (6 * x - 15) + 10); };
+    const loc = q => ({ ...q, p: q.p.clone().sub(b).add(v3(-0.005, 0, 0)), w: 1 });
+    const r = loc(R), l = loc(L); l.p.x += 0.01;
+    // 시작: 오른손이 쉬는 자리에서 덱으로, 끝: 왼손은 덱을 받을 자리로, 오른손은 쉬는 자리로
+    const T0 = Math.min(0.42, sh.lead || 0.42), tot = sh.total;
+    r.w = e5((tau + T0) / T0) * (1 - e5((tau - tot + 0.06) / 0.42)); l.w = e5((tau - 0.05) / 0.32) * (1 - e5((tau - tot + 0.62) / 0.36));
+    return { r, l, lean: 0.2 * Math.min(1, cl((tau + T0) / 0.5), cl((tot + 0.3 - tau) / 0.5)), look: 0.1, elbowOut: 0.12 * Math.sin(u * Math.PI) };
   }
 
   // 딜러 회전 의자: 다리 다섯 개 받침 + 가운데 기둥 + 돌아가는 윗부분(앉는 판·등받이). 윗부분 원점이 회전축
   makeSwivelChair() {
     const g = new THREE.Group(); g.position.copy(DEALER_POS);
     const metal = new THREE.MeshStandardMaterial({ color: '#2a2a2c', roughness: 0.45, metalness: 0.6 });
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.38, 12), metal); post.position.set(0, 0.24, -0.05); g.add(post);
-    for (let i = 0; i < 5; i++) {
-      const a = i / 5 * Math.PI * 2, leg = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.025, 0.26), metal);
-      leg.position.set(Math.sin(a) * 0.13, 0.04, -0.05 + Math.cos(a) * 0.13); leg.rotation.y = a; g.add(leg);
-      const w = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), metal); w.position.set(Math.sin(a) * 0.25, 0.022, -0.05 + Math.cos(a) * 0.25); g.add(w);
-    }
-    const top = new THREE.Group(); top.position.set(0, 0, -0.05); g.add(top);
-    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.05, 0.46), this.chairMat); seat.position.set(0, 0.46, 0); top.add(seat);
-    const back = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.6, 0.05), this.chairMat); back.position.set(0, 0.78, -0.25); back.rotation.x = -0.1; top.add(back);
+    g.add(...RM.swivelBase(metal, -0.05));
+    const top = new THREE.Group(); top.position.set(0, 0, -0.05); g.add(top); top.add(...RM.cushions(this.chairMat, this.hq));
     g.traverse(m => { if (m.isMesh) { m.castShadow = false; m.receiveShadow = true; } });
     g.userData.top = top;
     return g;
@@ -1314,15 +1311,7 @@ export class World {
 
   makeChair(parent) {
     const g = new THREE.Group();
-    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.05, 0.46), this.chairMat);
-    seat.position.set(0, 0.46, -0.05);
-    const back = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.6, 0.05), this.chairMat);
-    back.position.set(0, 0.78, -0.3); back.rotation.x = -0.1;
-    g.add(seat, back);
-    for (const [x, z] of [[-0.22, 0.15], [0.22, 0.15], [-0.22, -0.25], [0.22, -0.25]]) {
-      const l = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.46, 0.04), this.chairMat);
-      l.position.set(x, 0.23, z); g.add(l);
-    }
+    this.chairGeo ||= RM.chairParts(this.chairMat, this.hq); g.add(...this.chairGeo.map(m => m.clone())); // 모양은 아홉 개가 같이 씀
     g.traverse(m => { if (m.isMesh) { m.castShadow = false; m.receiveShadow = true; } });
     if (parent) { g.position.copy(parent.position); g.rotation.copy(parent.rotation); }
     return g;
@@ -1330,12 +1319,15 @@ export class World {
 
   makeMug() {
     const g = new THREE.Group();
-    const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.034, 0.13, 18, 1, true), this.mugGlass); glass.position.y = 0.065;
-    const beer = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.031, 0.1, 18), this.beer); beer.position.y = 0.052;
-    const foam = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.015, 18), new THREE.MeshStandardMaterial({ color: '#fff8e8', roughness: 1 })); foam.position.y = 0.108;
-    const handle = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.007, 8, 16, Math.PI), this.mugGlass);
-    handle.position.set(-0.04, 0.065, 0); handle.rotation.z = Math.PI / 2;
-    g.add(glass, beer, foam, handle); beer.castShadow = true;
+    const G = this.mugGeo ||= { // 아홉 잔이 같이 씀
+      beer: new THREE.CylinderGeometry(0.034, 0.031, 0.1, 18), foam: new THREE.CylinderGeometry(0.035, 0.035, 0.015, 18),
+      glass: new THREE.CylinderGeometry(0.038, 0.034, 0.13, 18, 1, true).translate(0, 0.065, 0),
+      handle: new THREE.TorusGeometry(0.03, 0.007, 8, 16, Math.PI).rotateZ(Math.PI / 2).translate(-0.04, 0.065, 0),
+      foamM: new THREE.MeshStandardMaterial({ color: '#fff8e8', roughness: 1 }),
+    };
+    const beer = new THREE.Mesh(G.beer, this.beer); beer.position.y = 0.052;
+    const foam = new THREE.Mesh(G.foam, G.foamM); foam.position.y = 0.108;
+    g.add(beer, foam); hideOriginal(beer); hideOriginal(foam); // 그리기는 bakeMugs 에서 아홉 잔을 한꺼번에
     g.userData = { beer, foam }; // 맥주 양 (끼얹은 뒤 줄었다가 다시 채워짐)
     return g;
   }
@@ -1347,7 +1339,7 @@ export class World {
     x.fillStyle = '#111'; x.font = 'bold 54px Georgia'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText('DEALER', 64, 68, 116);
     const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
     const side = new THREE.MeshStandardMaterial({ color: '#e8e2d2' }), top = new THREE.MeshStandardMaterial({ map: t });
-    const m = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.012, 28), [side, top, side]);
+    const m = tidyMesh(new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.012, 28), [side, top, side]));
     m.castShadow = true; m.visible = false;
     this.scene.add(m);
     return m;
@@ -1395,11 +1387,10 @@ export class World {
   remapSeats() {
     for (const sv of this.seats) {
       sv.setPlayer(null);
-      disposePile(sv.stackPile); disposePile(sv.betPile); sv.stackPile = sv.betPile = null;
+      disposePile(sv.stackPile); disposePile(sv.betPile); disposePile(sv.betOld); sv.stackPile = sv.betPile = sv.betOld = null; sv.betTotal = 0; sv.stackLater = null;
       sv.shown = { chips: -1, bet: 0 }; sv.labelPlayer = null; sv.glow.visible = false; sv.glowFrom = 0; sv.label.visible = false; sv.labelKey = '';
       sv.cards.forEach(c => c.hide());
     }
-    this.feltMesh.material.map = this.feltTexture(); this.feltMesh.material.needsUpdate = true;
   }
   attachCamera() {
     const ch = this.selfChar();
@@ -1454,6 +1445,14 @@ export class World {
     if (!prev || prev.bb !== st.bb) setChipScale(st.bb);
     // 딜러: 서버가 정한 사진 딜러(1~10). 교대 중(swap)이면 걸어 나가고 들어오는 연출. 예전 서버(정보 없음)는 예전 딜러
     { const id = st.croupier ? st.croupier.id : null; if (id !== this.croupierId) this.setCroupier(id, { walk: !!prev && !!st.croupier?.swap }); }
+    { // 다음 딜러 그림을 미리 받아 둠 (예전 서버는 pre 를 안 보냄 → 교대할 때 받음). 정해 둔 딜러가 바뀌면 받아 둔 것은 버림
+      const pre = st.croupier?.pre || null;
+      if (pre !== this.croupierPre) {
+        const was = this.croupierPre; this.croupierPre = pre;
+        if (was && was !== this.croupierId && was !== this.dealerOld?.croupierId) freeDealer(was);
+        if (pre && pre !== this.croupierId) loadDealerAssets(pre).catch(e => console.warn('dealer pre', pre, e));
+      }
+    }
     const remap = this.mySeat !== st.you;
     this.mySeat = st.you;
     if (remap) { this.remapSeats(); prev = null; }
@@ -1475,31 +1474,48 @@ export class World {
           if (sv.stackPile) { sv.stackPile.position.copy(sv.stackWorld()); sv.stackPile.rotation.y = sv.yaw; this.scene.add(sv.stackPile); }
           const ds = breakdown(chips).filter(b => !b.plaque).sort((a, b) => b.n - a.n).map(b => b.d);
           const da = ds[0] ?? 500, db = ds[1] ?? (da === 1000 ? 500 : 1000);
-          sv.shuffleChips.children.forEach((m, i) => (m.material = chipMat(i < 4 ? da : db)));
+          sv.shuffleChips.children.forEach((m, i) => (m.userData.layer = layerOf(i < 4 ? da : db)));
         };
         sv.shown.chips = chips;
         // 승자 스택은 끌어온 칩 더미가 사라지는 바로 그 순간 갱신 (예전엔 고정 4.4초 뒤라 칩이 0.5~2초 동안 화면에서 사라짐)
         if (winning) {
           sv.pendingStack = apply;
           later(0, () => later(9 + 1.6 * Math.max(0, st.results.pots.length - 1) + (this.collectEnd || 0), () => { if (sv.pendingStack === apply) { sv.pendingStack = null; apply(); } })); // 혹시 전달 연출이 없을 때 대비
-        } else { sv.pendingStack = null; apply(); }
+        } else { sv.pendingStack = null; sv.stackLater?.(); if (!first && bet > sv.shown.bet && sv.char && !sv.char.held.peek) sv.stackLater = () => { sv.stackLater = null; apply(); }; else apply(); } // 베팅으로 줄어드는 스택은 손이 칩에 닿는 순간 바뀜
       }
       if (bet !== sv.shown.bet) {
+        this.settleBet(sv);
         const old = sv.betPile;
         if (bet > sv.shown.bet) {
-          disposePile(old);
-          sv.betPile = makePile(bet, { cap: 12, maxCols: 6 });
-          sv.betPile.rotation.y = sv.yaw;
-          sv.betPile.position.copy(sv.stackWorld());
-          this.scene.add(sv.betPile);
           let os = sv.char?.oneShot;
           // 블라인드처럼 액션 없이 베팅이 생기면 손으로 밀어 넣는 동작을 붙임
           if (!first && sv.char && !(os && ['call', 'raise', 'allin'].includes(os.name)) && !sv.char.held.peek) { sv.char.play('call'); os = sv.char.oneShot; }
           if (!first && os && ['call', 'raise', 'allin'].includes(os.name)) {
-            // 손이 스택에서 칩을 집어 베팅 라인까지 밀어 놓는 동안 칩이 손을 따라감
-            sv.betFollow = { pile: sv.betPile, os, from: sv.stackWorld(), to: sv.betWorld(), both: os.name === 'allin' };
-            sfx.chips(5, os.dur * 0.55);
+            // 손끝이 닿으면 스택 앞의 칩이 손끝에 붙어 밀려가고, 놓으면 밀던 빠르기로 베팅 자리까지 미끄러짐. 먼저 낸 칩은 그 자리에 두었다가 합침
+            const all = os.name === 'allin', add = bet - sv.shown.bet, row = { cap: 20, maxCols: 8, row: true }, np = makePile(add, all ? row : { cap: 12, maxCols: 6 });
+            np.rotation.y = sv.yaw; np.visible = all; this.scene.add(np);
+            const stackZ = sv.stackPile ? pileReach(sv.stackPile, v3(0, 0, 1)) : 0, end = SEAT.bet.clone(), sl = sv.stackLocal;
+            const from = all ? sl.clone() : v3(Math.min(sl.x - 0.03, 0.2), TABLE_Y, Math.min(0.72, sl.z + Math.min(stackZ, 0.06) + pileReach(np, v3(0, 0, -1)) + 0.006));
+            if (old && !all) end.x += 0.05; // 먼저 낸 칩 옆에
+            const dir = end.clone().sub(from).normalize(), to = from.clone().addScaledVector(dir, Math.min(from.distanceTo(end) * 0.62, Math.max(0.06, (0.8 - from.z) / Math.max(0.3, dir.z))));
+            const r = pileReach(np, dir.clone().negate());
+            os.extra = { from, to, r, hw: Math.min(0.075, pileReach(np, v3(1, 0, 0)) * 0.6) };
+            np.position.copy(sv.local(from));
+            sv.betPile = np; sv.betOld = old; sv.betTotal = bet;
+            const fin = () => { if (sv.betPile !== np || !sv.betTotal) return; np.visible = true; sv.stackLater?.(); const p0 = np.position.clone(), q = sv.local(end); anim(Math.max(0.12, p0.distanceTo(q) * 2.2), 0, u => { if (sv.betPile === np) np.position.lerpVectors(p0, q, 1 - (1 - u) * (1 - u)); }, () => { if (sv.betPile === np) this.settleBet(sv); }); };
+            const [g0, g1, g2] = BET[os.name]; let s0 = null, t0 = null;
+            this.ride(sv, g0, g2, all ? 'both' : 'l', 'imr', tip => {
+              if (sv.betPile !== np || !sv.betTotal) return;
+              if (!np.visible || sv.stackLater) { np.visible = true; sv.stackLater?.(); }
+              if (sv.char.oneShot.t < g1) return;
+              if (!s0) { s0 = np.position.clone(); t0 = tip.clone(); }
+              np.position.set(s0.x + tip.x - t0.x, TABLE_Y, s0.z + tip.z - t0.z);
+            }, fin);
+            sfx.chips(5, g1); sfx.chips(3, g2 + 0.05);
           } else {
+            disposePile(old);
+            sv.betPile = makePile(bet, { cap: 12, maxCols: 6 }); sv.betPile.rotation.y = sv.yaw;
+            sv.betPile.position.copy(sv.stackWorld()); this.scene.add(sv.betPile);
             movePile(sv.betPile, sv.betWorld(), 0.55, first ? 0 : 0.35, 0.04);
             if (!first) sfx.chips(5, 0.6);
           }
@@ -1509,13 +1525,16 @@ export class World {
           const d0 = 0.15 + nCol * 0.12;
           if (sv.char && sv.char.body) {
             // 각자 자기 베팅 칩을 손가락으로 가운데로 밀어 넣고 → 딜러가 팟으로 모음
-            const from = sv.group.worldToLocal(old.position.clone()), fwd = from.clone().add(v3(0, 0, 0.2));
-            const dir = to.clone().sub(old.position).setY(0).normalize();
+            // 칩 뒤를 손끝으로 톡 밀어 주면 가운데로 미끄러져 감 (예전: 엎드리듯 20cm 를 밀고 칩은 손과 떨어져 움직였음)
+            const from = sv.group.worldToLocal(old.position.clone()), dirL = sv.group.worldToLocal(to.clone()).sub(from).setY(0).normalize();
+            const yaw = old.rotation.y - sv.yaw, back = dirL.clone().negate().applyAxisAngle(v3(0, 1, 0), -yaw), fwd = from.clone().addScaledVector(dirL, 0.085);
+            const glide = () => { const p0 = old.position.clone(), D = 0.55 + p0.distanceTo(to) * 0.32; anim(D, 0, u => { old.position.lerpVectors(p0, to, 1 - Math.pow(1 - u, 2)); }, () => disposePile(old)); };
             later(d0, () => {
               // 손이 다른 동작 중이면 밀지 않고 딜러 쪽으로 바로 (칩이 레일에 있는 손을 따라가지 않게)
-              if (sv.char.oneShot) { movePile(old, to, 0.75, 0.35, 0.02, () => disposePile(old)); return; }
-              sv.char.play('pushin', { from, to: fwd, hand: 'l' });
-              this.pushWith(old, () => sv.tipWorld('l'), () => dir, 1.6 * 0.34 + 0.08, 1.6 * 0.68 + 0.08, () => movePile(old, to, 0.5, 0, 0.004, () => disposePile(old)));
+              if (sv.char.oneShot || !sv.char.body) { movePile(old, to, 0.75, 0.35, 0.02, () => disposePile(old)); return; }
+              sv.char.play('pushin', { from, to: fwd, r: pileReach(old, back), hand: 'l' });
+              let s0 = null, t0 = null; const [, g1, g2] = BET.pushin;
+              this.ride(sv, g1, g2, 'l', 'imr', tip => { if (!s0) { s0 = old.position.clone(); t0 = tip.clone(); } old.position.set(s0.x + tip.x - t0.x, TABLE_Y, s0.z + tip.z - t0.z); }, glide);
             });
           } else movePile(old, to, 0.75, 0.35 + d0, 0.02, () => disposePile(old));
           nCol++; sv.betPile = null; collected = true;
@@ -1533,7 +1552,7 @@ export class World {
     });
     if (collected) {
       // 딜러가 베팅 칩을 팟으로 쓸어 모음
-      this.dealerPath([POT_POS.clone().add(v3(0, 0.03, 0.3)), POT_POS.clone().add(v3(0, 0.03, 0.05))], { hand: 'both', dur: 1.1, delay: 1.0 + nCol * 0.12, lean: 0.35 }); // 밀려 들어온 칩을 딜러가 양손으로 팟에 모음
+      const tc = 1.35 + nCol * 0.12; this.hand([{ t: tc, p: POT_POS.clone().add(v3(-0.17, 0.0135, 0.0)), pose: 'cup' }, { t: tc + 0.42, p: POT_POS.clone().add(v3(-0.066, 0.0135, 0.0)), pose: 'cup', hop: 0, stay: 0.05 }]); // 밀려 들어온 칩을 오른손으로 팟에 붙여 모음
       sfx.chips(4, 0.6); if (nCol > 2) sfx.chips(4, 0.6 + nCol * 0.18);
     }
     this.collectEnd = collected ? 0.15 + (nCol - 1) * 0.12 + 1.2 + 0.5 + 0.1 : 0;
@@ -1580,7 +1599,9 @@ export class World {
     });
     // 상태를 한 번에 맞출 때(대기·재접속·첫 화면)는 걸려 있던 딜·뒤집기 동작을 모두 멈춤 (gen 변경)
     // (예전엔 숨기기만 해서, 끊겼다 붙으며 받은 지난 핸드 쇼다운 상태가 걸어 둔 턴·리버 딜이 뒤늦게 카드를 다시 꺼내 다음 핸드 내내 보드에 남았음)
+    this.dealer?.track.clear();
     for (const c of [...this.board, ...this.burns]) { c.gen = (c.gen || 0) + 1; c.revealing = false; }
+    for (const c of this.allCards()) if (c.S) c.group.scale.setScalar(c.S);
     this.board.forEach((c, i) => {
       const card = live ? st.board[i] : null;
       if (!card) return c.hide();
@@ -1598,6 +1619,7 @@ export class World {
   revealSelf(st) { return st.seats.filter(p => p && p.inHand && !p.folded).length > 1; }
 
   newHandSequence(prev, st) {
+    TX.trimCards(new Set(this.allCards().map(c => c.card)));
     if (this.cine && this.cine.t < this.cine.dur) this.cine.t = this.cine.dur; // 연출 중이면 복귀
     const dk = () => this.deckWorld();
     if (this.collectTimer) this.collectTimer.cancel = true;
@@ -1611,10 +1633,10 @@ export class World {
     if (!this.dealerBtn.visible) { this.dealerBtn.visible = true; this.dealerBtn.position.copy(to); this.dealerBtn.rotation.y = toYaw; }
     else if (this.dealerBtn.position.distanceTo(to) > 0.01) {
       const from = this.dealerBtn.position.clone();
-      this.dealerPath([from.clone().add(v3(0, 0.02, 0)), to.clone().add(v3(0, 0.02, 0))], { dur: 1.0, delay: sh + 0.45, lean: 0.4 });
-      movePile(this.dealerBtn, to, 0.6, sh + 0.75, 0.01);
-      const y0 = this.dealerBtn.rotation.y, dy = Math.atan2(Math.sin(toYaw - y0), Math.cos(toYaw - y0));
-      anim(0.6, sh + 0.75, u => { this.dealerBtn.rotation.y = y0 + dy * ease(u); });
+      const y0 = this.dealerBtn.rotation.y, dy = Math.atan2(Math.sin(toYaw - y0), Math.cos(toYaw - y0)), ta = sh + 0.46, tb = sh + 0.98, A = this.inReach(from, 0.66).setY(TABLE_Y + 0.022), B = this.inReach(to, 0.66).setY(TABLE_Y + 0.022), AB = B.clone().sub(A).setY(0), L2 = AB.lengthSq();
+      // 버튼을 손끝으로 누른 채 다음 자리 쪽으로 밀어 줌 (손이 안 닿는 자리는 닿는 데까지만 밀고 버튼은 거기까지 미끄러짐)
+      this.hand([{ t: ta, p: A, pose: 'press' }, { t: tb, p: B, pose: 'press', hop: 0 }]);
+      this.follow(ta, tb, 'im', (tip, u) => { const k = L2 > 0.003 ? Math.min(1, Math.max(0, tip.clone().sub(A).setY(0).dot(AB) / L2)) : u * u * (3 - 2 * u); this.dealerBtn.position.lerpVectors(from, to, k); this.dealerBtn.rotation.y = y0 + dy * k; }, () => { this.dealerBtn.position.copy(to); this.dealerBtn.rotation.y = toYaw; });
     }
     // 3) 딜링: 스몰블라인드부터 시계방향으로 한 장씩, 두 바퀴
     const order = [];
@@ -1655,8 +1677,8 @@ export class World {
     const c = this.burns[k];
     c.gen = (c.gen || 0) + 1; // 이 카드를 새로 던짐 → 예전에 걸어 둔 동작은 멈춤
     c.setFace(null); c.flip = 0; c.yaw = 0.2;
-    this.pitchCard(c, BURN_POS.clone().add(v3(k * 0.006, k * 0.004, -k * 0.004)), delay, { yaw: 0.15 + k * 0.05, dur: 0.35, arc: 0.004 });
-    sfx.card(delay, 0.35);
+    this.pitchCard(c, BURN_POS.clone().add(v3(k * 0.006, k * 0.004, -k * 0.004)), delay, { yaw: 0.15 + k * 0.05, place: true });
+    sfx.card(delay - 0.05, 0.25);
   }
 
   boardSequence(from, st) {
@@ -1664,95 +1686,50 @@ export class World {
     if (from === 0 && to >= 3) {
       // 실제 딜러처럼: 테이블을 톡 치고 → 번 1장 → 3장을 한 뭉치로 엎어 놓고 → 뭉치째 뒤집어 → 손으로 옆으로 펼침
       this.dealerTap(0);
-      this.burn(0, 0.68);
+      this.burn(0, 0.67);
       const cs = [0, 1, 2].map(i => this.board[i]);
       cs.forEach((c, i) => { c.gen = (c.gen || 0) + 1; c.setFace(st.board[i]); c.flip = 0; c.yaw = 0.15; });
-      this.pitchCard(cs[0], this.boardSlot(0), 1.1, { yaw: 0, dur: 0.3, arc: 0.006, pack: cs.slice(1) });
-      sfx.card(1.1, 0.3);
-      this.flopFlip(cs, 1.45);
-      this.flopSpread(cs, 2.02);
+      this.pitchCard(cs[0], this.boardSlot(0), 1.17, { yaw: 0, dur: 0.3, arc: 0.006, pack: cs.slice(1) });
+      sfx.card(1.17, 0.3);
+      this.flopFlip(cs, 1.5);
+      this.flopSpread(cs, 2.12);
       for (let i = 3; i < to; i++) this.turnCard(i, st, 3.2 + (i - 3) * 1.6);
     } else {
       for (let i = from; i < to; i++) this.turnCard(i, st, (i - from) * 1.6);
     }
     this.shownBoard = to;
   }
-  // 엎어 놓은 플랍 뭉치의 딜러 쪽 가장자리를 손끝으로 들어 한 번에 뒤집음
+  // 엎어 놓은 플랍 뭉치의 오른쪽 변 밑에 손끝을 넣어 들어 올리면 뭉치가 손끝을 따라 일어서고, 반쯤 넘어가면 스스로 넘어가 앞면으로 눕는다
   flopFlip(cs, t0) {
-    const P = this.boardSlot(0), D = 0.62;
-    this.dealerPath([P.clone().add(v3(0, 0.015, -0.07)), P.clone().add(v3(0, 0.06, -0.01))], { dur: D, delay: t0, lean: 0.4, curl: 0.2, minY: TABLE_Y + 0.02 });
-    const tf = t0 + D / 3 + 0.06;
-    cs.forEach((c, i) => {
-      const gen = c.gen; let y0;
-      anim(0.3, tf, (u, f) => { if (c.gen !== gen) return; if (f) { c.busy = true; y0 = c.pos.y; } c.flip = ease(u); c.pos.y = y0 + Math.sin(u * Math.PI) * 0.03; c.apply(); }); // 세 장이 한 몸처럼 같이 넘어감
-    });
-    sfx.flip(tf + 0.12);
+    const P = this.boardSlot(0), hw = CW * BOARD_S / 2, at = th => v3(P.x - (hw - 0.004) * Math.cos(th * Math.PI), TABLE_Y + 0.008 + (hw - 0.004) * Math.sin(th * Math.PI), P.z - 0.02), tan = (th, v) => v3(Math.sin(th * Math.PI), Math.cos(th * Math.PI), 0).multiplyScalar(v);
+    const t1 = t0 + 0.17, t2 = t0 + 0.36, t3 = t0 + 0.52;
+    this.hand([{ t: t1, p: at(0), pose: 'cup', roll: -0.35 }, { t: t2, p: at(0.3), v: tan(0.3, 0.75), pose: 'cup', roll: -0.2, hop: 0 }, { t: t3, p: at(0.6), v: tan(0.6, 0.5), pose: 'cup', roll: 0.1, hop: 0 }]);
+    let th = 0; const g = cs.map(c => c.gen), y0 = [], ok = i => cs[i].gen === g[i];
+    const set = f => cs.forEach((c, i) => { if (!ok(i)) return; c.busy = true; c.flip = f; c.pos.set(P.x, TABLE_Y + 0.001 + (f > 0.5 ? i : 2 - i) * 0.0016 + Math.sin(f * Math.PI) * hw * 0.02, P.z); c.apply(); }); // 세 장이 한 몸처럼 같이 넘어감
+    this.follow(t1, t3, 'mr', tip => { th = Math.max(th, Math.min(0.62, Math.atan2(Math.max(0, tip.y - TABLE_Y - 0.008), P.x - tip.x) / Math.PI)); set(th); },
+      () => { const f0 = Math.max(th, 0.1); anim(0.16, 0, u => set(f0 + (1 - f0) * u * u), () => { set(1); cs.forEach((c, i) => { if (ok(i)) c.busy = false; }); }); });
+    sfx.flip(t3 + 0.1);
   }
-  // 앞면이 된 뭉치를 손가락으로 눌러 오른쪽으로 슥 펼침: 맨 위 카드가 가장 멀리(3번 칸), 가운데 카드가 2번 칸, 맨 아래는 제자리
+  // 앞면이 된 뭉치를 손가락 끝으로 눌러 옆으로 슥 펼침: 맨 위 카드가 가장 멀리(3번 칸), 가운데 카드가 2번 칸, 맨 아래는 제자리
   flopSpread(cs, t0) {
-    const s = cs.map((_, i) => this.boardSlot(i)), a = s[0], b = s[2], D = 0.95;
-    const up = v3(0, 0.02, -0.035);
-    this.dealerPath([a.clone().add(up), b.clone().add(up).add(v3(0.02, 0, 0))], { dur: D, delay: t0, lean: 0.4, curl: 0.1 });
-    const g = cs.map(c => c.gen);
-    anim(D / 3, t0 + D / 3 + 0.08, (u) => {
-      const tx = this.dealerTip('r').x, k = Math.max(u, Math.min(1, Math.max(0, (tx - a.x) / (b.x - a.x)))); // 손이 덜 닿아도 끝까지 펼쳐짐
+    const s = cs.map((_, i) => this.boardSlot(i)), a = s[0], b = s[2], up = v3(0.01, 0.0145, -0.05), t1 = t0 + 0.24, t2 = t0 + 0.80;
+    this.hand([{ t: t1, p: a.clone().add(up), pose: 'press' }, { t: t2, p: b.clone().add(up), pose: 'press', hop: 0, stay: 0.06 }]);
+    const g = cs.map(c => c.gen); let k = 0, x0 = null;
+    this.follow(t1, t2, 'im', tip => {
+      x0 ??= tip.x; k = Math.max(k, Math.min(1, (tip.x - x0) / (b.x - a.x)));
       cs.forEach((c, i) => { if (c.gen !== g[i]) return; c.busy = true; c.flip = 1; c.pos.set(a.x + (b.x - a.x) * k * i / 2, TABLE_Y + 0.001 + i * 0.0016 * (1 - k), a.z); c.apply(); });
     }, () => cs.forEach((c, i) => { if (c.gen === g[i]) moveCard(c, s[i], { yaw: 0, flip: 1, dur: 0.1, arc: 0 }); }));
-    sfx.sweep(t0 + D / 3 + 0.1);
+    sfx.sweep(t1);
   }
-  // 딜러 오른손이 카드 위를 왼→오른쪽으로 슥 지나가고, 손이 지나가는 순서대로 카드가 뒤집힘
-  sweepFlip(idx, t0) {
-    const D = 1.1, a = this.boardSlot(idx[0]), b = this.boardSlot(idx[idx.length - 1]);
-    const up = v3(0, 0.03, -0.05); // 카드 바로 위(딜러 쪽)로 지나가 카드를 가리지 않게
-    this.dealerPath([a.clone().add(up).add(v3(-0.03, 0, 0)), b.clone().add(up).add(v3(0.03, 0, 0))], { dur: D, delay: t0, lean: 0.4, curl: 0.15 });
-    idx.forEach((i, k) => {
-      const tf = t0 + D / 3 + 0.08 + (idx.length > 1 ? k * (D / 3) / (idx.length - 1) : D / 6);
-      this.flipCard(this.board[i], tf, 0.28);
-      sfx.flip(tf + 0.12);
-    });
-  }
-  // 손가락 끝을 카드 가장자리 밑에 넣어 들어 올리면 카드가 그 손끝을 따라 일어서고, 반쯤 넘어가면 스스로 넘어가 앞면으로 눕는다
-  edgeFlip(c, slot, t0) {
-    const s = c.group.scale.x || 1, hw = CW * s / 2, D = 1.05;
-    const e0 = v3(slot.x - hw, TABLE_Y, slot.z);
-    later(t0, () => {
-      const d = this.dealer, base = d.basePos || d.root.position;
-      const off = this.dealerTip('r').sub(base.clone().add(d.cur.rH)); // 손 목표점 → 손가락 끝
-      const pts = [e0.clone().add(v3(-0.03, 0.015, -0.02)), e0.clone().add(v3(0.004, 0.003, 0)), v3(slot.x - hw * 0.2, TABLE_Y + hw * 1.05, slot.z)].map(p => p.sub(off));
-      this.dealerPath(pts, { dur: D, lean: 0.45, curl: 0.15, minY: 0 }); // 손끝 위치를 직접 맞춤
-    });
-    let th = 0, on = false;
-    c.busy = true;
-    const gen = c.gen;
-    anim(D * 0.45, t0 + D * 0.42, (u) => {
-      if (c.gen !== gen) return;
-      const tip = this.dealerTip('r');
-      const edge = v3(slot.x - hw * Math.cos(th * Math.PI), TABLE_Y + Math.sin(th * Math.PI) * hw, slot.z);
-      if (!on && tip.distanceTo(edge) < 0.05) on = true;
-      if (on) th = Math.max(th, Math.min(0.62, Math.atan2(Math.max(0, tip.y - TABLE_Y), slot.x - tip.x) / Math.PI));
-      else if (u > 0.6) th = Math.max(th, (u - 0.6) * 1.2); // 손이 덜 닿아도 멈춰 있지 않게
-      c.flip = th; c.pos.copy(slot); c.apply();
-    }, () => {
-      if (c.gen !== gen) return;
-      const th0 = th;
-      anim(0.22, 0, (u) => { if (c.gen !== gen) return; c.flip = th0 + (1 - th0) * u * u; c.pos.copy(slot); c.apply(); }, () => { if (c.gen !== gen) return; c.flip = 1; c.busy = false; c.apply(); });
-      sfx.flip(0.12);
-    });
-  }
-  flipCard(c, delay, dur) {
-    const gen = c.gen; // 뒤집기 전에 카드를 치웠으면(새 핸드·상태 다시 맞춤) 숨은 카드를 다시 뒤집거나 busy로 남기지 않음
-    let y0; anim(dur, delay, (u, f) => { if (c.gen !== gen) return; if (f) { c.busy = true; y0 = c.pos.y; } c.flip = ease(u); c.pos.y = y0 + Math.sin(u * Math.PI) * 0.012; c.apply(); }, () => { if (c.gen === gen) c.busy = false; });
-  }
-
   turnCard(i, st, t0) {
     // 테이블을 톡 치고 → 번 1장 → 다음 카드를 손목을 돌려 앞면으로 바로 내려놓음 (실제 딜러의 턴·리버)
     this.dealerTap(t0);
-    this.burn(i - 2, t0 + 0.68);
+    this.burn(i - 2, t0 + 0.67);
     const c = this.board[i];
     c.gen = (c.gen || 0) + 1;
     c.setFace(st.board[i]); c.flip = 0; c.yaw = 0.15;
-    this.pitchCard(c, this.boardSlot(i), t0 + 1.12, { yaw: 0, flip: 1, flipHold: true, dur: 0.3, arc: 0.008, roll: 1.1 });
-    sfx.card(t0 + 1.12, 0.3); sfx.flip(t0 + 0.98);
+    this.pitchCard(c, this.boardSlot(i), t0 + 1.34, { yaw: 0, flip: 1, flipHold: true, dur: 0.28, arc: 0.004 });
+    sfx.card(t0 + 1.34, 0.28); sfx.flip(t0 + 1.16);
   }
 
   // 쇼다운 자동 공개 + 본인이 고른 카드 공개
@@ -1760,7 +1737,7 @@ export class World {
     if (this.cardsCollected) return; // 이미 카드를 거둬 간 뒤의 공개는 화면 패널로만 (새 핸드 카드와 섞이지 않게)
     // 카드 오픈: 각자 카드를 앞(베팅 라인 안쪽)으로 내밀며 뒤집고, 위에서 보드와 함께 클로즈업
     const full = this.revealSelf(st) || st.allinShow;
-    let any = false;
+    let any = false; const picked = new Set();
     st.seats.forEach((p, seat) => {
       if (!p || !p.inHand || p.folded || !p.hole) return;
       const sv = this.viewOf(seat);
@@ -1770,22 +1747,18 @@ export class World {
         c.revealing = true; any = true; const gen = c.gen = (c.gen || 0) + 1;
         c.setFace(p.hole[i]); c.setBend(0);
         const to = this.revealSpot(sv, i);
-        if (sv.char && sv.char.body) {
-          // 오른손으로 카드를 집어 → 앞으로 내밀며 손목을 돌려 뒤집고 → 내려놓음 (카드는 손가락 끝을 따라감)
-          const T = 1.5, toL = sv.group.worldToLocal(to.clone()), cL = sv.group.worldToLocal(c.pos.clone());
-          if (i === 0) sv.char.play('path', { r: [cL.clone().add(v3(0.0, 0.035, -0.05)), toL.clone().add(v3(0, 0.05, -0.05))], dur: T, lean: 0.3 });
-          const t0 = 0.3 + T / 3 + 0.08, t1 = 0.3 + T * 2 / 3 + 0.08, off = (i ? -0.028 : 0.028);
-          let s0, y0;
+        if (sv.char) {
+          // 카드 옆을 집어 → 손목을 돌리며 들어 뒤집고 → 앞에 밀어 놓음. 집은 모서리를 축으로 넘어가므로 카드가 늘 손끝에 붙어 있음
+          const toL = sv.group.worldToLocal(to.clone());
+          if (!picked.has(sv)) { picked.add(sv); later(0.25, () => sv.char?.play('show', { x: Math.max(-0.1, Math.min(0.12, toL.x * 0.5)) })); sfx.flip(0.25 + SHOW.let); }
+          const side = v3(Math.cos(sv.yaw), 0, -Math.sin(sv.yaw)); let s0, y0;
           c.busy = true;
-          anim(t1 - t0, t0, (u, f) => {
+          later(0.26, () => this.ride(sv, SHOW.grab, SHOW.let, 'r', 'ti', (tip, u) => {
             if (c.gen !== gen) return;
-            if (f) { s0 = c.pos.clone(); y0 = c.yaw; }
-            const tip = sv.tipWorld('r'), side = v3(Math.cos(sv.yaw), 0, -Math.sin(sv.yaw));
-            const tgt = tip.clone().addScaledVector(side, off); tgt.y = Math.max(TABLE_Y + 0.003, tip.y - 0.015);
-            const w = Math.min(1, u * 4);
-            c.pos.lerpVectors(s0, tgt, w * w * (3 - 2 * w)); c.flip = ease(u); c.yaw = y0 + (sv.yaw - y0) * u; c.apply();
-          }, () => { if (c.gen === gen) moveCard(c, to, { yaw: sv.yaw, flip: 1, dur: 0.18, arc: 0, done: () => { c.revealing = false; } }); });
-          sfx.flip(t1);
+            if (!s0) { s0 = c.pos.clone(); y0 = c.yaw; }
+            const T = sv.char.oneShot.t, f = showFlip(T), w = Math.min(1, u * 5), tgt = tip.clone().addScaledVector(side, CW / 2 * Math.cos(Math.PI * f)); tgt.y = Math.max(TABLE_Y + 0.002, tip.y - 0.006) + (i ? 0.002 : 0);
+            c.pos.lerpVectors(s0, tgt, w * w * (3 - 2 * w)); c.flip = f; c.yaw = y0 + (sv.yaw - y0) * w; c.apply();
+          }, () => { if (c.gen !== gen) return; if (!s0) c.busy = false; slideCard(c, to, { yaw: sv.yaw, flip: 1, dur: 0.34, done: () => { c.revealing = false; } }); }));
         } else {
           moveCard(c, to, { yaw: sv.yaw, flip: 1, dur: 0.55, delay: 0.3 + i * 0.1, arc: 0.04, done: () => { c.revealing = false; } });
           sfx.flip(0.6 + i * 0.1);
@@ -1895,64 +1868,47 @@ export class World {
       if (!cs.length || sv.inMuck || !sv.char || !sv.char.body || sv.char.oneShot) return;
       const from = sv.group.worldToLocal(cs[0].pos.clone()).setY(TABLE_Y);
       if (from.z > 0.72) return; // 쇼다운으로 앞에 내놓은 카드는 딜러가 바로 모음
-      const fwd = from.clone().add(v3(0, 0, 0.22));
       const d0 = 0.05 + (si % 3) * 0.08;
-      const pk = { ok: true };
-      later(d0, () => { if (sv.char.oneShot) pk.ok = false; else sv.char.play('pushin', { from, to: fwd, hand: 'r' }); }); // 다른 동작 중이면 카드는 제자리 (딜러가 모음)
-      const dir = sv.group.localToWorld(fwd.clone()).sub(sv.group.localToWorld(from.clone())).setY(0).normalize();
-      const side = v3(Math.cos(sv.yaw), 0, -Math.sin(sv.yaw));
-      cs.forEach((c, i) => {
-        let s0;
-        anim(1.6 * 0.34, d0 + 1.6 * 0.34 + 0.08, (u, f) => {
-          if (f) { c.busy = true; s0 = c.pos.clone(); }
-          if (!pk.ok) return;
-          const tip = sv.tipWorld('r'), tgt = v3(tip.x, s0.y, tip.z).addScaledVector(dir, CL * 0.55).addScaledVector(side, i ? -0.03 : 0.03);
-          const w = Math.min(1, u * 4); c.pos.lerpVectors(s0, tgt, w * w * (3 - 2 * w)); c.apply();
-        }, () => { c.busy = false; });
+      cs.forEach(c => { c.busy = true; });
+      later(d0, () => {
+        const ch = sv.char; if (!ch || ch.oneShot) { cs.forEach(c => { c.busy = false; }); return; } // 다른 동작 중이면 카드는 제자리 (딜러가 모음)
+        const mid = cs.reduce((a, c) => a.add(c.pos), v3(0, 0, 0)).multiplyScalar(1 / cs.length), a = sv.group.worldToLocal(mid).setY(TABLE_Y); a.z += 0.004;
+        ch.play('pushin', { kind: 'cards', from: a, to: a.clone().add(v3(0, 0, 0.17)), hand: 'r' });
+        const s0 = cs.map(c => c.pos.clone()), gens = cs.map(c => c.gen); let t0 = null;
+        this.ride(sv, BET.pushin[1], BET.pushin[2], 'r', 'im', tip => { if (!t0) t0 = tip.clone(); cs.forEach((c, i) => { if (c.gen === gens[i]) { c.pos.set(s0[i].x + tip.x - t0.x, s0[i].y, s0[i].z + tip.z - t0.z); c.apply(); } }); }, () => cs.forEach((c, i) => { if (c.gen === gens[i]) c.busy = false; }));
       });
-      pushT = Math.max(pushT, d0 + 1.6 * 0.68 + 0.1);
+      pushT = Math.max(pushT, d0 + BET.pushin[2] + 0.08);
     });
-    const G = v3(-0.1, TABLE_Y, this.trayZ + 0.15);
+    const base = this.dealer.basePos || this.dealer.root.position, G = v3(base.x - 0.12, TABLE_Y, base.z + 0.5);
     const sides = [[], []]; // [딜러 오른쪽, 왼쪽]
-    old.forEach(c => { c.setBend(0); sides[this.dLocal(c.pos).x < 0 ? 0 : 1].push(c); });
-    const D = 1.1;
+    old.forEach(c => { c.setBend(0); c.S ??= c.group.scale.x; sides[c.pos.x < base.x ? 0 : 1].push(c); });
+    const S0 = this.deck.scale.x, g0 = new Map(old.map(c => [c, c.gen])), mine = c => c.gen === g0.get(c); // 새 핸드에 다시 쓰인 카드는 건드리지 않음
     let t = Math.max(0.3, pushT);
-    const follow = (cards, t0, dur, place) => {
-      const s0 = [];
-      anim(dur, t0, (u, f) => {
-        const p = this.dealerPalm('r'), w = Math.min(1, u * 3), sw = w * w * (3 - 2 * w);
-        cards.forEach((c, i) => { if (f) { c.busy = true; s0[i] = c.pos.clone(); s0[i].g = c.gen; } if (c.gen !== s0[i].g) return; place(c, i, p, u); c.pos.lerpVectors(s0[i], c.pos, sw); c.apply(); });
-      });
-    };
-    // 딜러 기준 좌표로 손이 닿는 곳 (오른손 쪽 먼저, 다음 반대쪽)
-    this.dealer.root.updateMatrixWorld(true);
-    const fz = this.dLocal(v3(0, TABLE_Y, -0.2)).z;
-    const farW = x => { const w = this.dealer.root.localToWorld(v3(x, 0, fz)); w.y = TABLE_Y; return w; };
-    [[farW(-0.3)], [farW(0.3)]].forEach(([far], k) => {
+    // 1) 카드들이 손이 닿을 곳으로 모이고, 손끝으로 눌러 앞(G)까지 쓸어 옴 (오른쪽 먼저, 다음 왼쪽)
+    [-0.33, 0.27].forEach((x, k) => {
       const cards = sides[k]; if (!cards.length) return;
-      // 1) 카드들이 손이 닿을 곳(far)으로 모임 — 손이 도착하는 시각에 맞춰
-      const arrive = t + D / 3 + 0.08;
-      cards.forEach((c, i) => moveCard(c, far.clone().add(v3((i % 3 - 1) * 0.012, 0.002 + i * 0.0016, 0)), { yaw: c.yaw * 0.5, dur: 0.55, delay: arrive - 0.55 + i * 0.015, arc: 0.015 }));
-      this.dealerPath([far.clone().add(v3(0, 0.02, 0.05)), G.clone().add(v3(0, 0.02, 0.05))], { dur: D, delay: t, lean: 0.4, curl: 0.15, minY: TABLE_Y + 0.07 });
-      // 2) 손바닥 앞(딜러 쪽)에 붙어서 G까지 끌려옴
-      const dir = G.clone().sub(far).setY(0).normalize();
-      sfx.sweep(arrive + 0.04); // 쪽마다 딜러가 쓸어 오는 순간 (예전엔 두 쪽 중 마지막 한 번만 소리)
-      follow(cards, arrive + 0.04 + cards.length * 0.015, D / 3, (c, i, p) => { c.pos.set(p.x, TABLE_Y + 0.002 + i * 0.0016, p.z).addScaledVector(dir, 0.05); });
-      t += D * 2 / 3 + 0.1;
+      const far = v3(base.x + x, TABLE_Y, base.z + 0.66), arrive = t + 0.44, end = arrive + 0.42, top = 0.010 + Math.min(16, cards.length) * 0.0014, dst = G.clone().add(v3(k * 0.012, 0, 0));
+      cards.forEach((c, i) => { const q = far.clone().add(v3((i % 3 - 1) * 0.012, 0.002 + i * 0.0014, (i % 2) * 0.01)), s = c.S; moveCard(c, q, { yaw: c.yaw * 0.5, dur: 0.46, delay: arrive - 0.48 + i * 0.004, arc: 0.012 }); anim(0.46, arrive - 0.48 + i * 0.004, u => { if (mine(c)) c.group.scale.setScalar(s + (1 - s) * u); }); });
+      this.hand([{ t: arrive, p: far.clone().add(v3(0, top, 0)), pose: 'press' }, { t: end, p: dst.clone().add(v3(0, top, 0)), pose: 'press', hop: 0 }]);
+      sfx.sweep(arrive + 0.04);
+      let s0 = null, t0 = null;
+      this.follow(arrive + 0.03, end, 'im', tip => { if (!s0) { s0 = cards.map(c => c.pos.clone()); t0 = tip.clone(); } cards.forEach((c, i) => { if (!mine(c)) return; c.busy = true; c.pos.set(s0[i].x + tip.x - t0.x, s0[i].y, s0[i].z + tip.z - t0.z); c.apply(); }); });
+      t = end + 0.1;
     });
-    // 3) 모인 더미를 오른손으로 집어 왼손 덱 위에 얹음
-    const all = old, tP = t + 0.1, P = 0.75;
-    this.dealerPath([G.clone().add(v3(0, 0.025, 0.02)), this.deckWorld().add(v3(0, 0.03, 0))], { dur: P, delay: tP, lean: 0.2, curl: 0.4 });
-    const f0 = all.map(c => c.flip);
-    // 집어 든 뭉치를 손 안에서 뒤집어 뒷면으로 (공중에서 카드가 혼자 서지 않게)
-    follow(all, tP + P / 3 + 0.08, P / 3, (c, i, p, u) => { c.pos.set(p.x, Math.max(TABLE_Y + 0.002, p.y - 0.012) + i * 0.0012, p.z); }); // 뒤집지 않고 그대로 덱에 합침 (공중에서 카드가 서지 않게)
-    const g0 = new Map(all.map(c => [c, c.gen])), mine = c => c.gen === g0.get(c); // 새 핸드에 다시 쓰인 카드는 건드리지 않음
-    anim(0.12, tP + P * 2 / 3 + 0.08, (u, f) => { all.filter(mine).forEach(c => { c.pos.lerp(this.deckWorld(), u); c.apply(); }); }, () => all.filter(mine).forEach(c => c.hide()));
-    sfx.sweep(0.75); sfx.card(tP + P * 2 / 3); // 0.75: 각자 카드를 밀기 시작하는 때
+    // 2) 모인 더미를 위에서 쥐어 왼손 덱 위에 얹음 (덱 크기로 줄어듦). 공중에서 카드가 서지 않게 뒤집지 않음
+    const all = old, tP = t + 0.18, tD = tP + 0.42;
+    this.hand([{ t: tP, p: G.clone().add(v3(0.004, 0.012, 0)), pose: 'over' }, { t: tD, p: () => this.deckWorld().add(v3(0, 0.01, 0)), pose: 'over', hop: 0.03 }]);
+    let s1 = null, t1 = null;
+    this.follow(tP + 0.02, tD, 'tm', (tip, u) => {
+      if (!s1) { s1 = all.map(c => c.pos.clone()); t1 = tip.clone(); }
+      const w = u * u * (3 - 2 * u);
+      all.forEach((c, i) => { if (!mine(c)) return; const o = s1[i].clone().sub(t1).multiplyScalar(1 - w); o.y = Math.min(o.y, 0) * (1 - w) + i * 0.0003; c.pos.copy(tip).add(o); c.group.scale.setScalar(1 + (S0 - 1) * w); c.apply(); });
+    }, () => anim(0.07, 0, u => all.filter(mine).forEach(c => { c.pos.lerp(this.deckWorld(), u); c.apply(); }), () => all.filter(mine).forEach(c => { c.hide(); c.group.scale.setScalar(c.S); })));
+    sfx.sweep(0.75); sfx.card(tD); // 0.75: 각자 카드를 밀기 시작하는 때
     this.seats.forEach(sv => { sv.inMuck = false; });
     this.shownBoard = 0; this.muckN = 0;
-    this.collectUntil = wclock + tP + P + 0.2;
-    return tP + P + 0.2;
+    this.collectUntil = wclock + tD + 0.15;
+    return tD + 0.15;
   }
   pushPot(results) {
     // 딜러가 팟을 승자에게 밀어줌 (사이드팟은 각각의 승자에게, 나눠 먹으면 나눠서)
@@ -2002,15 +1958,13 @@ export class World {
     const recv = wsv.local(v3(0.05, TABLE_Y, 0.7)); // 승자가 손을 뻗어 받는 곳 (공개한 카드와 겹치지 않게 카드 자리와 베팅 라인 사이)
     const p0 = pile.position.clone();
     const dir = recv.clone().sub(p0).setY(0).normalize();
-    // 딜러 손이 닿는 범위 안에서만 민다
-    const reach = Math.min(0.24, recv.distanceTo(p0) * 0.5);
-    const behind = p0.clone().addScaledVector(dir, -0.06).add(v3(0, 0.03, 0)), end = p0.clone().addScaledVector(dir, reach).add(v3(0, 0.03, 0));
-    const T = 1.3;
-    this.dealerPath([behind, end], { dur: T, delay: d0, lean: 0.45, curl: 0.3 });
-    const tA = d0 + T / 3 + 0.1, tB = d0 + T * 2 / 3 + 0.1;
-    this.pushWith(pile, () => this.dealerTip('r'), () => dir, tA, tB);
+    // 칩 뒤에 손끝을 대고 승자 쪽으로 밀다가 놓음. 손이 닿는 범위 안에서만 밀고 나머지는 미끄러짐
+    const reach = Math.min(0.24, recv.distanceTo(p0) * 0.5), r = pileReach(pile, dir.clone().negate()), at = q => q.clone().addScaledVector(dir, -r - 0.004).add(v3(0, 0.0125, 0)), tA = d0 + 0.5, tB = d0 + 0.98;
+    this.hand([{ t: tA, p: at(p0), pose: 'push' }, { t: tB, p: at(p0.clone().addScaledVector(dir, reach)), pose: 'push', v: dir.clone().multiplyScalar(0.8), hop: 0 }]);
+    let s0 = null, h0 = null;
+    this.follow(tA, tB, 'imr', tip => { if (!s0) { s0 = pile.position.clone(); h0 = tip.clone(); } pile.position.set(s0.x + tip.x - h0.x, TABLE_Y, s0.z + tip.z - h0.z); });
     // 보드 카드 줄을 가로지르면 보드 끝 바깥으로 돌아서 (카드 위를 덮치지 않게)
-    const from = p0.clone().addScaledVector(dir, reach + 0.03);
+    const from = p0.clone().addScaledVector(dir, reach);
     const halfW = 2.5 * 0.118 * BOARD_S + 0.05;
     const crosses = recv.z > BOARD_Z - 0.06 && Math.abs(from.x + (recv.x - from.x) * ((BOARD_Z - from.z) / (recv.z - from.z))) < halfW;
     let t = tB;
@@ -2018,17 +1972,21 @@ export class World {
     const slide = Math.max(0.3, Math.min(0.7, recv.distanceTo(from) * 1.2));
     movePile(pile, recv, slide, t, 0.004); t += slide;
     sfx.chips(8, tA);
-    // 승자: 양손으로 감싸 끌어옴 (rake: 앞으로 뻗음 0~0.35 → 끌어옴 0.4~0.75)
-    const R = 1.8, rs = t - R * 0.36;
-    later(Math.max(0, rs), () => { if (wsv.char) wsv.char.play('rake'); });
-    const mid = () => wsv.tipWorld('l').lerp(wsv.tipWorld('r'), 0.5);
-    // 끌어올 때 칩은 손가락 끝보다 플레이어 쪽(스택 쪽)에 있음
-    // 칩 더미(지름 약 10cm)가 음료칸에 걸치지 않게 스택 쪽으로는 70%까지만 끌어옴
-    const rk = dst.clone().sub(recv).setY(0), rkL = rk.length(); rk.normalize();
-    const lim = q => { const d = q.clone().sub(recv).setY(0).dot(rk); if (d > rkL * 0.7) q.addScaledVector(rk, rkL * 0.7 - d); const l = wsv.group.worldToLocal(q.clone()); if (l.z < 0.6) { l.z = 0.6; q.copy(wsv.group.localToWorld(l)); } }; // 손이 다른 동작 중이라 레일 쪽에 있어도 칩은 펠트 안에
-    if (wsv.char) this.pushWith(pile, mid, () => rk, rs + R * 0.42, rs + R * 0.76, () => { disposePile(pile); onArrive?.(); }, lim);
-    else later(t + 0.6, () => { disposePile(pile); onArrive?.(); });
-    sfx.chips(6, rs + R * 0.5);
+    // 승자: 두 손으로 더미 뒤를 감싸 자기 스택 앞으로 끌어옴. 손이 더미에 닿는 순간에 칩이 도착하게 맞춤
+    const [g0, g1, g2] = BET.rake, rs = Math.max(0, t - g0);
+    const lp = q => wsv.group.worldToLocal(q.clone()), zF = v3(0, 0, 1).applyAxisAngle(v3(0, 1, 0), wsv.yaw), xF = v3(1, 0, 0).applyAxisAngle(v3(0, 1, 0), wsv.yaw);
+    const near = lp(recv).lerp(wsv.stackLocal, 0.62); near.y = TABLE_Y; near.z = Math.max(0.6, near.z);
+    const got = () => { disposePile(pile); onArrive?.(); };
+    if (wsv.char) later(rs, () => {
+      const ch = wsv.char; if (!ch) return got();
+      const from = lp(recv); from.y = TABLE_Y;
+      ch.held.peek = false; ch.play('rake', { from, to: near, r: pileReach(pile, zF), wl: pileReach(pile, xF), wr: pileReach(pile, xF.clone().negate()) });
+      if (ch.oneShot?.name !== 'rake') return later(g2, got);
+      let s0 = null, t0 = null;
+      this.ride(wsv, g1, g2, 'both', 'mr', tip => { if (!s0) { s0 = pile.position.clone(); t0 = tip.clone(); } pile.position.set(s0.x + tip.x - t0.x, TABLE_Y, s0.z + tip.z - t0.z); }, got);
+    });
+    else later(t + 0.6, got);
+    sfx.chips(6, rs + g1 + 0.05);
   }
 
   placeDeck() {
@@ -2037,27 +1995,30 @@ export class World {
     // 덱 섞는 중: 덱을 펠트에 내려놓고(down) 섞는 동안엔 뭉치·카드만 보이고, 다 섞으면 앞에서 집어 듦(up)
     const sh = this.shuf;
     if (sh && sh.t >= 0) {
-      const [s, u] = this.shufStep(sh, sh.t), sm = x => x * x * (3 - 2 * x), cl = x => Math.min(1, Math.max(0, x));
-      const k = s.k === 'down' ? sm(cl(u / 0.8)) : s.k === 'up' ? 1 - sm(cl((u - 0.3) / 0.7)) : 1;
-      d.noDeck = Math.min(1, k * 1.5);
+      const { s, S } = this.shufState(sh, sh.t), k = S.k ?? 1;
+      d.noDeck = sh.t < sh.total - 0.44 ? 1 : 0;
       this.placeDeckInHand(d);
       if (k > 0) {
         const at = (s.k === 'up' ? sh.K : sh.C).clone().setY(TABLE_Y + 0.011 * this.deck.scale.y);
-        this.deck.position.lerp(at, k); this.deck.quaternion.slerp(new THREE.Quaternion(), k);
+        this.deck.position.copy(sh.D0).lerp(at, k); this.deck.quaternion.copy(sh.Q0).slerp(new THREE.Quaternion(), k);
       }
       return;
     }
     // 응징 장면: 딜러가 덱을 테이블에 내려놓고 빈손이 됨 (예전엔 맞는 내내 왼손에 덱을 쥐고 있어 카드를 든 채 버둥거림)
+    // 딜러가 자리를 비운 동안(교대·걸어오는 중)에도 덱은 테이블 위에 있고, 앉은 뒤 왼손으로 집어 듦 (예전엔 보이지 않는 딜러 손 높이에 덱이 떠 있거나 걷는 딜러 손에 붙어 다녔음)
+    const away = !!(d.walk || this.dealerOld);
+    if (away && !this.deckDown) this.deckDown = { t: 0, side: -0.75, out: 0, away: true };
+    else if (!away && this.deckDown?.away && !this.deckDown.out) { this.deckDown.out = this.deckDown.t; this.pickDeckUp(); }
     const dd = this.deckDown;
     if (dd) {
       dd.t += this.lastDt || 0.016;
-      const k = Math.min(1, dd.t / 0.35) * (dd.out ? 1 - Math.min(1, (dd.t - dd.out) / 0.45) : 1);
+      const up = dd.away ? [0.42, 0.95] : [0, 0.45], x = dd.out ? Math.min(1, Math.max(0, (dd.t - dd.out - up[0]) / (up[1] - up[0]))) : 0;
+      const k = Math.min(1, dd.t / 0.35) * (1 - x * x * (3 - 2 * x));
       d.noDeck = k;
-      if (dd.out && dd.t - dd.out >= 0.45) { this.deckDown = null; d.noDeck = 0; }
+      if (x >= 1) { this.deckDown = null; d.noDeck = 0; }
       if (k > 0) {
         const base = (d.basePos || d.root.position).clone().setY(0), toC = base.clone().multiplyScalar(-1).normalize();
-        const side = v3(-toC.z, 0, toC.x);
-        const rest = base.clone().addScaledVector(toC, 0.5).addScaledVector(side, dd.side * 0.3).setY(TABLE_Y + 0.011 * this.deck.scale.y + 0.001);
+        const rest = this.deckRest(dd.side);
         const restQ = new THREE.Quaternion().setFromAxisAngle(v3(0, 1, 0), Math.atan2(toC.x, toC.z) + 0.2 * dd.side);
         this.placeDeckInHand(d);
         this.deck.position.lerp(rest, k); this.deck.quaternion.slerp(restQ, k);
@@ -2066,20 +2027,18 @@ export class World {
     }
     this.placeDeckInHand(d);
   }
+  // 덱을 테이블에 내려놓는 자리 (side: -1 딜러 왼쪽 ~ 1 오른쪽)
+  deckRest(side) { const d = this.dealer, b = (d.basePos || d.root.position); return v3(b.x - side * 0.3, TABLE_Y + 0.011 * this.deck.scale.y + 0.001, b.z + 0.5); }
+  // 테이블에 둔 덱을 왼손으로 집어 듦 (손이 닿는 순간부터 덱이 손을 따라감: placeDeck 의 deckDown.away)
+  pickDeckUp() {
+    const p = this.deckRest(this.deckDown.side); this.hand([{ t: 0.42, p: p.clone().add(v3(-0.005, 0.0, 0)), pose: 'over', lead: 0.4 }], 'l');
+  }
   placeDeckInHand(d) {
     if (d.body) { // 실사 딜러: 왼손 손바닥 위에 덱
-      // 덱을 손바닥 면에 평행하게, 긴 쪽을 손가락 방향으로 놓고 손바닥 두께만큼 띄움 → 손가락은 덱 아래·앞 가장자리를 감싸고 덱을 뚫지 않음
-      // (예전엔 덱을 거의 수평으로 손가락 뿌리 쪽에 얹어, 기울어진 손바닥·구부린 손가락이 덱 속으로 파고들어 손과 덱이 붙어 보였음)
-      const B = d.body.B, h = B.L_Hand.getWorldPosition(new THREE.Vector3()), f = B.L_Finger2.getWorldPosition(new THREE.Vector3());
-      // 손바닥 방향은 실제 손 뼈 기준 (도형 손 방향을 쓰면 손목 한계·비틀림 한계로 실제 손이 덜 돈 만큼 덱이 손바닥을 뚫었음)
-      const n = v3(0, -1, 0).applyQuaternion(B.L_Hand.getWorldQuaternion(new THREE.Quaternion()).multiply(d.body.handOff.l.clone().invert()));
-      const fwd = f.clone().sub(h); fwd.addScaledVector(n, -fwd.dot(n)).normalize();
-      if (this.deckYaw) fwd.applyAxisAngle(n, this.deckYaw);
-      const sideV = new THREE.Vector3().crossVectors(n, fwd);
-      this.deck.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(sideV, n, fwd));
-      // 손바닥 피부 정점을 덱 상자와 직접 비교해 정함: 예전 값(뼈에서 15mm, 가운데)은 손바닥 가운데 살이 덱 속으로 14mm 들어가 위에서 보면 엄지 두덩이 덱을 뚫고 나왔음
-      // → 36mm 띄우고 손목 쪽으로 조금(0.42) 당겨, 손바닥에 얹힌 덱을 손가락이 앞 가장자리에서 감싸게 함 (character.js의 deckCurl 0.75와 짝)
-      this.deck.position.copy(h.lerp(f, this.deckF ?? 0.42)).addScaledVector(n, this.deckOff ?? 0.036).addScaledVector(sideV, this.deckSide ?? 0);
+      // 손 모양(HAND_POSES.deckL)을 덱 상자에 맞춰 잰 자리: 왼손 뼈 기준 위치·방향. 손끝이 덱 오른쪽 변과 앞 모서리를 감싸고 엄지가 위에 얹힘 (피부가 덱을 뚫지 않음)
+      const h = d.body.B.L_Hand, q = h.getWorldQuaternion(new THREE.Quaternion()).multiply(d.body.handOff.l.clone().invert());
+      this.deck.position.set(-0.00273, -0.06626, 0.12564).applyQuaternion(q).add(h.getWorldPosition(new THREE.Vector3()));
+      this.deck.quaternion.set(0.26753, 0.06856, -0.94877, -0.1535).normalize().premultiply(q);
       return;
     } else {
       const h = d.root.localToWorld(d.cur.lH.clone());
@@ -2121,6 +2080,34 @@ export class World {
       () => { this.scene.remove(sp); t.dispose(); sp.material.dispose(); });
   }
 
+  // 밀고 있던 베팅 칩을 바로 마무리: 스택을 줄이고, 먼저 낸 칩과 합쳐 베팅 자리에 놓음 (다음 상태가 먼저 오거나 다 미끄러졌을 때)
+  settleBet(sv) {
+    sv.stackLater?.();
+    if (!sv.betTotal) return;
+    const np = sv.betPile, end = sv.betWorld(), all = !sv.betOld;
+    if (!all) { disposePile(sv.betOld); disposePile(np); sv.betPile = makePile(sv.betTotal, { cap: 12, maxCols: 6 }); sv.betPile.rotation.y = sv.yaw; this.scene.add(sv.betPile); }
+    sv.betPile.visible = true; sv.betPile.position.copy(end); sv.betOld = null; sv.betTotal = 0;
+  }
+  // 물건이 손끝을 따라가게: 이 사람이 지금 하는 동작의 t0~t1(초) 동안 매 프레임 자세가 정해진 뒤 fn(손끝 자리, 0~1)을 부르고, 끝나면(또는 동작이 끊기면) end
+  // (updateAnims 는 자세보다 먼저 돌아 한 프레임 전 손을 따라가므로, 빠르게 밀 때 손과 3cm 넘게 벌어졌음)
+  ride(sv, t0, t1, k, f, fn, end) {
+    const ch = sv.char, os = ch?.oneShot; if (!os) { end?.(); return; }
+    (this.post ||= []).push(() => {
+      if (sv.char !== ch || ch.oneShot !== os) { end?.(); return false; }
+      if (os.t < t0) return true;
+      fn(this.tipAt(sv, k, f), Math.min(1, (os.t - t0) / (t1 - t0)));
+      if (os.t >= t1) { end?.(); return false; }
+      return true;
+    });
+  }
+  // 손가락 끝 (세계 좌표). 화질 낮음(도형 손)은 손 자리에서 앞으로 조금
+  tipAt(sv, k, f = 'im') {
+    if (k === 'both') return this.tipAt(sv, 'l', f).lerp(this.tipAt(sv, 'r', f), 0.5);
+    const ch = sv.char; ch.root.updateMatrixWorld(true);
+    if (ch.body) return ch.body.tipOf(k === 'r' ? 'R' : 'L', f);
+    return ch.root.localToWorld(ch.cur[k + 'H'].clone().add(tipOff(k, f)));
+  }
+
   playAction(ev) {
     const sv = this.viewOf(ev.seat);
     if (!sv.char) return;
@@ -2132,10 +2119,14 @@ export class World {
         if (!c.group.visible) return;
         c.setBend(0);
         const to = MUCK_POS.clone().add(v3((Math.random() - 0.5) * 0.08, 0.002 + (this.muckN = (this.muckN || 0) + 1) * 0.0035, (Math.random() - 0.5) * 0.06));
-        moveCard(c, to, { yaw: Math.random() * 3, flip: 0, dur: 0.75, delay: 0.45 + i * 0.06, arc: 0.04 });
+        // 손끝이 누르는 동안 카드가 손을 따라가고, 놓는 순간의 빠르기로 펠트 위를 미끄러져 점점 느려짐
+        // (예전: 손이 닿기도 전에 카드가 저절로 날아가고 손은 빈 테이블을 밀었음)
+        const gen = c.gen, yaw = c.yaw + (Math.random() - 0.5) * 2.2 + (i ? 0.4 : -0.4); let p0 = null, t0 = null; c.busy = true;
+        this.ride(sv, FOLD.push, FOLD.let, 'r', 'im', (tip, u) => { if (c.gen !== gen) return; if (!p0) { p0 = c.pos.clone(); t0 = tip.clone(); } c.pos.set(p0.x + tip.x - t0.x, p0.y, p0.z + tip.z - t0.z); c.apply(); },
+          () => { if (c.gen !== gen) return; const d = Math.hypot(to.x - c.pos.x, to.z - c.pos.z); slideCard(c, to, { yaw, dur: Math.min(1.0, Math.max(0.5, d * 0.98)) }); });
       });
-      sfx.sweep(0.6);
-      this.dealerPath([MUCK_POS.clone().add(v3(0.06, 0.03, 0.08)), MUCK_POS.clone().add(v3(0, 0.03, 0))], { dur: 0.8, delay: 1.3, lean: 0.3 });
+      sfx.sweep(FOLD.push);
+      { const my = 0.012 + (this.muckN || 0) * 0.0035; this.hand([{ t: 1.75, p: MUCK_POS.clone().add(v3(0.03, my, 0.045)), pose: 'press' }, { t: 2.1, p: MUCK_POS.clone().add(v3(0.0, my, 0.0)), pose: 'press', hop: 0 }]); } // 버린 카드를 손끝으로 눌러 가지런히
     }
     if (ev.type === 'check') { sfx.knock(0.36); sfx.knock(0.56); } // 손이 펠트를 치는 순간 (character.js 체크 동작과 맞춤)
   }
@@ -2145,7 +2136,7 @@ export class World {
     if (!sv.char) return;
     if (type === 'beer') return this.throwBeer(sv, target);
     if (type in sv.char.held) { if (on) sv.char.oneShot = null; sv.char.held[type] = on; } // 새 동작 시작 시 이전 동작 멈춤
-    else { sv.char.play(type); if (type === 'drink') sfx.gulp(1.0); if (type === 'throw') this.throwTrash(sv); }
+    else { sv.char.play(type); if (type === 'drink') sfx.gulp(1.3); if (type === 'throw') this.throwTrash(sv); }
   }
 
   // 응징 무기 (손잡이 끝이 원점, 무기가 +Y로 뻗고 때리는 면이 +Z)
@@ -2330,7 +2321,7 @@ export class World {
 
   setBeerLevel(sv, L) {
     const u = sv.mug.userData; if (!u?.beer) return;
-    sv.beerLevel = L;
+    sv.beerLevel = u.level = L;
     u.beer.scale.y = Math.max(0.02, L); u.beer.position.y = 0.002 + 0.05 * Math.max(0.02, L);
     u.foam.position.y = 0.008 + 0.1 * L; u.foam.visible = L > 0.2;
   }
@@ -2424,11 +2415,11 @@ export class World {
       this._trashMat = new THREE.MeshStandardMaterial({ color: '#e9e4d8', roughness: 0.95, flatShading: true });
     }
     const ball = new THREE.Mesh(this._trashGeo, this._trashMat); ball.castShadow = true; ball.visible = false; this.scene.add(ball);
-    const rel = 1.5 * 0.45, fly = 0.42;
+    const rel = 1.5 * 0.45, fly = 0.42, inHand = () => { const b = sv.char.body, t = this.tipAt(sv, 'r', 'tim'); return b ? t.add(v3(0, -0.02, 0).applyQuaternion(b.B.R_Hand.getWorldQuaternion(new THREE.Quaternion()).multiply(b.handOff.r.clone().invert()))) : t; }; // 엄지·검지·중지 끝 사이
     let from, to, mid, side = 1;
-    anim(rel, 0, u => { if (u > 0.08) { ball.visible = true; ball.position.copy(sv.tipWorld('r')).add(v3(0, -0.015, 0)); } }); // 던지기 전엔 손에 쥐고 있음
+    anim(rel, 0, u => { if (u > 0.08) { ball.visible = true; ball.position.copy(inHand()); } }); // 던지기 전엔 손에 쥐고 있음
     later(rel, () => {
-      from = sv.tipWorld('r'); ball.position.copy(from); ball.visible = true;
+      from = inHand(); ball.position.copy(from); ball.visible = true;
       D.root.updateMatrixWorld(true);
       to = D.root.localToWorld(D.headPoint(v3((Math.random() - 0.5) * 0.06, -0.02, 0.1)));
       mid = from.clone().lerp(to, 0.5); mid.y += 0.25 + from.distanceTo(to) * 0.12;
@@ -2507,10 +2498,10 @@ export class World {
     this.dealer.update(dt, t);
     this.dealerOld?.update(dt, t); // 교대: 걸어 나가는 앞 딜러
     { // 딜러 의자: 교대 중 의자를 잡은 딜러가 돌림 (들어오는 딜러가 먼저), 놓으면 그 방향에 머묾
-      const cy = this.dealer?.chairYaw ?? this.dealerOld?.chairYaw;
-      if (cy != null) this.dealerChairYaw = cy;
-      else if (!this.dealer?.walk && !this.dealerOld) this.dealerChairYaw = 0; // 교대가 끝났거나 걷지 않고 바뀐 딜러는 테이블 쪽
-      if (this.dealerChair) this.dealerChair.userData.top.rotation.y = this.dealerChairYaw;
+      const c = this.dealer?.chairAt ?? this.dealerOld?.chairAt;
+      if (c) this.dealerChairAt = c;
+      else if (!this.dealer?.walk && !this.dealerOld) this.dealerChairAt = null; // 교대가 끝났거나 걷지 않고 바뀐 딜러는 테이블 쪽
+      if (this.dealerChair) { const q = this.dealerChairAt || { x: 0, z: 0, yaw: 0 }; this.dealerChair.userData.top.rotation.y = q.yaw; this.dealerChair.position.set(DEALER_POS.x + q.x - Math.sin(q.yaw) * 0.05, 0, DEALER_POS.z + q.z + 0.05 - Math.cos(q.yaw) * 0.05); } // 바퀴로 뒤로 굴러 나왔다 들어감 (앉는 판 가운데가 돌아도 몸 밑에 있게)
     }
     for (const d of [this.dealer, this.dealerOld]) { // 자리에 있을 때(앉기·일어서기 포함, 걸을 때만 끔): 치마 앞자락이 테이블 위로 솟지 않게 (dealers.js clipUnderTable)
       const c = d?.body?.skirtClip; if (!c) continue;
@@ -2564,7 +2555,7 @@ export class World {
       const target = this.spec ? this.specFov : peek ? this.baseFov * (this.camera.aspect < 1 ? (this.peekFovP ?? 0.9) : (this.peekFovL ?? 0.85)) : /* 세로 화면: 양손이 다 보이게 덜 확대 */ board ? boardFov : this.baseFov;
       // 카드 볼 때: 들린 카드 쪽으로 시선을 정확히 맞춤
       if (ch && !this.spec) {
-        const k = ch.cur.cardLift, cam = this.camera;
+        const k = ch.cur.peekV || 0, cam = this.camera;
         cam.position.copy(CAM_OFF).multiplyScalar(1 - k * (this.peekIn ?? 0.45)); // 카드 볼 때는 눈 쪽으로 조금 다가감 (너무 다가가면 팔꿈치의 잘린 소매가 화면에 들어옴)
         cam.quaternion.identity();
         // 칩 밀기 등으로 몸을 크게 숙일 때 1인칭 화면이 쏠리지 않게: 기본보다 더 숙인 만큼의 70%를 카메라에서 되돌림 (몸은 그대로 숙임)
@@ -2647,15 +2638,16 @@ export class World {
     }
     if (this._dbg && !this.debugCam) { this._dbg = false; this.camera.fov = this.baseFov; this.camera.updateProjectionMatrix(); this.attachCamera(); }
     if (this.debugCam) { this._dbg = true; const [p, l] = this.debugCam; if (this.camera.parent !== this.scene) this.scene.attach(this.camera); this.camera.position.set(...p); this.camera.lookAt(...l); this.camera.fov = 40; this.camera.updateProjectionMatrix(); }
+    this.fit.before();
     if (this.fx) {
       // 초점: 1인칭은 테이블과 사람까지 또렷하게(그 뒤 벽·선반만 흐림), 카드 볼 때는 카드에, 그 밖엔 테이블 가운데에
       const ch = this.selfChar(), H = this.renderer.getDrawingBufferSize(_v2).y;
-      const peekK = !this.orbit && !this.spec && !this.debugCam && ch ? ch.cur.cardLift : 0;
+      const peekK = !this.orbit && !this.spec && !this.debugCam && ch ? ch.cur.peekV || 0 : 0;
       const far = this.debugCam ? this._dbgFocus ?? 2.0 : this.orbit ? 4.6 : this.spec || this.cine ? 4.2 : 2.7 - 1.6 * peekK;
       this.fx.setFocus(far);
       this.fx.mat.uniforms.maxBlur.value = (this.orbit ? 5 : 6) * H / 1080;
       this.fx.mat.uniforms.focusRange.value = this.orbit ? 4 : 2.8;
-      this.autoFx.tick(dt, !this._forceDt && !this.frozen && !this.manual && !document.hidden && this.fx.tier !== 'plain');
+      this.autoFx.tick(dt, !this._forceDt && !this.frozen && !this.manual && !document.hidden && !this.resting && this.fx.tier !== 'plain'); // resting: 일부러 30장으로 그리는 중 (calm.js) → 느린 것으로 세지 않음
       this.fx.render(dt);
     } else this.renderer.render(this.scene, this.camera);
   }

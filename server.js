@@ -10,6 +10,7 @@ const { isValidToken, newToken, cleanName, cleanColor, cleanMade, escapeHtml, cl
 const { issueInvite, checkInvite } = require('./src/security/invite');
 const { PROTOCOL, APP_VERSION } = require('./src/protocol');
 const os = require('os');
+const { assets } = require('./src/assets');
 
 // ---------- 보안 설정 (환경 변수로 조절) ----------
 const envInt = (k, d) => { const v = parseInt(process.env[k], 10); return Number.isFinite(v) && v > 0 ? v : d; };
@@ -78,17 +79,18 @@ function page(req, res) {
   const og = `<meta property="og:title" content="${title}">` +
     `<meta property="og:image" content="${base}/og.png"><meta property="og:url" content="${base}${code ? '/r/' + code : '/'}"><meta property="og:type" content="website">`;
   // 화면 속 파일 경로는 상대 경로(앱에서도 열리게)라서, /r/ABCD 에서도 사이트 맨 위 기준으로 읽도록 <base> 지정
-  res.type('html').send(INDEX.replace('<!--OG-->', '<base href="/">' + og));
+  pub.page(req, res, pub.html(INDEX).replace('<!--OG-->', '<base href="/">' + og));
 }
-app.get('/', page);
-app.get('/r/:code', page);
 // 딜러 얼굴 묶음: 공개 저장소에 올리지 않는 얼굴(연예인 얼굴 등)은 서버 PC의 이 폴더에만 둠 → <폴더>/d<번호>/head_celeb.jpg
 // 앱(집 서버)은 사용자 폴더의 dealer-faces, 소스로 돌릴 땐 저장소 안 dealer-faces(.gitignore). 없으면 게임은 대체 얼굴을 씀
 const FACE_DIR = process.env.HN_DEALER_FACES || path.join(__dirname, 'dealer-faces');
-app.use('/avatars/dealers', express.static(FACE_DIR, { index: false, dotfiles: 'ignore' }));
-app.use(express.static(CLIENT_DIR, { index: false }));
-app.use('/vendor/three', express.static(path.join(__dirname, 'node_modules/three')));
-app.use('/vendor/socket.io', express.static(path.join(__dirname, 'node_modules/socket.io/client-dist')));
+const pub = assets({ // 압축해서 보내기, 안 바뀐 파일은 다시 안 묻기 (src/assets.js). 앞에 적은 폴더가 먼저
+  roots: [['/avatars/dealers/', FACE_DIR], ['/vendor/three/', path.join(__dirname, 'node_modules/three')], ['/vendor/socket.io/', path.join(__dirname, 'node_modules/socket.io/client-dist')], ['/', CLIENT_DIR]],
+  codeEntry: '/js/main.js', codeDirs: [path.join(CLIENT_DIR, 'js'), path.join(CLIENT_DIR, 'vendor')], codeFiles: ['/style.css', '/server-config.js', '/vendor/socket.io/socket.io.min.js'], listDir: 'avatars',
+});
+app.use(pub.middleware);
+app.get('/', page);
+app.get('/r/:code', page);
 // 웹캠 시선 추적(시험판)의 얼굴 인식: 이 서버에서 받음 (외부 CDN에 요청하지 않음). 모델 파일은 client/vendor/mediapipe 에 들어 있음
 // 엔진 파일은 npm 부품(@mediapipe/tasks-vision)에서 내보내므로, git pull 뒤 npm install 을 안 하면 없음 → 켤 때 알리고, 화면에도 그 이유를 알려 줌
 const MP_DIR = path.join(__dirname, 'node_modules/@mediapipe/tasks-vision');
@@ -148,7 +150,7 @@ const GESTURES = new Set(['peek', 'board', 'shuffle', 'tap', 'think', 'nod', 'sh
 const CEREMONIES = new Set(['arms', 'fist', 'clap', 'slap', 'cool', 'rake']);
 const rooms = new Map();
 // 딜러 10명: 방이 생길 때 무작위, 10판마다 교대(앞 딜러와 다른 사람), 방장이 ☰ 메뉴에서 고르면 판 사이에 바뀜
-const CROUPIERS = 10, CROUPIER_HANDS = 10, SWAP_MS = T(7000); // 교대 연출: 앞 딜러가 일어나 나가고 새 딜러가 들어와 앉음
+const CROUPIERS = 10, CROUPIER_HANDS = 10, SWAP_MS = T(8000); // 교대 연출: 앞 딜러가 일어나 나가고 새 딜러가 들어와 앉음 (2.6 + 5.2초)
 function newCroupier(not) { let id; do { id = 1 + Math.floor(Math.random() * CROUPIERS); } while (id === not && CROUPIERS > 1); return id; }
 
 function code4() {
@@ -174,7 +176,7 @@ function publicState(room, forSeat) {
     pot: g.pot + g.players.reduce((a, p) => a + p.bet, 0),
     potCollected: g.pot,
     dealer: g.dealer, sbSeat: g.sbSeat, bbSeat: g.bbSeat,
-    croupier: room.croupier ? { id: room.croupier.id, hands: room.croupier.hands, swap: Math.max(0, (room.croupier.swapUntil || 0) - Date.now()) } : null, // 지금 딜러(1~10)·이 딜러가 맡은 판 수
+    croupier: room.croupier ? { id: room.croupier.id, hands: room.croupier.hands, swap: Math.max(0, (room.croupier.swapUntil || 0) - Date.now()), pre: room.croupier.next || room.croupier.plan || null } : null, // 지금 딜러(1~10)·이 딜러가 맡은 판 수
     shuffle: g.shufflePlan ? g.shufflePlan.steps : null, // 이번 판 딜러가 섞는 순서 (화면 연출용, 카드 순서와는 무관)
     toAct: g.toAct,
     turnLeft: room.paused ? 0 : room.turnDeadline ? Math.max(0, room.turnDeadline - Date.now()) : 0,
@@ -289,7 +291,7 @@ function roomInfo(room) {
     code: room.code, hostName, seated: seated.length, maxSeats: 9,
     mode: room.tourney ? 'tourney' : 'cash', sb: g.sb, bb: g.bb, startChips: g.startChips,
     started: g.stage !== 'waiting' || !!room.autoRun, tourneyStarted: !!(room.tourney && room.tourney.started),
-    paused: !!room.paused, approval: !OPEN_ROOMS,
+    paused: !!room.paused, approval: !OPEN_ROOMS, croupier: room.croupier?.id, // 기다리는 동안 그 방의 딜러를 미리 받게
   };
 }
 // ---------- 방장이 내보내기 ----------
@@ -536,7 +538,17 @@ function startHand(room) {
     const t = room.tourney; if (!t.started) { t.started = true; t.since = Date.now(); }
     const lv = tLevel(room); g.sb = (lv + 1) * 100; g.bb = (lv + 1) * 200;
   }
-  // 딜러는 1번으로 고정 (교대 없음)
+  // 딜러 교대: 10판을 채웠거나 방장이 다른 딜러를 골라 두었으면, 이번 판 전에 바꾸고 교대 연출만큼 기다렸다 시작
+  const cr = room.croupier;
+  // 다음 딜러는 두 판 전에 정해 화면이 그림을 미리 받게 함(pre): 한 명에 6~8MB라 교대할 때 받기 시작하면 늦음
+  if (cr && !cr.plan && cr.hands >= CROUPIER_HANDS - 2) cr.plan = newCroupier(cr.id);
+  if (cr && (cr.next || cr.hands >= CROUPIER_HANDS) && g.players.filter(p => p.chips > 0).length >= 2) {
+    room.croupier = { id: cr.next || cr.plan || newCroupier(cr.id), hands: 0, swapUntil: Date.now() + SWAP_MS };
+    broadcast(room);
+    clearTimeout(room.nextTimer); room.timerKind = 'next';
+    room.nextTimer = setTimeout(() => startHand(room), SWAP_MS);
+    return;
+  }
   const st = g.startHand();
   if (st && room.croupier) room.croupier.hands++;
   if (!st) {
@@ -740,7 +752,7 @@ io.on('connection', socket => {
     if (p) resumeIfIdle(r);
   }
 
-  socket.on('create', ({ token: tok, sb, bb, chips, mode, lvlMin, listed } = {}) => {
+  socket.on('create', ({ token: tok, sb, bb, chips, mode, lvlMin, listed, dealer } = {}) => {
     if (room) return;
     if (!lobbyOk(socket)) { socket.emit('locked'); return socket.emit('err', '서버 암호를 먼저 넣어 주세요'); }
     if (rooms.size >= LIM.rooms) return socket.emit('err', '지금은 방을 더 만들 수 없어요. 잠시 후 다시 시도해 주세요');
@@ -755,7 +767,7 @@ io.on('connection', socket => {
       sockets: new Map(), tokens: new Map(), hostToken: tok, approved: new Set(), pending: new Map(), deniedUntil: new Map(),
       tourney: tour ? { min: clampInt(lvlMin, 1, 120, 10), elapsed: 0, since: null, started: false } : null,
       listed: ROOM_LIST && listed === true,
-      croupier: { id: 1, hands: 0 }, // 딜러 1번 고정
+      croupier: { id: Number.isInteger(dealer) && dealer >= 1 && dealer <= CROUPIERS ? dealer : newCroupier(0), hands: 0 }, // 화면이 로비에서 무작위로 골라 이미 받아 둔 딜러가 있으면 그 딜러로 (두 번 받지 않게)
     };
     r.game.dealAway = tour; // 토너먼트: 자리 비운 사람도 블라인드를 내며 자동 체크/폴드 (안 그러면 칩이 묶여 우승자가 안 나오고 멈춤)
     rooms.set(r.code, r);
@@ -889,6 +901,18 @@ io.on('connection', socket => {
     seat = -1;
     room.sockets.set(socket.id, { seat, token });
     socket.emit('joined', { code: room.code, seat });
+    broadcast(room);
+  });
+
+  // 방장: 딜러 고르기 (1~10). 판이 진행 중이면 이번 판이 끝난 뒤 바뀜, 아니면 바로 교대. 새 딜러는 0판부터 다시 셈
+  socket.on('setCroupier', ({ id } = {}) => {
+    if (!room || token !== room.hostToken || !room.croupier) return;
+    id = Math.floor(Number(id));
+    if (!(id >= 1 && id <= CROUPIERS)) return;
+    const g = room.game, live = ['preflop', 'flop', 'turn', 'river'].includes(g.stage), cr = room.croupier;
+    if (id === cr.id) { cr.next = null; cr.plan = null; cr.hands = 0; return broadcast(room); }
+    if (live || g.stage === 'showdown') cr.next = id; // 판 사이(startHand)에서 바뀜
+    else room.croupier = { id, hands: 0, swapUntil: Date.now() + SWAP_MS };
     broadcast(room);
   });
 

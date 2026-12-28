@@ -59,7 +59,7 @@ const PIPS = {
 // 4색 덱 (♠검정 ♥빨강 ♦파랑 ♣초록) + 큰 인덱스: 멀리서·작게 보여도 숫자와 무늬가 바로 구분되게
 export const SUIT_COL = { s: '#111111', h: '#d0021b', d: '#0b56c9', c: '#0a8a3a' };
 export function cardFace(card) {
-  if (cache.has(card)) return cache.get(card);
+  if (cache.has(card)) { const t = cache.get(card); cache.delete(card); cache.set(card, t); return t; } // 방금 쓴 것을 맨 뒤로
   const W = 512, H = 712, R = 44;
   const [c, g] = canvas(W, H);
   g.fillStyle = '#ffffff'; roundRect(g, 0, 0, W, H, R); g.fill();
@@ -87,6 +87,11 @@ export function cardFace(card) {
   t.anisotropy = 16;
   cache.set(card, t);
   return t;
+}
+// 본 카드 그림은 한 장에 2MB(52장이면 100MB)라 다 쌓아 두지 않음: 지금 테이블에 있는 것과 최근 것 keep 장만 남기고 버림 (다시 나오면 새로 그림)
+export function trimCards(used, keep = 14) {
+  if (cache.size <= keep) return;
+  for (const [k, t] of cache) { if (cache.size <= keep) break; if (used.has(k)) continue; t.dispose(); cache.delete(k); }
 }
 
 let backTex;
@@ -126,64 +131,6 @@ export function feltTexture() {
   g.fillStyle = 'rgba(240,220,160,0.18)'; g.font = 'bold 54px Georgia'; g.textAlign = 'center';
   g.fillText('HOLD’EM NIGHT', 512, 360);
   const t = tex(c);
-  return t;
-}
-
-export function woodTexture(base = '#4a2a17', grain = 'rgba(20,8,2,0.35)', w = 512, h = 512) {
-  const [c, g] = canvas(w, h);
-  g.fillStyle = base; g.fillRect(0, 0, w, h);
-  // 결이 가로·세로 모두 이어지게 (타일 경계에서 결이 끊겨 세로 줄이 보이지 않도록 주기를 캔버스 폭에 맞춤)
-  const TAU = Math.PI * 2;
-  for (let i = 0; i < 160; i++) {
-    g.strokeStyle = grain; g.lineWidth = Math.random() * 2 + 0.5;
-    const y = Math.random() * h, k1 = 1 + (i % 3), k2 = 4 + (i % 5), p1 = Math.random() * TAU, p2 = Math.random() * TAU;
-    const a2 = Math.random() * 1.2;
-    for (const dy of [-h, 0, h]) {
-      if (y + dy < -12 || y + dy > h + 12) continue;
-      g.beginPath();
-      for (let x = 0; x <= w; x += 16) {
-        const yy = y + dy + Math.sin(TAU * k1 * x / w + p1) * 4 + Math.sin(TAU * k2 * x / w + p2) * a2;
-        x ? g.lineTo(x, yy) : g.moveTo(x, yy);
-      }
-      g.stroke();
-    }
-  }
-  const t = tex(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  return t;
-}
-
-export function plankTexture() {
-  const [c, g] = canvas(1024, 1024);
-  for (let i = 0; i < 8; i++) {
-    const l = 22 + Math.random() * 10;
-    g.fillStyle = `hsl(25,40%,${l}%)`; g.fillRect(0, i * 128, 1024, 128);
-    for (let k = 0; k < 40; k++) {
-      g.strokeStyle = 'rgba(0,0,0,0.18)'; g.lineWidth = 1;
-      const y = i * 128 + Math.random() * 128;
-      g.beginPath(); g.moveTo(0, y); g.bezierCurveTo(300, y + 6, 700, y - 6, 1024, y); g.stroke();
-    }
-    g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(0, i * 128, 1024, 3);
-    const off = Math.random() * 1024; g.fillRect(off, i * 128, 3, 128);
-  }
-  const t = tex(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  return t;
-}
-
-export function brickTexture() {
-  const [c, g] = canvas(1024, 512);
-  g.fillStyle = '#2a1712'; g.fillRect(0, 0, 1024, 512);
-  for (let row = 0; row < 16; row++) {
-    for (let col = -1; col < 9; col++) {
-      const x = col * 128 + (row % 2 ? 64 : 0), y = row * 32;
-      const l = 18 + Math.random() * 10;
-      g.fillStyle = `hsl(${10 + Math.random() * 10},45%,${l}%)`;
-      g.fillRect(x + 3, y + 3, 122, 26);
-    }
-  }
-  const t = tex(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
   return t;
 }
 
@@ -328,30 +275,17 @@ export function normalFrom(src, strength = 2, { invert = false, repeat } = {}) {
   for (let i = 0; i < w * h; i++) { const v = (d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11) / 255; H[i] = invert ? 1 - v : v; }
   const [c, g] = canvas(w, h);
   const out = g.createImageData(w, h), o = out.data;
-  const at = (x, y) => H[((y + h) % h) * w + ((x + w) % w)];
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const dx = (at(x + 1, y) - at(x - 1, y)) * strength, dy = (at(x, y + 1) - at(x, y - 1)) * strength;
-    const l = Math.hypot(dx, dy, 1), i = (y * w + x) * 4;
-    o[i] = (-dx / l * 0.5 + 0.5) * 255; o[i + 1] = (dy / l * 0.5 + 0.5) * 255; o[i + 2] = (1 / l * 0.5 + 0.5) * 255; o[i + 3] = 255;
+  for (let y = 0; y < h; y++) { // 이웃 네 칸의 높이 차이 (가장자리는 반대쪽과 이어짐)
+    const row = y * w, up = (y ? y - 1 : h - 1) * w, dn = (y < h - 1 ? y + 1 : 0) * w;
+    for (let x = 0; x < w; x++) {
+      const dx = (H[row + (x < w - 1 ? x + 1 : 0)] - H[row + (x ? x - 1 : w - 1)]) * strength, dy = (H[dn + x] - H[up + x]) * strength, l = Math.sqrt(dx * dx + dy * dy + 1), i = (row + x) * 4;
+      o[i] = (-dx / l * 0.5 + 0.5) * 255; o[i + 1] = (dy / l * 0.5 + 0.5) * 255; o[i + 2] = (1 / l * 0.5 + 0.5) * 255; o[i + 3] = 255;
+    }
   }
   g.putImageData(out, 0, 0);
   const t = tex(c, false);
   t.wrapS = src.wrapS ?? THREE.RepeatWrapping; t.wrapT = src.wrapT ?? THREE.RepeatWrapping;
   if (repeat) t.repeat.copy(repeat); else if (src.repeat) t.repeat.copy(src.repeat);
-  return t;
-}
-// 거칠기맵: 어두운 곳(홈·줄눈)은 더 거칠게
-export function roughFrom(src, lo = 0.35, hi = 0.85) {
-  const img = src.image || src, w = img.width, h = img.height;
-  const [c, g] = canvas(w, h); g.drawImage(img, 0, 0);
-  const id = g.getImageData(0, 0, w, h), d = id.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const v = (d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11) / 255;
-    const r = Math.round((hi - (hi - lo) * Math.min(1, v * 2.2)) * 255); d[i] = d[i + 1] = d[i + 2] = r;
-  }
-  g.putImageData(id, 0, 0);
-  const t = tex(c, false);
-  t.wrapS = src.wrapS ?? THREE.RepeatWrapping; t.wrapT = src.wrapT ?? THREE.RepeatWrapping; if (src.repeat) t.repeat.copy(src.repeat);
   return t;
 }
 // 펠트 올: 아주 고운 섬유 결 (반복 타일, 노멀맵 전용)

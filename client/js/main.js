@@ -1,5 +1,7 @@
 import { DEALER_NAMES } from './dealers.js';
 import { World } from './world.js';
+import { Calm } from './calm.js';
+import { asset } from './assets.js';
 import { sfx, unlockAudio } from './sound.js';
 import { PLAYER_AVATARS, avatarsEnabled, QUALITY } from './avatar.js';
 import { handLabel, cardChip } from './handeval.js';
@@ -56,7 +58,16 @@ function checkFps(now) {
   }
 }
 let camTick = () => {}; // 웹캠 시선 추적 (아래 '시점' 부분에서 채움)
-(function loop(now) { camTick(now || performance.now()); if (!world.manual) world.render(); checkFps(now || 0); requestAnimationFrame(loop); })(); // manual: 검수 녹화 시 프레임을 직접 진행
+const calm = new Calm(world); // 아무도 안 움직이는 동안만 초당 30장
+(function loop(now) {
+  camTick(now || performance.now());
+  if (!world.manual) { const t = performance.now(); if (calm.due(t)) { world.resting = calm.on; world.renderer.shadowMap.autoUpdate = !calm.on || (calm.odd = !calm.odd); world.render(); calm.drawn(t); // 쉬는 동안 그림자는 두 장에 한 번 (움직임이 한 장에 1화소 남짓)
+    } } // manual: 검수 녹화 시 프레임을 직접 진행
+  checkFps(now || 0); requestAnimationFrame(loop);
+})();
+
+// 휴대폰에서 재기: 주소에 perf=1 이 있을 때만 받아 옴 (docs/phone-perf.md)
+if (/[?&]perf=1/.test(location.search)) import('./perf.js').then(m => m.start(world, { quality: QN[QUALITY], version: APP_VERSION })).catch(e => console.warn('perf', e));
 
 // ---------- 로비 ----------
 const COLORS = ['#3a6ea5', '#b3302a', '#2f7d4a', '#7a3fa0', '#c98a1a', '#2a2a2e', '#d0d0d0', '#1f8a8a'];
@@ -77,7 +88,7 @@ COLORS.forEach(c => {
 let avatar = localStorage.getItem('hn_avatar') || PLAYER_AVATARS[Math.floor(Math.random() * PLAYER_AVATARS.length)];
 PLAYER_AVATARS.forEach((a, i) => {
   const b = document.createElement('button');
-  b.style.backgroundImage = `url(avatars/${a}/thumb.jpg)`;
+  b.style.backgroundImage = `url(${asset(`avatars/${a}/thumb.jpg`)})`;
   b.classList.toggle('on', a === avatar);
   b.onclick = () => { avatar = a; color = COLORS[i % COLORS.length]; localStorage.setItem('hn_avatar', a); document.querySelectorAll('#avatars button').forEach(x => x.classList.toggle('on', x === b)); setMade(null); };
   $('#avatars').append(b);
@@ -151,7 +162,7 @@ const setMode = m => {
   document.querySelectorAll('.cashOnly').forEach(e => (e.style.display = m === 'tourney' ? 'none' : ''));
 };
 $('#modeCash').onclick = () => setMode('cash'); $('#modeTour').onclick = () => setMode('tourney');
-$('#createBtn').onclick = () => { unlockAudio(); justCreated = true; socket.emit('create', { token, sb: +$('#sb').value, bb: +$('#bb').value, chips: +$('#chips').value, mode, lvlMin: +$('#lvlMin').value, listed: listAvail && $('#listed').checked }); };
+$('#createBtn').onclick = () => { unlockAudio(); justCreated = true; socket.emit('create', { token, dealer: world.croupierId || undefined, sb: +$('#sb').value, bb: +$('#bb').value, chips: +$('#chips').value, mode, lvlMin: +$('#lvlMin').value, listed: listAvail && $('#listed').checked }); };
 $('#listed').checked = ls.get('hn_listed') !== '0';
 $('#listed').onchange = () => ls.set('hn_listed', $('#listed').checked ? '1' : '0');
 
@@ -208,6 +219,10 @@ $('#joinBtn').onclick = () => {
   ss.set('hn_inv:' + r.room, r.token);
   goToRoom(r.room, quality);
 };
+// 로비 뒤에 보이는 딜러: 무작위로 한 명. 방을 만들면 그 딜러로 시작함(서버에 번호를 알려 줌) → 딜러를 두 번 받지 않음
+// 방 주소로 들어온 사람은 그 방의 딜러를 보여 줌: 방 정보(peeked)나 방 상태가 오면 정해지고, 4초 안에 모르면 아무나
+const anyDealer = () => world.lobbyDealer(+(location.search.match(/[?&]dealer=(\d+)/) || [])[1] || 1 + Math.floor(Math.random() * DEALER_NAMES.length));
+if (roomCode) setTimeout(anyDealer, 4000); else anyDealer();
 // 서버에 붙으면: 초대 토큰을 들고 처음 온 방이면 먼저 방 정보를 확인(peek)하고 참가 전 확인 화면, 아니면 바로 입장
 socket.on('connect', () => {
   // 서버 암호를 저장해 둔 기기: 방 입장·목록보다 먼저 보냄 (서버는 받은 순서대로 처리)
@@ -223,7 +238,7 @@ function backToLobby(msg) {
   $('#lobby').classList.remove('hidden'); $('#lobbyErr').textContent = msg || '';
   if (roomCode) { ss.del('hn_inv:' + roomCode); ss.del('hn_ok:' + roomCode); ss.del('hn_list:' + roomCode); ss.del('hn_knock'); }
   knockedName = null; inPending = false;
-  roomCode = null; showLobby(quality);
+  roomCode = null; showLobby(quality); anyDealer();
   if (srvLocked && !srvUnlocked) showPw(); else askList();
 }
 socket.on('noroom', () => backToLobby(`방 ${roomCode}을(를) 찾을 수 없어요 (닫혔거나 서버가 재시작됨)`));
@@ -238,6 +253,7 @@ socket.on('inviteBad', ({ reason } = {}) => backToLobby(INV_ERR[reason] || INV_E
 socket.on('peeked', d => {
   if (!d || d.code !== roomCode) return;
   if (!d.ok) return d.reason === 'noroom' ? backToLobby(`방 ${roomCode}을(를) 찾을 수 없어요 (닫혔거나 서버가 재시작됨)`) : backToLobby(INV_ERR[d.reason] || INV_ERR.bad);
+  if (d.room?.croupier) world.lobbyDealer(d.room.croupier);
   if (d.member) { ss.set('hn_ok:' + roomCode, '1'); return socket.emit('watch', { code: roomCode, token, inv: invOf(roomCode) }); } // 이미 이 방 사람
   showJoinInfo(d.room, serverLabel(SERVER_ORIGIN));
   $('#lobby').classList.add('hidden');
@@ -764,6 +780,20 @@ function renderKick() {
   });
 }
 // 방장: 딜러 고르기 (판이 진행 중이면 이번 판이 끝난 뒤 바뀜). 딜러는 10판마다 저절로 교대
+let croupierWant = null;
+function renderCroupier() {
+  const c = state?.croupier; if (!c) return;
+  if (croupierWant === c.id) croupierWant = null;
+  $('#croupierSub').textContent = `지금 딜러: ${c.id}번 ${DEALER_NAMES[c.id - 1] || ''} · ${c.hands}판째. 딜러는 10판마다 다른 딜러로 바뀌어요.${croupierWant ? ` 이번 판이 끝나면 ${croupierWant}번으로 바뀌어요.` : ' 판이 진행 중이면 그 판이 끝난 뒤 바뀌어요.'}`;
+  $('#croupierList').innerHTML = DEALER_NAMES.map((n, i) => `<button data-id="${i + 1}" class="${c.id === i + 1 ? 'on' : croupierWant === i + 1 ? 'next' : ''}"><em>${i + 1}</em>${esc(n)}</button>`).join('');
+  $('#croupierList').querySelectorAll('button').forEach(b => b.onclick = () => {
+    const id = +b.dataset.id; if (!state?.isHost) return;
+    croupierWant = id === state.croupier?.id ? null : id;
+    socket.emit('setCroupier', { id }); renderCroupier();
+  });
+}
+$('#croupierBtn').onclick = () => { if (!state?.isHost || !state.croupier) return; $('#croupierModal').classList.remove('hidden'); renderCroupier(); };
+$('#croupierClose').onclick = () => $('#croupierModal').classList.add('hidden');
 $('#kickBtn').onclick = () => { if (!state?.isHost) return; $('#kickModal').classList.remove('hidden'); renderKick(); };
 $('#kickClose').onclick = () => $('#kickModal').classList.add('hidden');
 // 방장이 나를 내보냄: 로비로 돌아가 안내
@@ -879,6 +909,8 @@ function updateHud() {
   $('#settleBtn').classList.toggle('hidden', !st.isHost);
   $('#closeBtn').classList.toggle('hidden', !st.isHost);
   $('#kickBtn').classList.toggle('hidden', !st.isHost);
+  $('#croupierBtn').classList.toggle('hidden', !st.isHost || !st.croupier); // 예전 서버엔 딜러 교대가 없음
+  if (!$('#croupierModal').classList.contains('hidden')) { if (st.isHost && st.croupier) renderCroupier(); else $('#croupierModal').classList.add('hidden'); }
   if (!$('#kickModal').classList.contains('hidden')) { if (st.isHost) renderKick(); else $('#kickModal').classList.add('hidden'); }
   if (!$('#inviteModal').classList.contains('hidden')) { if (st.isHost) renderInvite(); else $('#inviteModal').classList.add('hidden'); }
   $('#settleBtn').disabled = !st.paused; // 일시정지 상태에서만 정산
@@ -986,7 +1018,7 @@ function updateAfterHand() {
 // 메뉴 (☰): 소리·화질·일어나기·일시정지·정산
 $('#menuBtn').onclick = e => { e.stopPropagation(); $('#menu').classList.toggle('hidden'); };
 document.addEventListener('pointerdown', e => { if (!$('#menu').contains(e.target) && e.target !== $('#menuBtn')) $('#menu').classList.add('hidden'); });
-['#standBtn', '#pauseBtn', '#settleBtn', '#kickBtn', '#closeBtn'].forEach(q => $(q).addEventListener('click', () => $('#menu').classList.add('hidden')));
+['#standBtn', '#pauseBtn', '#settleBtn', '#kickBtn', '#croupierBtn', '#closeBtn'].forEach(q => $(q).addEventListener('click', () => $('#menu').classList.add('hidden')));
 document.querySelectorAll('#cerRow button').forEach(b => b.onclick = () => {
   if (!state || cerDoneHand === state.handNo) return;
   cerDoneHand = state.handNo; socket.emit('ceremony', { type: b.dataset.c }); world.ceremony(mySeat, b.dataset.c); updateAfterHand();

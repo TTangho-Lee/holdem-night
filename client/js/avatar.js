@@ -1,8 +1,12 @@
 // 실사 아바타 (Microsoft Rocketbox, MIT) — 기존 Character의 포즈 계산 결과로 뼈대를 움직임
 import * as THREE from 'three';
-import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { asset } from './assets.js';
+import { slimObj } from './slim.js';
+import { tidyMesh } from './tidy.js';
+import { SHADOW_ONLY } from './batch.js';
 import { softReach, elbowPole, limitWrist, elbowMinDist, softMin } from './character.js';
+import { loadPlayer, tintPlayer, cloneLook, lookOf, cache as playerCache } from './player-look.js';
 
 export const PLAYER_AVATARS = ['Male_Adult_02', 'Female_Adult_01', 'Male_Adult_04', 'Female_Adult_04', 'Male_Adult_06',
   'Female_Adult_12', 'Male_Adult_09', 'Female_Adult_15', 'Male_Adult_12', 'Male_Adult_16'];
@@ -14,7 +18,7 @@ let saved = null; try { saved = localStorage.getItem('hn_quality'); } catch (e) 
 // 화질은 두 단계: 'mid'(화면에는 '높음') / 'low'(낮음). 예전 'high'는 'mid'로 취급
 const q0 = qp || (['low', 'mid', 'high'].includes(saved) ? saved : null) || 'mid';
 export const QUALITY = q0 === 'high' ? 'mid' : q0;
-export const avatarsEnabled = QUALITY !== 'low';
+export const avatarsEnabled = true; // 화질 낮음도 고른 아바타 그대로 (면·그림을 줄인 가벼운 몸). 파일을 못 받으면 도형 캐릭터가 대신 보임
 
 const cache = {};
 const texLoader = new THREE.TextureLoader();
@@ -24,19 +28,26 @@ export function setAnisotropy(n) { maxAniso = n; }
 const pending = [];
 function tex(url, srgb) {
   const t = new THREE.Texture();
-  pending.push(texLoader.loadAsync(url).then(x => { t.image = x.image; t.needsUpdate = true; }).catch(() => {}));
+  pending.push(texLoader.loadAsync(asset(url)).then(x => { t.image = x.image; t.needsUpdate = true; }).catch(() => {}));
   if (srgb) t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = Math.min(4, maxAniso);
   return t;
 }
 
-export function loadAvatar(name) {
-  if (cache[name]) return cache[name];
-  const base = `avatars/${name}/`;
+// 사람 모델: 줄인 파일(.slim, tools/slim)이 있으면 그것을, 없으면 원래 FBX 를 읽음 (FBX 읽는 부품은 필요할 때만 받음)
+const loadModel = (base, slim) => slimObj(base + slim, async () => {
+  const { FBXLoader } = await import('three/addons/loaders/FBXLoader.js');
   const loader = new FBXLoader(new THREE.LoadingManager()); // 기본 매니저를 건드리면 다른 텍스처까지 막힘
   // FBX 안의 원본 텍스처 경로(.tga)는 무시하고 변환해 둔 파일을 씀
   loader.manager.setURLModifier(u => (/\.(tga|png|jpe?g|dds|tif|bmp)$/i.test(u) ? 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' : u));
-  cache[name] = loader.loadAsync(base + 'model.fbx').then(obj => {
+  return loader.loadAsync(asset(base + 'model.fbx'));
+});
+
+export function loadAvatar(name) {
+  if (PLAYER_AVATARS.includes(name)) return loadPlayer(name, { quality: QUALITY, mobile: isMobile, aniso: maxAniso });
+  if (cache[name]) return cache[name];
+  const base = `avatars/${name}/`;
+  cache[name] = loadModel(base, 'model.slim').then(obj => {
     const normal = QUALITY === 'mid' && !isMobile; // PC 화질 높음: 얼굴 주름·옷 주름 노멀맵 (휴대폰은 내려받기·메모리를 아끼려고 뺌)
     const mats = {};
     const make = part => {
@@ -66,6 +77,7 @@ export function loadAvatar(name) {
       const next = list.map(x => make(/opacity/i.test(x.name) ? 'opacity' : /head/i.test(x.name) ? 'head' : 'body'));
       m.material = Array.isArray(m.material) ? next : next[0];
       m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
+      if (!m.geometry.userData.dq) tidyMesh(m); // (줄인 파일은 이미 정리돼 있음) 같은 재질 조각을 한 번에 그리고, 겹친 점을 합침 (화면은 그대로)
     });
     // 텍스처까지 다 받은 뒤에 보여줌 (검은 실루엣 방지)
     const mine = pending.splice(0);
@@ -74,13 +86,19 @@ export function loadAvatar(name) {
   return cache[name];
 }
 
+// 같은 몸을 몇 명이 쓰는지: 아무도 안 쓰면 그림·모양을 그래픽 메모리에서 내림 (받아 둔 파일은 남아 있어 다시 쓰면 바로 올라감)
+const inUse = {};
+export function holdAvatar(name) { inUse[name] = (inUse[name] || 0) + 1; }
+export function releaseAvatar(name) {
+  if (!name || --inUse[name] > 0) return;
+  (playerCache[name] || cache[name])?.then(obj => { if (inUse[name] > 0) return; obj.traverse(m => { if (!m.isMesh) return; m.geometry.dispose(); [m.material].flat().forEach(x => { x.map?.dispose(); x.normalMap?.dispose(); lookOf(x)?.u.uK?.value?.dispose(); x.dispose(); }); }); });
+}
+
 // 모델만(재질 그대로) 받기: 사진 딜러처럼 재질을 딜러마다 따로 입히는 몸용. 기본 텍스처를 받지 않아 화질 낮음에서도 가벼움
 const rawCache = {};
 export function loadRawModel(name) {
   if (rawCache[name]) return rawCache[name];
-  const loader = new FBXLoader(new THREE.LoadingManager());
-  loader.manager.setURLModifier(u => (/\.(tga|png|jpe?g|dds|tif|bmp)$/i.test(u) ? 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' : u));
-  rawCache[name] = loader.loadAsync(`avatars/${name}/model.fbx`).then(obj => {
+  rawCache[name] = loadModel(`avatars/${name}/`, 'model.raw.slim').then(obj => {
     const lights = []; obj.traverse(m => { if (m.isLight) lights.push(m); }); lights.forEach(l => l.removeFromParent());
     obj.traverse(m => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; } });
     return obj;
@@ -93,11 +111,42 @@ const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
 const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _q3 = new THREE.Quaternion(), _pq = new THREE.Quaternion();
 const _e = new THREE.Euler();
-const _X = new THREE.Vector3(1, 0, 0);
+const _X = new THREE.Vector3(1, 0, 0), _Y = new THREE.Vector3(0, 1, 0);
 const SCALE = 0.0105;
 const ARM_BONES = /Forearm|_Hand|Finger/; // 1인칭: 아래팔·손만 (위팔까지 보이면 화면을 크게 가림)
 
 const _p1 = new THREE.Vector3(), _p2 = new THREE.Vector3(), _p3 = new THREE.Vector3();
+// 손 모양 모음 (라디안): 검지~새끼마다 [뿌리, 가운데, 끝마디 굽힘, 벌림(+ 엄지 쪽)] + 엄지 [뿌리 모음, 뿌리 굽힘, 뿌리 돌림, 첫 마디 굽힘, 첫 마디 눌림, 끝마디 굽힘]
+export const HAND_POSES = {
+  restR: [0.30, 0.44, 0.22, 0.03, 0.44, 0.54, 0.24, 0.00, 0.46, 0.56, 0.26, -0.01, 0.50, 0.58, 0.28, -0.03, 0.26, -0.06, 0.08, 0.24, 0, 0.22], // 레일에 손바닥을 얹고 손가락이 안쪽으로 늘어진 손
+  restL: [0.27, 0.40, 0.21, 0.04, 0.38, 0.50, 0.24, 0.01, 0.43, 0.55, 0.26, -0.01, 0.52, 0.60, 0.28, -0.03, 0.28, -0.08, 0.09, 0.26, 0, 0.24],
+  press: [0.667, 0.663, 0.28, 0.033, 0.467, 1.034, 0.3, -0.003, 0.587, 0.588, 0.32, -0.011, 0.644, 0.535, 0.34, -0.032, 0.235, 0.226, 0.179, 0.305, 0.054, 0.35], // 검지·중지 끝으로 카드를 누름
+  pinch: [0.756, 0.631, 0.28, 0.048, 0.361, 1.065, 0.3, -0.053, 0.587, 0.763, 0.32, -0.011, 0.6, 0.66, 0.34, -0.03, -0.185, -0.142, 0.396, 0.256, 0.129, 0.35], // 엄지와 검지로 카드 옆을 집음
+  push: [0.69, 0.871, 0.28, 0.024, 0.411, 1.255, 0.3, -0.004, 0.665, 0.842, 0.32, -0.004, 0.844, 0.475, 0.34, -0.021, 0.123, 0.177, 0.332, 0.229, 0.07, 0.35], // 손끝을 세워 칩 뒤를 밂
+  cup: [0.527, 0.049, 0.247, 0.1, 0.376, 0.403, 0.3, 0.034, 0.33, 0.481, 0.32, -0.012, 0.331, 0.346, 0.34, -0.097, 0, 0.831, 0.269, 0.188, 0.159, 0.355], // 칩 더미를 옆·뒤에서 감쌈
+  rwide: [0.176, 1.085, 0.28, -0.09, 0.258, 1.086, 0.296, 0.05, 0.822, 0.499, 0.947, 0.1, 0.972, 0.391, 0.34, -0.055, 0.292, 0.207, 0.082, 0.175, 0.009, 0.337], // 칩 리플: 나란한 두 더미를 엄지와 약지로 감쌈
+  rtight: [0.256, 0.892, 0.28, 0.062, 0.236, 1.087, 0.089, 0.035, 0.722, 0.619, 0.3, 0.01, 0.917, 0.462, 0.34, -0.075, 0.025, 0.185, 0.386, 0.035, 0.11, 0.462], // 칩 리플: 끼워 합친 한 더미를 쥠
+  drum: [0.593, 0.607, 0.28, 0.043, 0.247, 1.086, 0.3, 0.013, 0.472, 0.765, 0.32, -0.004, 0.801, 0.341, 0.34, -0.045, 0.023, 0.315, 0.199, 0.203, 0.115, 0.35], // 손가락 끝을 펠트에 세움 (톡톡)
+  over: [0.729, 0.941, 0.35, 0.1, 0.315, 1.118, 0.129, 0.03, 0.538, 0.717, 1.059, -0.013, 0.785, 0.174, 0.35, -0.084, -0.185, 0.501, 0.725, 0.078, 0.547, 0.318], // 테이블 위 카드 뭉치를 위에서 엄지와 중지·약지로 짧은 변을 쥠
+  flat: [0.393, 0.059, 0.08, 0.021, 0.255, 0.246, 0.08, -0.003, 0.21, 0.257, 0.08, -0.009, 0.151, 0.139, 0.08, -0.045, 0.085, -0.075, 0.051, 0.167, -0.03, 0.12], // 손을 펴서 테이블에 얹음
+  deckL: [0.228, 0.62, -0.15, -0.027, 0.24, 1.031, -0.15, 0.1, 0.461, 0.87, -0.11, 0.004, 0.662, 0.269, 0.35, -0.1, 0.199, 0.245, 0.21, -0.333, -0.154, 1.183], // 딜러 왼손: 덱을 손바닥에 얹고 검지는 앞, 세 손가락은 오른쪽 옆, 엄지는 위
+  mug: [0.932, 0.116, 0.066, 0.072, 0.761, 0.467, 0.05, 0.033, 0.653, 0.388, 0.122, 0.008, 0.156, 0.552, 0.157, -0.054, -0.583, 0.79, -0.588, -0.6, 0.359, 0.285], // 맥주잔 몸통을 바깥쪽에서 감싸 쥠
+  ball: [0.705, 0.485, 0.35, 0.08, 0.316, 1.165, 0.35, 0.021, 0.65, 0.807, 0.35, -0.031, 0.948, 0.527, 0.35, -0.059, -0.054, 0.279, 0.606, 0.168, 0.208, 0.3], // 작은 공을 손끝으로 쥠, 턱을 받침
+  palm: [0.10, 0.10, 0.06, 0.02, 0.10, 0.12, 0.06, 0.0, 0.12, 0.13, 0.06, -0.01, 0.16, 0.14, 0.06, -0.03, 0.08, 0.05, 0.10, 0.10, 0, 0.12], // 손가락을 모아 편 손 (박수·얼굴 닦기·탕)
+  fist: [1.3, 1.62, 0.95, 0.02, 1.38, 1.68, 0.95, 0, 1.42, 1.66, 0.95, 0, 1.45, 1.6, 0.95, 0, 1.033, 0.021, 1.267, 1.167, 0.059, 0.7], // 엄지로 검지·중지를 덮은 주먹
+  peekR: [0.107, 0.043, 0.28, -0.023, 0.032, 0.326, 0.3, -0.006, 0.166, 0.57, 0.32, -0.007, 0.586, 0.559, 0.34, -0.032, 0.348, 0.099, 0.109, 0.512, -0.282, 0.35],
+  peekL: [0.17, 0.094, 0.28, 0.008, -0.061, 0.488, 0.3, 0.015, 0.474, 0.675, 0.32, -0.01, 0.492, 0.458, 0.34, -0.031, 0.22, 0.221, 0.139, 0.269, 0.085, 0.35],
+  peekRs: [0.098, 0.602, -0.051, 0.077, 0.073, 0.794, 0.22, -0.009, 0.257, 0.275, 0.24, 0.058, 0.111, 0.187, 0.26, 0.103, 0.417, 0, 0.786, 0.382, 0.42, 0.3],
+  peekLs: [0.34, 0.395, -0.034, 0.041, 0.255, 0.592, 0.218, -0.024, 0.218, 0.337, 0.24, 0.047, 0.001, 0.195, 0.258, 0.087, 0.054, 0.193, 0.473, -0.243, 0.165, 0.69],
+};
+// 톡톡: 새끼→약지→중지→검지 순서로 드르륵 두드리고 잠깐 쉼. f 손가락(1 검지~4 새끼)이 들린 정도(0 닿음), tapCount 는 지금까지 닿은 횟수(소리)
+const TAP_T = 0.86, tapAt = f => 0.24 + (4 - f) * 0.082;
+export function tapLift(t, f) { const x = ((t % TAP_T) - tapAt(f) + 0.24) / 0.24; return x > 0 && x < 1 ? Math.sin(Math.PI * Math.pow(x, 1.5)) : 0; }
+export function tapCount(t) { const p = t % TAP_T; let n = Math.floor(t / TAP_T) * 4; for (let f = 1; f <= 4; f++) if (p >= tapAt(f)) n++; return n; }
+// 이름, 또는 [모양, 모양, 섞는 정도], 또는 22개 값
+const poseOf = p => { if (!p) return null; if (typeof p === 'string') return HAND_POSES[p]; if (typeof p[0] === 'number') return p; const a = poseOf(p[0]), b = poseOf(p[1]), m = p[2]; return m <= 0 ? a : m >= 1 ? b : a.map((x, i) => x + (b[i] - x) * m); };
+const SEAT_FOOT = { p: { x: 0.11, z: 0.27 }, d: { x: 0.12, z: 0.42 } }; // 앉은 발목 자리 (자리 기준, 바닥에 고정)
+const _iq = new THREE.Quaternion(), ease3 = x => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
 const TBL_Y = 0.78, TBL_A = 0.75, TBL_RF = 0.69; // 테이블 면 높이·직선 반길이·펠트 끝 반지름 (world.js와 같은 값)
 function setWorldQuat(bone, qW) {
   bone.parent.getWorldQuaternion(_pq);
@@ -148,6 +197,7 @@ export class AvatarBody {
   constructor(src, { firstPerson = false, back = 0.07, scale = 1, sitDrop = 0, sitFwd = 0 } = {}) {
     const model = this.model = SkeletonUtils.clone(src);
     model.scale.setScalar(SCALE * scale); // scale: 딜러처럼 테이블 끝까지 손을 뻗어야 하는 몸은 조금 키움
+    if (model.userData.faceK) this.faceK = model.userData.faceK;
     model.updateMatrixWorld(true);
     const B = this.B = {};
     model.traverse(o => { if (o.isBone) B[o.name.replace('Bip01_', '')] = o; });
@@ -176,9 +226,12 @@ export class AvatarBody {
     }
     // 앉은 자세: 골반 위치 (의자 좌판 위)
     const pelvis = P('Pelvis');
+    this.footRest = { ankle: P('L_Foot'), toe: B.L_Toe0 ? P('L_Toe0') : null, knee: P('L_Calf'), hip: P('L_Thigh') };
     model.position.set(-pelvis.x, 0.585 - pelvis.y, -back - pelvis.z); // 의자 깊숙이 앉아 몸이 테이블 레일과 겹치지 않게
     // sitDrop·sitFwd: 앉아 있을 때만 몸을 조금 낮추고 테이블 쪽으로 당김 (사진 딜러: 팔이 짧아 쉴 때 팔이 쭉 펴지지 않게). 일어서면 0
     this.pos0 = model.position.clone(); this.sitDrop = sitDrop; this.sitFwd = sitFwd;
+    this.pelRest = pelvis.clone(); this.scale0 = model.scale.x; // 일어섰을 때 키를 맞추려고 (standScale)
+    this.standScale = Math.min(1, 1.05 / (scale * 1.05)); // 앉은 몸을 키운 딜러도 서면 플레이어와 같은 키 (예전: 다리가 바닥 아래로 13~17cm 파묻힘)
     this.extraLean = 0;
     if (firstPerson) this.splitFirstPerson();
   }
@@ -220,24 +273,29 @@ export class AvatarBody {
         }
         newGroups.push({ start: s, count: keep.length - s, materialIndex: gr.materialIndex });
       }
+      if (!keep.length) { m.layers.set(SHADOW_ONLY); (this.fpParts ||= []).push({ m, arms: null }); continue; } // 머리카락처럼 팔이 없는 조각
       const ag = g.clone(); ag.setIndex(keep); ag.clearGroups(); newGroups.forEach(x => ag.addGroup(x.start, x.count, x.materialIndex));
-      const ds = mm => { const c = mm.clone(); c.side = THREE.DoubleSide; return c; }; // 소매 안쪽이 비어 보이지 않게 양면
+      const ds = mm => { const c = cloneLook(mm); c.side = THREE.DoubleSide; return c; }; // 소매 안쪽이 비어 보이지 않게 양면
       const arms = new THREE.SkinnedMesh(ag, Array.isArray(m.material) ? m.material.map(ds) : ds(m.material));
       arms.position.copy(m.position); arms.quaternion.copy(m.quaternion); arms.scale.copy(m.scale); // FBX 메시는 -90° 회전돼 있음
       arms.bind(m.skeleton, m.bindMatrix); arms.frustumCulled = false; arms.castShadow = false;
       m.parent.add(arms);
-      const hide = mm => { const c = mm.clone(); c.colorWrite = false; c.depthWrite = false; return c; };
-      const orig = m.material;
-      m.material = Array.isArray(m.material) ? m.material.map(hide) : hide(m.material);
-      (this.fpParts ||= []).push({ m, arms, orig, hidden: m.material });
+      m.layers.set(SHADOW_ONLY); // 몸 전체는 그림자만 (batch.js)
+      (this.fpParts ||= []).push({ m, arms });
     }
+  }
+
+  // 이 사람만 쓰던 것 (1인칭 팔 모양, 뼈대 그림)
+  dispose() {
+    for (const p of this.fpParts || []) if (p.arms) { p.arms.geometry.dispose(); [p.arms.material].flat().forEach(m => m.dispose()); }
+    this.model.traverse(m => { if (m.isSkinnedMesh) m.skeleton.dispose(); });
   }
 
   // 1인칭에서 잠깐 내 몸 전체를 보여 줌 (응징처럼 카메라가 몸 밖으로 빠지는 장면)
   showWholeBody(on) {
     if (!this.fpParts || this.fpWhole === on) return;
     this.fpWhole = on;
-    for (const p of this.fpParts) { p.m.material = on ? p.orig : p.hidden; p.arms.visible = !on; }
+    for (const p of this.fpParts) { p.m.layers.set(on ? 0 : SHADOW_ONLY); if (p.arms) p.arms.visible = !on; }
   }
 
   // 머리 기준 점 (도형 머리 좌표계의 오프셋을 실사 머리에 맞춰 변환)
@@ -268,13 +326,19 @@ export class AvatarBody {
     return ch.root.worldToLocal(pb.clone().add(pb.sub(pa)));
   }
 
+  // 손가락 끝 자리 (세계 좌표). f: 't' 엄지, 'i' 검지, 'm' 중지, 'im' 검지·중지 사이, 'imr' 세 손가락, 'ti' 엄지·검지 사이
+  tipOf(S, f = 'im') {
+    const one = n => { const a = this.B[`${S}_Finger${n}1`].getWorldPosition(new THREE.Vector3()), b = this.B[`${S}_Finger${n}2`].getWorldPosition(new THREE.Vector3()); return b.clone().add(b.clone().sub(a).multiplyScalar(n ? 0.85 : 0.75)); };
+    const L = [...f].map(c => one({ t: 0, i: 1, m: 2, r: 3, p: 4 }[c])), o = L[0]; for (let i = 1; i < L.length; i++) o.add(L[i]); return o.multiplyScalar(1 / L.length);
+  }
+
   armBones(S) {
     const m = this._armB || (this._armB = {});
     if (!m[S]) { m[S] = []; (this.B[`${S}_Clavicle`] || this.B[`${S}_UpperArm`]).traverse(o => { if (o.isBone && this.rest.has(o)) m[S].push(o); }); }
     return m[S];
   }
 
-  // 손가락 관절·끝이 테이블 면 아래로 들어간 깊이 (펠트 / 한 단 낮은 음료 칸, 레일 위는 제외)
+  // 손가락 관절·끝이 테이블 면 아래로 들어간 깊이 (펠트 / 한 단 낮은 음료 칸 / 레일 윗면)
   fingerDip(S) {
     const B = this.B; let dip = 0;
     B[`${S}_Hand`].updateMatrixWorld(true);
@@ -284,11 +348,57 @@ export class AvatarBody {
       const tip = _p3.copy(pb).sub(pa).multiplyScalar(0.85).add(pb);
       for (const p of [pa, pb, tip]) {
         const d = Math.abs(p.x) <= TBL_A ? Math.abs(p.z) : Math.hypot(Math.abs(p.x) - TBL_A, p.z);
-        const floor = d < TBL_RF ? TBL_Y + 0.007 : d < TBL_RF + 0.13 ? TBL_Y - 0.012 + 0.007 : -1;
+        let floor = d < TBL_RF ? TBL_Y + 0.007 : d < TBL_RF + 0.13 ? TBL_Y - 0.012 + 0.007 : -1;
+        if (d > TBL_RF + 0.145 && d < TBL_RF + 0.255 && p.y > 0.8) floor = 0.835; // 레일 윗면 (모서리 너머로 늘어진 손가락은 빼고)
         if (floor > 0 && p.y < floor) dip = Math.max(dip, floor - p.y);
       }
     }
     return Math.min(dip, 0.08);
+  }
+
+  // 발 모양 (쉬는 자세에서 잰 값, 지금 크기 1배 기준 m): 발목 높이(신발 바닥에서), 발목에서 앞꿈치·발끝·뒤꿈치까지
+  // 신발이 바뀌면(딜러 몸을 새로 받으면) 다시 잼
+  footGeo() {
+    const key = this.realMesh || this.model;
+    if (this._fg?.key === key) return this._fg;
+    let y0 = 1e9, z0 = 1e9, z1 = -1e9; const pts = [], t = new THREE.Vector3(), cur = [...this.rest.keys()].map(b => b.quaternion.clone());
+    for (const [b, q] of this.rest) b.quaternion.copy(q);
+    this.model.updateMatrixWorld(true);
+    const inv = this.model.matrixWorld.clone().invert(), k = this.scale0;
+    this.model.traverse(m => {
+      if (!m.isSkinnedMesh || (this.realMesh && m !== this.realMesh)) return;
+      const si = m.geometry.attributes.skinIndex, sw = m.geometry.attributes.skinWeight, f = m.skeleton.bones.map(b => /L_Foot|L_Toe/.test(b?.name || ''));
+      for (let v = 0; v < si.count; v++) {
+        let w = 0; for (let j = 0; j < 4; j++) if (f[si.getComponent(v, j)]) w += sw.getComponent(v, j);
+        if (w < 0.6) continue;
+        m.getVertexPosition(v, t); t.applyMatrix4(m.matrixWorld).applyMatrix4(inv);
+        y0 = Math.min(y0, t.y * k); z0 = Math.min(z0, t.z * k); z1 = Math.max(z1, t.z * k); pts.push([t.z * k, t.y * k]);
+      }
+    });
+    [...this.rest.keys()].forEach((b, i) => b.quaternion.copy(cur[i])); this.model.updateMatrixWorld(true);
+    const A = this.footRest.ankle, T = this.footRest.toe;
+    if (y0 > 1e8) { y0 = 0; z0 = A.z - 0.07; z1 = A.z + 0.2; }
+    // 밑창 옆모습: 앞뒤 1.2cm 칸마다 가장 낮은 점 (발목 기준 [앞, 아래]) → 발을 기울여도 바닥에 정확히 닿게
+    const n = 24, low = new Array(n).fill(null); for (const [z, y] of pts) { const i = Math.min(n - 1, Math.floor((z - z0) / (z1 - z0 + 1e-6) * n)); if (!low[i] || y < low[i][1]) low[i] = [z, y]; }
+    const sole = low.filter(p => p && p[1] < y0 + 0.05).map(([z, y]) => [z - A.z, y - A.y]);
+    return (this._fg = { key, sole: sole.length > 4 ? sole : [[z0 - A.z, y0 - A.y], [z1 - A.z, y0 - A.y]], ah: A.y - y0, jh: T ? Math.max(0.005, T.y - y0) : 0.02, ball: T ? T.z - A.z : 0.13, tip: z1 - A.z, heel: A.z - z0, leg: this.len.thigh + this.len.calf, hip: this.pelRest.y - y0, hw: Math.abs(this.footRest.hip.x) });
+  }
+  // 걸음 계획(gait.js)에 쓰는, 선 키에 맞춘 치수
+  gaitGeo() {
+    const g = this.footGeo(), k = this.standScale, o = {};
+    for (const n of ['ah', 'jh', 'ball', 'tip', 'heel', 'leg', 'hip', 'hw']) o[n] = g[n] * k;
+    o.sole = g.sole.map(p => [p[0] * k, p[1] * k]); o.sitH = 0.585 - this.sitDrop; return o;
+  }
+  // 다리: 발목을 ankle 에 놓고(yaw 로 향하고 pitch 만큼 발끝을 듦) 무릎은 pole 쪽으로 굽힘
+  legIK(S, sx, ankle, rqF, pitch, toe, pole, twist, L) {
+    const B = this.B, th = B[`${S}_Thigh`], ca = B[`${S}_Calf`], ft = B[`${S}_Foot`], hip = th.getWorldPosition(new THREE.Vector3());
+    const d = ankle.clone().sub(hip), m = (L.thigh + L.calf) * 0.9985; let len = d.length(); if (len > m) { d.setLength(m); len = m; }
+    const dir = d.clone().normalize(), x = (L.thigh * L.thigh - L.calf * L.calf + len * len) / (2 * len), h = Math.sqrt(Math.max(0, L.thigh * L.thigh - x * x));
+    const perp = pole.clone().addScaledVector(dir, -pole.dot(dir)).normalize(), knee = hip.clone().addScaledVector(dir, x).addScaledVector(perp, h);
+    if (twist) { rotateWorld(th, _Y, twist * 0.55); rotateWorld(ca, _Y, twist * 0.25); } // 발이 골반과 다른 쪽을 보면 허벅지·종아리가 나눠 돎
+    aim(th, ca, knee); aim(ca, ft, hip.clone().add(d));
+    setWorldQuat(ft, rqF.clone().multiply(_q2.setFromAxisAngle(_X, -pitch)).multiply(this.restRel.get(ft)));
+    const tb = B[`${S}_Toe0`]; if (tb && toe) setWorldQuat(tb, rqF.clone().multiply(_q2.setFromAxisAngle(_X, -(pitch + toe))).multiply(this.restRel.get(tb))); // 뒤꿈치를 들어도 발가락은 바닥에 붙음
   }
 
   // ---------- 표정 (웹캠 표정을 켠 사람) ----------
@@ -317,14 +427,14 @@ export class AvatarBody {
     const mv = (n, x, y, z) => { const r = R[n]; if (!r) return; r.b.position.add(_a.set(x, y, z).applyQuaternion(r.pInv).divideScalar(this.model.scale.x)); };
     // 머리 쉬는 자세 좌표의 축으로 회전 (뼈 자기 자리에서)
     const rot = (n, ax, ang) => { const r = R[n]; if (!r || !ang) return; _q2.setFromAxisAngle(ax, ang); r.b.quaternion.copy(r.pInv).multiply(_q2).multiply(r.pRel).multiply(r.q); };
-    const jaw = F.jaw || 0, sm = F.smile || 0, fr = F.frown || 0, pk = F.pucker || 0, br = F.brow || 0;
+    const jaw = F.jaw || 0, sm0 = F.smile || 0, sm = sm0, fr = F.frown || 0, pk = F.pucker || 0, br = F.brow || 0, lop = F.lop || 0; // lop: 왼쪽 입꼬리·눈썹이 더 올라가는 정도 (사람 얼굴은 좌우가 꼭 같지 않음)
     const FX = this.faceK || {};
     // 턱: 아래로 벌림 (최대 약 16°). 입술을 오므리면 덜 벌어짐
     rot('MJaw', _X, (FX.jaw ?? 0.28) * jaw * (1 - 0.3 * pk));
     // 입꼬리: 웃으면 위·바깥·뒤로, 찡그리면 아래로, 오므리면 가운데·앞으로. 입을 벌리면 턱을 따라 조금 내려감
     for (const [S, sx] of [['L', 1], ['R', -1]]) {
-      const k = FX.mouth ?? 1;
-      mv(S + 'MouthCorner', k * sx * (0.0085 * sm - 0.012 * pk), k * (0.0075 * sm - 0.0055 * fr - 0.006 * jaw), k * (-0.0045 * sm + 0.007 * pk));
+      const k = FX.mouth ?? 1, sm = sm0 * (1 + sx * lop);
+      mv(S + 'MouthCorner', k * sx * (0.0085 * sm - 0.012 * pk), k * (0.0075 * sm - 0.0055 * fr * (1 - 0.5 * sx * lop) - 0.006 * jaw), k * (-0.0045 * sm + 0.007 * pk));
       mv(S + 'MouthBottom', k * sx * (0.003 * sm - 0.006 * pk), k * 0.0015 * sm, k * 0.005 * pk);
       mv(S + 'Cheek', sx * 0.001 * sm, 0.0045 * sm, 0.002 * sm);
       mv(S + 'Caninus', sx * 0.002 * sm, 0.002 * sm, 0);
@@ -344,34 +454,55 @@ export class AvatarBody {
     const up = Math.max(0, br), dn = Math.max(0, -br);
     for (const [S, sx] of [['L', 1], ['R', -1]]) {
       mv(S + 'InnerEyebrow', -sx * 0.002 * dn, 0.006 * up - 0.004 * dn, 0);
-      mv(S + 'OuterEyebrow', 0, 0.004 * up - 0.002 * dn, 0);
+      mv(S + 'OuterEyebrow', 0, 0.004 * up - 0.002 * dn + 0.0016 * sx * lop, 0);
     }
     mv('MMiddleEyebrow', 0, 0.004 * up - 0.003 * dn, 0);
   }
 
   drive(ch, C, t, dt) {
-    const B = this.B, root = ch.root;
-    if (this.sitDrop || this.sitFwd) { const s = 1 - Math.min(1, C.stand || 0); this.model.position.set(this.pos0.x, this.pos0.y - this.sitDrop * s, this.pos0.z + this.sitFwd * s); }
+    this.frame = (this.frame || 0) + 1;
+    const B = this.B, root = ch.root, g = C.walk; // g: 걷는 중이면 이번 순간의 온몸 자세 (gait.js)
+    if (g) this.elbowP = this.inertQ = this.handQp = this.twistE0 = null; // 걷는 동안엔 손 이음을 쓰지 않음 → 걷기 전에 기억해 둔 팔꿈치·손 방향이 앉은 뒤에 되살아나 손이 튀지 않게 비움
+    if (g) { // 걸을 때: 골반이 계획한 자리(root 원점)에 오게 하고, 서면 플레이어와 같은 키로
+      const f = 1 + (this.standScale - 1) * g.size, pr = this.pelRest, end = 1 - g.lap;
+      this.model.scale.setScalar(this.scale0 * f);
+      this.model.position.set(-pr.x * f, 0.585 - this.sitDrop * (1 - g.up) - pr.y * f, -pr.z * f + (this.pos0.z + pr.z + this.sitFwd) * end);
+      this.scaled = f;
+    } else {
+      if (this.scaled) { this.scaled = 0; this.model.scale.setScalar(this.scale0); this.model.position.copy(this.pos0); }
+      if (this.sitDrop || this.sitFwd) { const s = 1 - Math.min(1, C.stand || 0); this.model.position.set(this.pos0.x, this.pos0.y - this.sitDrop * s, this.pos0.z + this.sitFwd * s); }
+    }
     for (const [b, q] of this.rest) b.quaternion.copy(q);
     this.model.updateMatrixWorld(true);
     const rq = root.getWorldQuaternion(new THREE.Quaternion());
     const X = v3(1, 0, 0).applyQuaternion(rq), Y = v3(0, 1, 0).applyQuaternion(rq), Z = v3(0, 0, 1).applyQuaternion(rq);
-    const L = this.len;
+    const kf = this.scaled || 1, L = kf === 1 ? this.len : { thigh: this.len.thigh * kf, calf: this.len.calf * kf, ua: this.len.ua * kf, fa: this.len.fa * kf };
+    if (g) { // 걸을 때 골반: 앞으로 나간 다리 쪽이 앞으로 돌고, 떠 있는 발 쪽이 조금 내려감. 어깨는 반대로 돌아 균형을 잡음
+      rotateWorld(B.Pelvis, Y, g.pYaw); rotateWorld(B.Pelvis, Z, g.roll);
+      rotateWorld(B.Spine, Z, -g.roll * 1.1); rotateWorld(B.Spine, Y, (g.cYaw - g.pYaw) * 0.35); rotateWorld(B.Spine1, Y, (g.cYaw - g.pYaw) * 0.35); rotateWorld(B.Spine2, Y, (g.cYaw - g.pYaw) * 0.3);
+    }
 
     // 상체 숙이기 (팔이 안 닿으면 조금 더 숙임)
     const lean = Math.min(1.5, C.lean + this.extraLean);
     // 서서 숙일 때는 허리(골반)부터 접혀야 자연스러움 → 앉아 있을 땐 등만, 서면 절반 가까이를 골반이 맡음
-    const hipK = B.Pelvis ? 0.6 * Math.min(1, C.stand || 0) : 0;
+    // 앉아서 앞으로 숙일 때도 등만 둥글게 말지 않고 골반이 먼저 조금 넘어감
+    const stK = Math.min(1, C.stand || 0), hipK = B.Pelvis ? (g ? 0.55 : 0.6 * stK + (1 - stK) * 0.38 * Math.max(0, lean - 0.12) / Math.max(0.12, lean)) : 0;
     if (hipK) rotateWorld(B.Pelvis, X, lean * hipK);
     const sk = 1 - hipK;
     rotateWorld(B.Spine, X, lean * 0.3 * sk);
     rotateWorld(B.Spine1, X, lean * 0.35 * sk);
     rotateWorld(B.Spine2, X, lean * 0.35 * sk);
+    if (C.side) for (const [n, f] of [['Spine', 0.3], ['Spine1', 0.35], ['Spine2', 0.35]]) rotateWorld(B[n], Z, -C.side * f); // 옆으로 기울임 (딜러가 보드 끝까지 손을 뻗을 때)
+    // 한 손만 멀리 뻗으면 그쪽 어깨가 앞으로 나가게 가슴을 돌림 (사람은 팔만 쭉 펴지 않고 어깨부터 나감). 고개는 아래에서 다시 정면을 보게 함
+    if (!g) {
+      const dz = (C.lH.z - C.rH.z) + 0.3 * (C.lH.x + C.rH.x), tw = -0.34 * Math.tanh(dz * 1.6) * (1 - 0.6 * stK) + (C.twist || 0);
+      if (Math.abs(tw) > 1e-3) { rotateWorld(B.Spine, Y, tw * 0.25); rotateWorld(B.Spine1, Y, tw * 0.35); rotateWorld(B.Spine2, Y, tw * 0.4); }
+    }
     // 딜러 숨쉬기: 가슴(Spine2)이 살짝 펴지고 양 어깨(쇄골)가 조금 올라갔다 내려옴. 들숨이 날숨보다 조금 짧은 4~5초 주기
     // 팔은 아래에서 손 목표로 다시 풀어서 손 위치는 그대로, 고개는 아래에서 다시 방향을 정해서 흔들리지 않음
-    if (ch.dealer && !C.walkPh) {
+    if (!g) {
       const ph = (t * 0.23 + (ch.seed || 0) * 0.37) % 1, br = ph < 0.42 ? 0.5 - 0.5 * Math.cos(Math.PI * ph / 0.42) : 0.5 + 0.5 * Math.cos(Math.PI * (ph - 0.42) / 0.58);
-      const BR = this.breathK || { chest: 0.022, clav: 0.035 };
+      const BR = this.breathK || (ch.dealer ? { chest: 0.022, clav: 0.035 } : { chest: 0.018, clav: 0.028 });
       rotateWorld(B.Spine2, X, -BR.chest * br);
       for (const [S, sx] of [['L', 1], ['R', -1]]) if (B[`${S}_Clavicle`]) rotateWorld(B[`${S}_Clavicle`], Z, sx * BR.clav * br);
       this.breath = br;
@@ -393,36 +524,51 @@ export class AvatarBody {
     // 표정 (웹캠 표정을 켠 사람): 얼굴 뼈. 한 번 움직였으면 표정이 꺼진 뒤 한 번 더 불러 쉬는 얼굴로 되돌림
     if (ch.face || this.faceOn) { this.applyFace(ch.face); this.faceOn = !!ch.face; }
 
-    // 다리: 앉은 자세
+    // 다리: 발은 늘 바닥의 정해진 자리에 붙이고(발목 높이 = 신발 바닥이 바닥에 닿는 높이) 무릎을 거기 맞춤
+    // (예전: 골반에서 다리 길이만큼 내려 발이 바닥 아래로 묻히거나 공중에 떴음)
+    const fg = this.footGeo(), par = root.parent, pq = par.getWorldQuaternion(new THREE.Quaternion()), base = ch.dealer ? ch.basePos || root.position : null;
+    const toW = (x, y, z) => { const p = v3(x, y, z); if (base) { p.x += base.x; p.z += base.z; } return par.localToWorld(p); };
     for (const [S, sx] of [['L', 1], ['R', -1]]) {
-      const hip = B[`${S}_Thigh`].getWorldPosition(new THREE.Vector3());
-      const kneeS = hip.clone().addScaledVector(Z, L.thigh * 0.96).addScaledVector(Y, 0.03).addScaledVector(X, sx * 0.04);
-      const ankleS = kneeS.clone().addScaledVector(Y, -L.calf * 0.97).addScaledVector(Z, 0.08);
-      // 일어선 자세: 다리를 거의 곧게 (무릎 살짝 앞으로)
-      const st = Math.min(1, C.stand || 0);
-      const kneeU = hip.clone().addScaledVector(Y, -L.thigh * 0.97).addScaledVector(Z, 0.07).addScaledVector(X, sx * 0.03);
-      const ankleU = kneeU.clone().addScaledVector(Y, -L.calf * 0.97).addScaledVector(Z, -0.03);
-      if (C.walkPh != null && st > 0.5) { // 걷기(딜러 교대): 다리를 번갈아 앞뒤로
-        const sw = Math.sin(C.walkPh + (sx > 0 ? 0 : Math.PI)) * (C.walkAmp ?? 1);
-        kneeU.addScaledVector(Z, 0.13 * sw).addScaledVector(Y, 0.05 * Math.max(0, sw));
-        ankleU.addScaledVector(Z, 0.2 * sw).addScaledVector(Y, 0.06 * Math.max(0, sw));
+      if (g) {
+        const f = g[S], qF = pq.clone().multiply(new THREE.Quaternion().setFromAxisAngle(_Y, f.yaw)), dk = kf - this.standScale, ah = fg.ah * dk, bk = fg.ball * dk * 0.5; // 키가 커지며 발도 커지는 만큼 앞뒤로 나눔
+        const dy = Math.atan2(Math.sin(f.yaw - g.yaw), Math.cos(f.yaw - g.yaw)), pole = v3(Math.sin(g.yaw + dy * 0.6), 0, Math.cos(g.yaw + dy * 0.6)).applyQuaternion(pq).addScaledVector(Y, 1 - g.up).addScaledVector(X, sx * 0.12);
+        this.legIK(S, sx, toW(f.x - Math.sin(f.yaw) * bk, f.y + ah, f.z - Math.cos(f.yaw) * bk), qF, f.pitch, f.toe, pole, dy, L);
+      } else {
+        const st = Math.min(1, C.stand || 0), F = SEAT_FOOT[ch.dealer ? 'd' : 'p'], tw = sx * 0.1;
+        this.legIK(S, sx, toW(sx * F.x, fg.ah, F.z), pq.clone().multiply(new THREE.Quaternion().setFromAxisAngle(_Y, tw)), 0, 0, Z.clone().addScaledVector(Y, 1 - 0.9 * st).addScaledVector(X, sx * 0.12), tw, L);
       }
-      const knee = kneeS.lerp(kneeU, st), ankle = ankleS.lerp(ankleU, st);
-      aim(B[`${S}_Thigh`], B[`${S}_Calf`], knee);
-      aim(B[`${S}_Calf`], B[`${S}_Foot`], ankle);
-      setWorldQuat(B[`${S}_Foot`], rq.clone().multiply(this.restRel.get(B[`${S}_Foot`])));
     }
 
     // 팔: 2본 IK + 손 방향 + 손가락
     let deficit = 0;
     for (const [k, S, sx] of [['r', 'R', -1], ['l', 'L', 1]]) {
       const up = B[`${S}_UpperArm`], fore = B[`${S}_Forearm`], hand = B[`${S}_Hand`];
+      const shift = v3(0, 0, 0), aimT = v3(0, 0, 0);
+      // 손 모양: 동작이 고른 모양(HAND_POSES)으로 천천히 바뀜
+      const po = poseOf(C[k + 'Pose']), hs = (this.handS ||= { r: { w: 0, a: null }, l: { w: 0, a: null } })[k];
+      { const q = 1 - Math.exp(-dt * 16), wt = po ? C[k + 'PoseW'] ?? 1 : 0; if (po) { if (!hs.a || hs.w < 0.01) hs.a = po.slice(); else for (let i = 0; i < 22; i++) hs.a[i] += (po[i] - hs.a[i]) * q; } hs.w += (wt - hs.w) * q; if (hs.w < 0.002 && !po) hs.w = 0; }
+      const ps = hs.a, pw = hs.w;
       const solve = raiseY => {
       let Sp = up.getWorldPosition(new THREE.Vector3());
       // 실제 손은 도형 손보다 길어서 손목을 손 길이 차이만큼 뒤로 (손끝 위치를 맞춤)
       const canonW = ch.arms[k].hand.group.getWorldQuaternion(new THREE.Quaternion());
       let T = root.localToWorld(C[k + 'H'].clone()).addScaledVector(v3(0, 0, 1).applyQuaternion(canonW), -0.055);
-      T.y += raiseY;
+      T.add(shift); T.y += raiseY;
+      // 걸을 때: 팔을 어깨에서 힘 빼고 늘어뜨려 앞뒤로 흔듦 (팔꿈치는 살짝 굽고, 손은 아래팔을 따라 아래로, 손등은 바깥 앞쪽)
+      // (예전: 손목을 꺾은 채 두 손을 앞으로 내밀고 걸었음)
+      const hw = g ? g.hang * (k === 'l' ? 1 - g.hold : 1) : 0; let Eh = null;
+      if (hw > 0) {
+        const sw = k === 'r' ? g.rSw : g.lSw, el = 0.24 + 0.55 * Math.max(0, sw), ab = g.abd ?? 0.2, cy = g.cYaw * 0.6;
+        const Zc = Z.clone().multiplyScalar(Math.cos(cy)).addScaledVector(X, Math.sin(cy)), dirA = (a, o) => Y.clone().multiplyScalar(-Math.cos(a)).addScaledVector(Zc, Math.sin(a)).addScaledVector(X, sx * o).normalize();
+        Eh = Sp.clone().addScaledVector(dirA(sw, ab), L.ua); const fd = dirA(sw + el, ab * 0.35), Th = Eh.clone().addScaledVector(fd, L.fa);
+        T.lerp(Th, hw);
+        const zz = fd.clone().addScaledVector(Zc, 0.12).normalize(), yy = X.clone().multiplyScalar(sx * 0.8).addScaledVector(Zc, 0.5); yy.addScaledVector(zz, -yy.dot(zz)).normalize();
+        canonW.slerp(new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(yy.clone().cross(zz), yy, zz)), hw);
+      }
+      // 손목 자리·방향을 직접 정하는 동작 (잔 들기·던지기·박수): 자리 기준 p(손목), q(손 방향), w·qw 섞는 정도
+      const gr = C[k + 'Grab'];
+      if (gr) { if (gr.p && gr.w > 0) T.lerp(root.localToWorld(gr.p.clone()).add(shift).addScaledVector(Y, raiseY), gr.w); const qw = gr.qw ?? gr.w; if (qw > 0) canonW.slerp(rq.clone().multiply(gr.q), qw); }
+      aimT.copy(T); aimT.y -= raiseY;
       let d = T.clone().sub(Sp), dist = d.length();
       const max = (L.ua + L.fa) * 0.995;
       // 팔이 모자라면 어깨(쇄골)를 목표 쪽으로 내밀어 조금 더 뻗음 (사람이 멀리 있는 걸 잡을 때처럼, 최대 약 25°)
@@ -439,17 +585,20 @@ export class AvatarBody {
           }
         }
       }
-      if (dist > max && clav) {
+      const cmf = max * (ch.reachComfort ?? 0.92); // 팔꿈치가 살짝 굽은 채로 닿는 길이. 넘으면 어깨를 내밀고, 그래도 모자라면 몸을 더 숙임 (팔이 막대처럼 펴지지 않게)
+      if (dist > cmf && clav && !hw) {
         const Cp = clav.getWorldPosition(new THREE.Vector3()), cu = Sp.clone().sub(Cp), ct = T.clone().sub(Cp);
         const ax = cu.clone().cross(ct), cl = cu.length();
         if (ax.lengthSq() > 1e-8 && cl > 0.01) {
-          rotateWorld(clav, ax.normalize(), Math.min(0.45, cu.angleTo(ct), (dist - max) / cl));
+          const e = dist - cmf;
+          rotateWorld(clav, ax.normalize(), Math.min(0.42 * (1 - Math.exp(-e / cl / 0.42)), cu.angleTo(ct)));
           Sp = up.getWorldPosition(new THREE.Vector3()); d = T.clone().sub(Sp); dist = d.length();
         }
       }
       if (dist > max) deficit = Math.max(deficit, dist - max);
+      if (!ch.dealer && !hw) deficit = Math.max(deficit, dist - cmf * 1.03);
       // 딜러: 팔을 끝까지 쭉 펴서 닿는 자리면 몸을 조금 더 숙여 팔꿈치가 살짝 굽은 채로 닿게 (뻣뻣해 보이지 않게)
-      if (ch.dealer && !C.stand) deficit = Math.max(deficit, (dist - max * (ch.reachComfort ?? 0.9)) * 0.6);
+      if (ch.dealer && !C.stand && !g) deficit = Math.max(deficit, (dist - max * (ch.reachComfort ?? 0.9)) * 0.6);
       if (ch.softReach && dist > max - 0.07) { dist = softReach(dist, max); d.setLength(dist); T = Sp.clone().add(d); } // 세리머니 등: 팔 끝에서 손이 뚝 멈추지 않게
       if (dist > max) { d.setLength(max); dist = max; T = Sp.clone().add(d); }
       const dmin = elbowMinDist(L.ua, L.fa); // 팔꿈치가 끝까지 접히지 않게 (안쪽 각 30°까지)
@@ -457,10 +606,19 @@ export class AvatarBody {
       const dir = d.clone().normalize();
       const x = (L.ua * L.ua - L.fa * L.fa + dist * dist) / (2 * dist);
       const h = Math.sqrt(Math.max(0, L.ua * L.ua - x * x));
-      const lift = C.cardLift || 0; // 카드 볼 때는 팔꿈치를 옆으로 벌려 팔뚝이 테이블에 낮게 깔리게
+      const lift = C.peekV || 0; // 카드 볼 때는 팔꿈치를 옆으로 벌려 팔뚝이 테이블에 낮게 깔리게
       const eo = C.elbowOut || 0; // 덱 섞기: 팔꿈치를 옆으로 벌려 팔이 자연스럽게 접힘
       const pole = elbowPole(v3(sx * (0.9 + 0.9 * lift + 0.9 * eo), -1 + 0.6 * lift + 0.35 * eo, -0.35 - 0.2 * eo).applyQuaternion(rq).normalize(), dir, v3(sx * 0.3, -1, 0.8).applyQuaternion(rq).normalize());
+      if (Eh) pole.lerp(Eh.clone().sub(Sp).addScaledVector(Z, -0.02).normalize(), hw).normalize();
       const perp = pole.sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
+      if (!g && !this.noInertia) { // 팔꿈치가 향하는 쪽은 초당 11라디안까지만 돎 (손이 어깨 가까이 지나갈 때 팔꿈치가 한 프레임에 반대로 뒤집히지 않게)
+        const Lq = ((this.elbowP ||= {})[k] ||= { f: -1, prev: null, cur: null }); if (Lq.f !== this.frame) { Lq.f = this.frame; Lq.prev = Lq.cur; }
+        if (Lq.prev) {
+          const pv = Lq.prev.clone().applyQuaternion(rq); pv.addScaledVector(dir, -pv.dot(dir));
+          if (pv.lengthSq() > 0.02) { pv.normalize(); const a = Math.atan2(pv.clone().cross(perp).dot(dir), pv.dot(perp)), lim = (ch.fast ? 22 : 11) * dt; if (Math.abs(a) > lim) perp.copy(pv.applyAxisAngle(dir, Math.sign(a) * lim)); }
+        }
+        Lq.cur = perp.clone().applyQuaternion(rq.clone().invert());
+      }
       const E = Sp.clone().addScaledVector(dir, x).addScaledVector(perp, h);
       aim(up, fore, E);
       rollToHinge(up, dir.clone().cross(perp));
@@ -469,6 +627,21 @@ export class AvatarBody {
       // (도형 팔과 아바타 팔은 길이·팔꿈치 자리가 달라 아래팔 방향이 조금 다름 → 도형에서 맞춘 손목이 아바타에선 더 꺾일 수 있음)
       const Fav = hand.getWorldPosition(new THREE.Vector3()).sub(fore.getWorldPosition(new THREE.Vector3()));
       limitWrist(canonW, Fav, sx);
+      // 손 방향도 같은 방식으로 이음: 한 프레임에 확 돌면 돌아간 만큼을 남겨 두었다가 0.3초에 걸쳐 없앰
+      if (!g && !this.noInertia) {
+        const Q = ((this.inertQ ||= {})[k] ||= { f: -1, o: new THREE.Quaternion(), t: 9, p: null }), rel = _iq.copy(rq).invert().multiply(canonW).clone();
+        if (Q.f !== this.frame) {
+          Q.f = this.frame; Q.t += dt;
+          if (Q.p && Q.p.angleTo(rel) > Math.max(0.24, 14 * dt)) { const kk = 1 - ease3(Q.t / 0.3); Q.o.copy(new THREE.Quaternion().slerp(Q.o, kk)).multiply(Q.p).multiply(rel.clone().invert()).normalize(); if (Q.o.w < 0) Q.o.set(-Q.o.x, -Q.o.y, -Q.o.z, -Q.o.w); Q.t = 0; }
+          Q.p = rel;
+        }
+        const kk = 1 - ease3(Q.t / 0.3); if (kk > 0) { canonW.copy(rq).multiply(new THREE.Quaternion().slerp(Q.o, kk)).multiply(rel); limitWrist(canonW, Fav, sx); }
+        // 그래도 남는 뒤집힘(손목 한계의 반대편을 지날 때)은 한 프레임에 22° 까지만 돌게
+        const Fq = ((this.handQp ||= {})[k] ||= { f: -1, prev: null, cur: null }); if (Fq.f !== this.frame) { Fq.f = this.frame; Fq.prev = Fq.cur; }
+        const now = _iq.copy(rq).invert().multiply(canonW).clone(), a = Fq.prev ? Fq.prev.angleTo(now) : 0, mx = 23 * Math.max(dt, 1 / 60);
+        if (a > mx) { now.copy(Fq.prev.clone().slerp(now, mx / a)); canonW.copy(rq).multiply(now); }
+        Fq.cur = now;
+      }
       const want = canonW.clone().multiply(this.handOff[k]);
       // 손목 비틀림의 절반을 아래팔이 나눠 가짐 (사탕 포장지 꼬임 방지)
       const foreW = fore.getWorldQuaternion(new THREE.Quaternion());
@@ -488,8 +661,9 @@ export class AvatarBody {
       // 실제로 돌리는 각은 초당 720°까지만 따라감: 한계를 넘는 비틀림을 요구받다가 반대쪽 풀이로 넘어가는 순간(응징 휘두르기 등)
       // 아래팔이 한 프레임에 250° 휙 뒤집히던 것을 짧게 돌아가는 동작으로 바꿈
       const tgtT = Math.min(200 * D, Math.max(-100 * D, ph)), eff = (this.twistEff ||= {});
-      const stepT = 720 * D * Math.max(dt || 0, 1 / 60);
-      eff[k] = eff[k] === undefined ? tgtT : eff[k] + Math.max(-stepT, Math.min(stepT, tgtT - eff[k]));
+      const stepT = 560 * D * Math.max(dt || 0, 1 / 60), e0 = (this.twistE0 ||= {}); // 한 프레임에 여러 번 풀어도 한 번만큼만 돌게 (예전: 푸는 횟수만큼 더 돌아 손이 한 프레임에 100° 넘게 돌았음)
+      if (e0[k + 'f'] !== this.frame) { e0[k + 'f'] = this.frame; e0[k] = eff[k]; }
+      eff[k] = e0[k] === undefined || eff[k] === undefined ? tgtT : e0[k] + Math.max(-stepT, Math.min(stepT, tgtT - e0[k]));
       const phc = eff[k];
       const half = new THREE.Quaternion().setFromAxisAngle(axis, phc * sup * 0.5);
       setWorldQuat(fore, foreW.multiply(half));
@@ -498,7 +672,9 @@ export class AvatarBody {
       setWorldQuat(hand, want);
       // 손가락 굽힘 (손 기준 x축)
       // 손가락: 손가락마다 따로 움직임 (검지는 덜, 새끼는 더 굽는 자연스러운 층, 마디별 굽힘, 미세한 꼼지락)
-      const ax = v3(1, 0, 0).applyQuaternion(canonW), ay = v3(0, 1, 0).applyQuaternion(canonW), az = v3(0, 0, 1).applyQuaternion(canonW);
+      // 손목 한계에 걸려 손이 덜 돌았으면 실제로 돌아간 손 기준으로 굽힘 (예전: 바라던 손 방향의 축으로 굽혀, 무기를 쥔 손가락이 옆으로 벌어져 펴진 손처럼 보였음)
+      const actW = want.clone().multiply(this.handOff[k].clone().invert());
+      const ax = v3(1, 0, 0).applyQuaternion(actW), ay = v3(0, 1, 0).applyQuaternion(actW), az = v3(0, 0, 1).applyQuaternion(actW);
       const curl = C[k + 'Curl'], tap = k === 'r' ? C.tap : 0;
       const shuf = Math.min(1, C[k + 'Shuf'] || 0), grip = Math.min(1, C[k + 'Grip'] || 0), guard = Math.min(1, C[k + 'Guard'] || 0), fist = Math.min(1, C[k + 'Fist'] || 0);
       const sd = ch.seed || 0, tapW = Math.min(1, Math.max(0, (tap - 0.2) / 0.6)), live = 1 - Math.max(shuf, grip, tapW); // tapW: 톡톡 시작·끝에 손가락이 한 프레임에 툭 바뀌지 않게 섞음 (예전엔 0.5를 넘는 순간 전환)
@@ -530,22 +706,47 @@ export class AvatarBody {
         // 손가락 벌림: 편 손은 살짝 벌어지고 쥔 손은 모임
         let spread = (0.07 - 0.06 * Math.min(1, c)) * (f - 2.5) * (1 - grip);
         if (DC) spread *= DC.spread * (1 - 0.8 * deckHold);
+        let a1 = c * 0.75, a2 = m1 * 0.8, a3 = m2 * 0.75;
+        if (pw > 0) { const q = (f - 1) * 4; a1 += (ps[q] - a1) * pw; a2 += (ps[q + 1] - a2) * pw; a3 += (ps[q + 2] - a3) * pw; spread += (ps[q + 3] - spread) * pw; if (tapW > 0) a1 -= 0.42 * tapLift(t, f) * tapW * pw; }
         rotateWorld(B[`${S}_Finger${f}`], ay, sx * spread);
-        rotateWorld(B[`${S}_Finger${f}`], ax, c * 0.75);
-        rotateWorld(B[`${S}_Finger${f}1`], ax, m1 * 0.8);
-        rotateWorld(B[`${S}_Finger${f}2`], ax, m2 * 0.75);
+        rotateWorld(B[`${S}_Finger${f}`], ax, a1);
+        rotateWorld(B[`${S}_Finger${f}1`], ax, a2);
+        rotateWorld(B[`${S}_Finger${f}2`], ax, a3);
       }
       // 엄지: 쥘 때·셔플할 때 손가락 쪽으로 마주 보게(대립), 평소엔 살짝 벌어져 쉼
       const th = k === 'r' ? C.thumb : (C.lThumb || 0);
       const sqz = shuf ? Math.sin(Math.PI * Math.min(1, Math.max(0, (((t / 2.4) % 1) - 0.15) / 0.4))) : 0;
       const opp = Math.max(grip * 0.8, shuf * (0.6 + 0.3 * sqz), guard * 0.2, fist);
-      rotateWorld(B[`${S}_Finger0`], az, -sx * opp * 0.35);
-      rotateWorld(B[`${S}_Finger01`], az, -sx * (curl * 0.5 + opp * 0.3 + fist * 0.25)); // 주먹: 엄지를 검지·중지 위로 덮음
-      rotateWorld(B[`${S}_Finger02`], az, -sx * (curl * 0.4 + opp * 0.35 + fist * 0.2));
-      if (th) rotateWorld(B[`${S}_Finger0`], ax, -th * 0.5);
-      if (fist) { rotateWorld(B[`${S}_Finger0`], ax, fist * 0.5); rotateWorld(B[`${S}_Finger0`], ay, sx * fist * 0.5); rotateWorld(B[`${S}_Finger01`], ax, fist * 0.4); } // 주먹: 엄지를 접어 손가락 앞을 감쌈
+      const T0 = [opp * 0.35, -th * 0.5 + fist * 0.5, fist * 0.5, curl * 0.5 + opp * 0.3 + fist * 0.25, fist * 0.4, curl * 0.4 + opp * 0.35 + fist * 0.2]; // 엄지 뿌리(모음·굽힘·돌림), 첫 마디(굽힘·눌림), 끝마디. 주먹: 엄지를 검지·중지 위로 덮음
+      if (pw > 0) for (let i = 0; i < 6; i++) T0[i] += (ps[16 + i] - T0[i]) * pw;
+      const F0 = B[`${S}_Finger0`], F1 = B[`${S}_Finger01`], F2 = B[`${S}_Finger02`];
+      rotateWorld(F0, az, -sx * T0[0]); if (T0[1]) rotateWorld(F0, ax, T0[1]); if (T0[2]) rotateWorld(F0, ay, sx * T0[2]);
+      rotateWorld(F1, az, -sx * T0[3]); if (T0[4]) rotateWorld(F1, ax, T0[4]);
+      rotateWorld(F2, az, -sx * T0[5]);
       };
       solve(0);
+      // 손끝 맞추기: 동작이 정한 손끝 자리(C.rTip / lTip: 자리 기준 좌표)에 실제 손가락 끝이 닿도록 손을 옮겨 다시 풂 (칩·카드·잔을 만질 때 손이 떠 있거나 파고들지 않게)
+      const tip = C[k + 'Tip'];
+      if (tip && tip.w > 0) {
+        const goal = root.parent.localToWorld(tip.p.clone());
+        for (let n = 0; n < 2; n++) {
+          const now = this.tipOf(S, tip.f); if (tip.m > 0) now.lerp(this.tipOf(S, tip.g), tip.m); const e = goal.clone().sub(now).multiplyScalar(n ? 1 : tip.w); if (n && tip.w < 1) break; if (e.lengthSq() < 1e-8) break;
+          shift.add(e); for (const b of this.armBones(S)) b.quaternion.copy(this.rest.get(b)); (B[`${S}_Clavicle`] || up).updateMatrixWorld(true); solve(0);
+        }
+      }
+      // 관성 이음: 동작이 끊기거나 바뀌어 손목 목표가 한 프레임에 확 건너뛰면, 건너뛴 만큼을 남겨 두었다가 부드럽게 없앰 → 손이 가던 빠르기 그대로 이어서 새 동작으로 감
+      // (예전: 끼어든 순간 손이 한 프레임에 7~10cm 튀었음)
+      if (!g && dt > 0) {
+        const I = (this.inertia ||= { r: { d: v3(0, 0, 0), v: v3(0, 0, 0) }, l: { d: v3(0, 0, 0), v: v3(0, 0, 0) } })[k], n = root.worldToLocal(aimT.clone());
+        if (I.p && !this.noInertia) {
+          const jump = I.p.clone().addScaledVector(I.pv, dt).sub(n); // 가던 대로였다면 있을 자리 - 새 목표 (잔차 d 를 뺀 목표끼리 비교)
+          if (!ch.fast && jump.length() > Math.max(0.022, 80 * dt * dt)) { I.d.add(jump); I.v.add(I.pv); I.pv.set(0, 0, 0); }
+          else I.pv.copy(n).sub(I.p).divideScalar(dt);
+          if (I.d.lengthSq() + I.v.lengthSq() * 1e-3 > 1e-8) { const W0 = 13, ex = Math.exp(-W0 * dt), j = I.v.clone().addScaledVector(I.d, W0).multiplyScalar(dt); I.v.addScaledVector(j, -W0).multiplyScalar(ex); I.d.add(j).multiplyScalar(ex); if (I.d.length() > 0.7) I.d.setLength(0.7); } else { I.d.set(0, 0, 0); I.v.set(0, 0, 0); }
+        } else I.pv = v3(0, 0, 0);
+        I.p = n;
+        if (I.d.lengthSq() > 1e-6) { shift.add(I.d.clone().applyQuaternion(rq)); for (const b of this.armBones(S)) b.quaternion.copy(this.rest.get(b)); (B[`${S}_Clavicle`] || up).updateMatrixWorld(true); solve(0); }
+      } else this.inertia = null;
       // 손가락이 펠트·음료 칸을 뚫고 들어가면(탕 치기·칩 끌어오기 등에서 손을 바닥 가까이 내릴 때) 그만큼 손을 올려 다시 맞춤
       const pen = this.fingerDip(S);
       if (pen > 0) {
@@ -555,131 +756,12 @@ export class AvatarBody {
       }
     }
     // 팔이 닿지 않는 만큼 몸을 더 숙임. 목표가 한 프레임에 확 바뀌어도(손 목표가 팔 길이를 막 넘을 때) 숙임이 툭 시작되지 않게 두 번 걸러 따라감
-    const want = Math.min(ch.leanCap ?? 0.45, deficit * (ch.leanGain ?? 4));
+    const want = Math.min(ch.leanCap ?? 0.55, deficit * (ch.leanGain ?? 7));
     this.wantLean = (this.wantLean ?? want) + (want - (this.wantLean ?? want)) * (1 - Math.exp(-dt * 15));
     this.extraLean += (this.wantLean - this.extraLean) * (1 - Math.exp(-dt * (this.wantLean > this.extraLean ? 12 : 5)));
   }
 }
 
-// ── 카메라로 만든 캐릭터: 기본 캐릭터의 옷·머리 색을 바꿈 ─────────────────────────
-// made: { s 피부, h 머리, t 옷 (#rrggbb, 모르면 ''), l 머리 길이 } — 사진이 아니라 색 값만 옴
-// 옷: 몸통·팔 뼈에 붙은 삼각형이 덮는 텍스처 자리 중 피부색이 아닌 곳 / 머리: 머리카락 텍스처 전체 + 얼굴 텍스처에서 눈썹 위·뒤통수의 원래 머리색인 곳
-// 밝기 무늬(주름·결)는 그대로 두고 색만 바꿈
-const _hexRgb = h => (/^#[0-9a-f]{6}$/i.test(h || '') ? [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)) : null);
-const customCache = new Map();
-const TOP_BONE = /Spine|Clavicle|UpperArm|Forearm/; // 목(Neck)은 빼고: 목 피부가 옷 색으로 물들지 않게
-const SKIN_BONE = /Hand|Finger/;
-
-function texCanvas(map) {
-  const im = map.image, W = im.width || 1024, H = im.height || 1024;
-  const c = document.createElement('canvas'); c.width = W; c.height = H;
-  const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0, W, H);
-  return { c, g, W, H };
-}
-// 삼각형 목록(uv 세 점) → 텍스처 크기의 0/1 가림판
-function uvMask(tris, W, H) {
-  const c = document.createElement('canvas'); c.width = W; c.height = H;
-  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.strokeStyle = '#fff'; g.lineWidth = 2; g.lineJoin = 'round';
-  for (const t of tris) {
-    g.beginPath(); g.moveTo(t[0] * W, (1 - t[1]) * H); g.lineTo(t[2] * W, (1 - t[3]) * H); g.lineTo(t[4] * W, (1 - t[5]) * H); g.closePath(); g.fill(); g.stroke();
-  }
-  const d = g.getImageData(0, 0, W, H).data, m = new Uint8Array(W * H);
-  for (let i = 0; i < m.length; i++) m[i] = d[i * 4] > 127 ? 1 : 0;
-  return m;
-}
-// 가림판 안 픽셀의 색을 target 으로 (밝기 비율은 유지). skip(r,g,b) 가 참이면 그대로
-function recolor(d, mask, target, skip) {
-  let sum = 0, n = 0;
-  for (let i = 0, p = 0; i < mask.length; i++, p += 4) if (mask[i] && d[p + 3] > 8 && !skip(d[p], d[p + 1], d[p + 2])) { sum += 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2]; n++; }
-  if (!n) return 0;
-  const mean = Math.max(8, sum / n), tl = 0.299 * target[0] + 0.587 * target[1] + 0.114 * target[2], lift = tl < 60 ? 0.35 : 0;
-  for (let i = 0, p = 0; i < mask.length; i++, p += 4) {
-    if (!mask[i] || d[p + 3] <= 8 || skip(d[p], d[p + 1], d[p + 2])) continue;
-    const l = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2], k = Math.min(1.9, Math.max(0.25, l / mean));
-    for (let c = 0; c < 3; c++) d[p + c] = Math.max(0, Math.min(255, target[c] * k + (l - mean) * lift));
-  }
-  return n;
-}
-function swapMap(mat, canvas) {
-  const m = mat.clone(), t = new THREE.CanvasTexture(canvas);
-  t.colorSpace = mat.map.colorSpace; t.flipY = mat.map.flipY; t.anisotropy = mat.map.anisotropy; t.wrapS = mat.map.wrapS; t.wrapT = mat.map.wrapT;
-  m.map = t; return m;
-}
-
-// body: 방금 만든 AvatarBody (휴식 자세), name: 기본 캐릭터 이름, look: AVATAR_LOOKS[name] (원래 피부·머리 색)
-export function customizeBody(body, name, made, look) {
-  const top = _hexRgb(made?.t), hair = _hexRgb(made?.h);
-  if (!top && !hair) return;
-  const key = name + '|' + (made.t || '') + '|' + (made.h || '');
-  let swap = customCache.get(key);
-  if (!swap) {
-    swap = new Map();
-    const model = body.model; model.updateMatrixWorld(true);
-    const inv = model.matrixWorld.clone().invert(), toModel = new THREE.Matrix4();
-    const eyeL = body.B.LEye.getWorldPosition(new THREE.Vector3()).applyMatrix4(inv), eyeR = body.B.REye.getWorldPosition(new THREE.Vector3()).applyMatrix4(inv);
-    const eye = eyeL.clone().add(eyeR).multiplyScalar(0.5), ed = eyeL.distanceTo(eyeR) || 6;
-    // 재료(body/head/opacity)마다 삼각형 모으기
-    const tris = new Map(); // mat → { top: [], skin: [], scalp: [] }
-    model.traverse(o => {
-      if (!o.isMesh) return;
-      const mats = Array.isArray(o.material) ? o.material : [o.material], geo = o.geometry;
-      const uv = geo.attributes.uv, pos = geo.attributes.position, si = geo.attributes.skinIndex, sw = geo.attributes.skinWeight, idx = geo.index;
-      if (!uv) return;
-      toModel.multiplyMatrices(inv, o.matrixWorld);
-      const bones = o.skeleton ? o.skeleton.bones : [];
-      const domBone = v => { if (!si) return ''; let b = 0, w = -1; for (let k = 0; k < 4; k++) { const x = sw.getComponent(v, k); if (x > w) { w = x; b = si.getComponent(v, k); } } return bones[b] ? bones[b].name : ''; };
-      const P = new THREE.Vector3();
-      const groups = geo.groups.length ? geo.groups : [{ start: 0, count: idx ? idx.count : pos.count, materialIndex: 0 }];
-      for (const gr of groups) {
-        const mat = mats[gr.materialIndex] || mats[0];
-        if (!mat || !mat.map) continue;
-        const e = tris.get(mat) || { top: [], skin: [], scalp: [], all: [] }; tris.set(mat, e);
-        for (let i = gr.start; i < gr.start + gr.count; i += 3) {
-          const v = [0, 1, 2].map(k => (idx ? idx.getX(i + k) : i + k));
-          const t = v.flatMap(x => [uv.getX(x), uv.getY(x)]);
-          e.all.push(t);
-          const bn = v.map(domBone);
-          if (bn.every(b => TOP_BONE.test(b))) e.top.push(t);
-          if (bn.every(b => SKIN_BONE.test(b))) e.skin.push(t);
-          // 눈썹 위 또는 뒤통수 (얼굴은 빼고)
-          const ps = v.map(x => P.fromBufferAttribute(pos, x).applyMatrix4(toModel).clone());
-          if (ps.every(p => p.y > eye.y + ed * 0.5 || (p.z < eye.z - ed * 1.4 && p.y > eye.y - ed * 1.8))) e.scalp.push(t);
-        }
-      }
-    });
-    const skinRef = look ? look.skin : null, hairRef = look ? look.hair : null;
-    const near = (a, r, g, b, d) => a && Math.hypot(r - a[0], g - a[1], b - a[2]) < d;
-    // 피부 판별: 색 비율(밝기와 무관)이 피부와 거의 같고 밝기가 비슷한 범위 (그늘진 목·팔도 피부로, 베이지 옷은 옷으로)
-    const skinLike = (a, r, g, b) => {
-      if (!a) return false;
-      const s = r + g + b + 1, sa = a[0] + a[1] + a[2] + 1, l = s / sa;
-      return l > 0.35 && l < 1.7 && Math.hypot(r / s - a[0] / sa, g / s - a[1] / sa) < 0.03;
-    };
-    for (const [mat, e] of tris) {
-      const nm = mat.map.image ? (mat.alphaTest > 0 ? 'opacity' : e.top.length ? 'body' : 'head') : '';
-      if (!nm) continue;
-      if (nm === 'body' && top && e.top.length) {
-        const { c, g, W, H } = texCanvas(mat.map), im = g.getImageData(0, 0, W, H);
-        // 이 캐릭터의 피부색: 손 자리 텍스처의 가운데 값 (없으면 표의 값)
-        let sk = skinRef;
-        if (e.skin.length) { const m = uvMask(e.skin, W, H), px = []; for (let i = 0; i < m.length; i += 7) if (m[i]) px.push([im.data[i * 4], im.data[i * 4 + 1], im.data[i * 4 + 2]]); if (px.length > 50) sk = [0, 1, 2].map(k => px.map(p => p[k]).sort((a, b) => a - b)[px.length >> 1]); }
-        recolor(im.data, uvMask(e.top, W, H), top, (r, g2, b) => skinLike(sk, r, g2, b));
-        g.putImageData(im, 0, 0); swap.set(mat, swapMap(mat, c));
-      } else if (nm === 'opacity' && hair) {
-        const { c, g, W, H } = texCanvas(mat.map), im = g.getImageData(0, 0, W, H);
-        recolor(im.data, new Uint8Array(W * H).fill(1), hair, () => false);
-        g.putImageData(im, 0, 0); swap.set(mat, swapMap(mat, c));
-      } else if (nm === 'head' && hair && e.scalp.length) {
-        const { c, g, W, H } = texCanvas(mat.map), im = g.getImageData(0, 0, W, H);
-        recolor(im.data, uvMask(e.scalp, W, H), hair, (r, g2, b) => !near(hairRef, r, g2, b, 70) || near(skinRef, r, g2, b, 55));
-        g.putImageData(im, 0, 0); swap.set(mat, swapMap(mat, c));
-      }
-    }
-    customCache.set(key, swap);
-  }
-  body.model.traverse(o => {
-    if (!o.isMesh) return;
-    if (Array.isArray(o.material)) o.material = o.material.map(m => swap.get(m) || m);
-    else o.material = swap.get(o.material) || o.material;
-  });
-}
+// ── 카메라로 만든 캐릭터: 고른 캐릭터의 피부·머리·옷 색을 바꿈 ─────────────────────────
+// made: { s 피부, h 머리, t 옷 (#rrggbb, 모르면 ''), l 머리 길이 } — 사진이 아니라 색 값만 옴. 자리 구분과 색 바꾸기는 player-look.js
+export function customizeBody(body, name, made) { tintPlayer(body.model, made); }
