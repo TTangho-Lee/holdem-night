@@ -4,6 +4,7 @@
 
     bash tools/players/setup.sh                       # 한 번: 원본과 도구 받기 (약 0.9GB, /tmp)
     python3 tools/players/bake.py Male_Adult_02       # 한 명. all 이면 전부. 뒤에 mesh·tex·strands 를 붙이면 그것만
+    python3 tools/players/retouch.py <구운 폴더> client/avatars   # 구운 뒤 한 번: 입술·볼 혈색, 피부 결, 눈 (두 번 돌리면 진해짐)
 
 | 파일 | 쓰는 곳 |
 |---|---|

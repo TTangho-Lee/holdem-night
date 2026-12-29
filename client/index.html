@@ -205,7 +205,6 @@
     <div class="hpHead"><button data-tab="hands" class="on">핸드 기록</button><button data-tab="stats">통계</button><button id="histClose">✕</button></div>
     <div id="histBody"></div>
   </div>
-  <div id="showPanel" class="hidden"></div>
   <div id="rebuyBox" class="hidden">
     <b id="rebuyTitle">리바인 하시겠습니까?</b>
     <span id="rebuyTimer"></span>
@@ -218,10 +217,10 @@
   <div id="center">
     <button id="startBtn" class="primary hidden">게임 시작</button>
     <div id="waitMsg" class="hidden"></div>
-    <button id="backBtn" class="hidden">☕ 자리비움 중 · 돌아오기</button>
     <button id="inviteBtn" class="hidden">🔗 친구 초대하기</button>
     <div id="specMsg" class="hidden">원하는 자리의 <b>앉기</b>를 눌러 주세요</div>
   </div>
+  <button id="gestBtn" class="hidden" title="칩 만지기·고민·한잔 같은 동작">🙂<span>동작</span></button>
   <div id="gestures">
     <button data-g="shuffle" data-toggle="1" title="칩 만지작거리기">🪙<span>칩</span></button>
     <button data-g="tap" data-toggle="1" title="손가락 두드리기">☝️<span>톡톡</span></button>
@@ -242,6 +241,7 @@
     <button id="boardBtn"><span>보드 보기</span><small>B</small></button>
     <div id="myInfo" class="hidden"></div>
     <button id="rebuyBtn" class="hidden">리바이</button>
+    <button id="backBtn" class="hidden"><small>☕ 자리비움 중</small><span>돌아오기</span></button>
     <div id="actionPanel" class="hidden">
       <div id="raisePanel" class="hidden">
         <div class="presets">
