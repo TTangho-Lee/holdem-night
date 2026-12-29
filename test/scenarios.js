@@ -180,6 +180,7 @@ const none = () => null;
       await until(() => b2.st.host >= 0 && b2.st.host !== 0, 4000);
       ok(b2.st.host === 4 || b2.st.host === 8, `방장이 앉아 있던 사람(${b2.st.host}번)에게 넘어감`);
       const newHost = b2.st.isHost ? b2 : c;
+      await until(() => newHost.st.isHost, 4000);
       ok(newHost.st.isHost, '새 방장 화면에 방장 표시');
       const a2 = P('Host', { token: a.token });
       a2.emit('watch', { code, token: a.token });

@@ -198,6 +198,7 @@ export class AvatarBody {
     const model = this.model = SkeletonUtils.clone(src);
     model.scale.setScalar(SCALE * scale); // scale: 딜러처럼 테이블 끝까지 손을 뻗어야 하는 몸은 조금 키움
     if (model.userData.faceK) this.faceK = model.userData.faceK;
+    if (model.userData.mood) this.mood = model.userData.mood; // 평소 표정 (플레이어)
     model.updateMatrixWorld(true);
     const B = this.B = {};
     model.traverse(o => { if (o.isBone) B[o.name.replace('Bip01_', '')] = o; });

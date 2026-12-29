@@ -432,9 +432,9 @@ export class Character {
       lean: 0.12 + br + (this.dealer ? 0.04 * Math.sin(t * 0.31 + 1) : 0),
       headPitch: (this.isSelf ? 0.42 : this.dealer ? 0.04 : 0.18) + this.look.pitch + (at ? (at.pitch - (this.dealer ? 0.04 : 0.18)) * aw : 0), // 딜러는 쉴 때 고개를 덜 숙여 얼굴이 보이게
       // 딜러는 가만히 굳어 있지 않게 천천히 테이블을 둘러보고 몸무게를 옮김
-      headYaw: this.look.yaw + (this.baseYaw || 0) + (this.dealer ? dSway + (at ? at.yaw * aw : 0) : this.isSelf ? 0 : 0.14 * Math.sin(t * 0.17 + this.seed)),
+      headYaw: this.look.yaw + (this.baseYaw || 0) + (this.dealer ? dSway + (at ? at.yaw * aw : 0) : this.isSelf ? 0 : 0.14 * Math.sin(t * 0.17 + this.seed) + (this.glance?.hy || 0)),
       headRoll: Math.sin(t * 0.5 + this.seed) * 0.03 + (this.dealer ? (DEALER_MOOD[this.croupierId] || DEALER_MOOD[0]).tilt : 0),
-      eyeYaw: this.gaze.yaw + (at ? at.eyeYaw * aw : 0) + (this.sac?.yaw || 0), eyePitch: this.gaze.pitch + (this.sac?.pitch || 0),
+      eyeYaw: this.gaze.yaw + (at ? at.eyeYaw * aw : 0) + (this.sac?.yaw || 0) + (this.sac && this.glance ? this.glance.yaw : 0), eyePitch: this.gaze.pitch + (this.sac?.pitch || 0) + (this.sac && this.glance ? this.glance.pitch : 0),
       rH: (DB ? DEAL_REST.r : this.rest.r).clone().add(v3(sway, Math.max(0, Math.sin(t * 0.29 + this.seed)) * 0.012, Math.sin(t * 0.47 + this.seed) * 0.01 - (RB ? 0.02 : 0))),
       lH: (DB ? DEAL_REST.l.clone().lerp(DEAL_REST.l0, nd) : this.rest.l.clone()).add(v3(-sway, Math.max(0, Math.sin(t * 0.31 + this.seed * 1.7)) * 0.012, Math.sin(t * 0.41 + this.seed * 2) * 0.01 - (RB ? 0.02 : 0))),
       rPitch: 0, lPitch: DB ? 0.326 * (1 - nd) : this.dealer ? -0.15 : 0, rRoll: 0, lRoll: DB ? 2.588 * (1 - nd) : this.dealer ? (this.deckRoll ?? 2.6) * (1 - nd) + 0.4 * nd : 0, // 딜러 왼손: 손바닥을 위로 돌려 덱을 받침
@@ -503,7 +503,16 @@ export class Character {
       const os = this.oneShot, E = os && EMOTE[os.name], on = E && os.t > E[1] && os.t < E[2], m = this.emo ||= {}, q = 1 - Math.exp(-dt * 9), o = this.face || {};
       this.pBlink = (this.pBlink ?? 1 + Math.random() * 3) - dt; if (this.pBlink < -0.18) this.pBlink = Math.random() < 0.15 ? 0.12 : 2 + Math.random() * 3.5;
       const e = -this.pBlink, b = e <= 0 ? 0 : e < 0.06 ? Math.sin(Math.PI / 2 * e / 0.06) : Math.cos(Math.PI / 2 * Math.min(1, (e - 0.06) / 0.12)); let any = b;
+      // 평소 얼굴: 사람마다 다른 표정(player-look.js 의 MOOD)에서 몇 초마다 조금씩 바뀜 (예전엔 늘 같은 무표정에 눈을 크게 뜨고 있었음)
+      const M = this.body?.mood, D = this.moodP ||= { s: 0, b: 0, l: 0, p: 0, ts: 0, tb: 0, tl: 0, tp: 0, next: 1 + Math.random() * 5 };
+      if ((D.next -= dt) < 0) { D.next = 3 + Math.random() * 6; D.ts = (Math.random() * 2 - 1) * 0.16; D.tb = (Math.random() * 2 - 1) * 0.16; D.tl = (Math.random() * 2 - 1) * 0.05; D.tp = Math.random() < 0.3 ? 0.16 : 0; }
+      const qm = 1 - Math.exp(-dt * 1.6); D.s += (D.ts - D.s) * qm; D.b += (D.tb - D.b) * qm; D.l += (D.tl - D.l) * qm; D.p += (D.tp - D.p) * qm;
       for (const key of FACE_KEYS) { m[key] = (m[key] || 0) + (((on && E[0][key]) || 0) - (m[key] || 0)) * q; if (Math.abs(m[key]) < 0.002) m[key] = 0; o[key] = m[key]; any += Math.abs(m[key]); }
+      if (M) {
+        const calm = 1 - Math.min(1, Math.abs(m.smile || 0) + Math.abs(m.frown || 0) + (m.jaw || 0) + (m.pucker || 0)); // 몸짓 표정이 나올 때는 그 표정이 먼저
+        o.smile = (o.smile || 0) + Math.max(0, M.smile + D.s) * calm; o.brow = (o.brow || 0) + (M.brow + D.b) * calm; o.pucker = (o.pucker || 0) + D.p * calm; o.lop = M.lop * calm;
+        const lid = Math.max(0, M.lid + D.l); o.blinkL = Math.max(o.blinkL || 0, lid); o.blinkR = Math.max(o.blinkR || 0, lid * 0.9); any = 1;
+      }
       o.blinkL = Math.max(o.blinkL || 0, b); o.blinkR = Math.max(o.blinkR || 0, b);
       this.face = any > 0 ? o : null; return;
     }
@@ -526,6 +535,18 @@ export class Character {
     }
     const k = 1 - Math.exp(-dt * 45); // 도약은 빠르게
     S.yaw += (S.ty - S.yaw) * k; S.pitch += (S.tp - S.pitch) * k;
+    if (this.dealer || this.isSelf) return;
+    // 플레이어: 몇 초마다 옆 사람·딜러·테이블을 힐끗 봄. 눈이 먼저 가고 고개가 조금 따라감. 본인이 카메라를 돌려 다른 곳을 보고 있으면 안 함
+    const G = this.glance ||= { next: 2 + Math.random() * 5, hold: 0, ty: 0, tp: 0, yaw: 0, pitch: 0, hy: 0, hp: 0 };
+    if (G.hold > 0) { if ((G.hold -= dt) <= 0) { G.ty = G.tp = 0; G.next = 2.5 + Math.random() * 6; } }
+    else if ((G.next -= dt) <= 0) {
+      const side = Math.random() < 0.5 ? -1 : 1, down = Math.random() < 0.35;
+      G.ty = down ? side * 0.08 * Math.random() : side * (0.22 + 0.38 * Math.random()); G.tp = down ? 0.16 + 0.08 * Math.random() : -0.02 + 0.05 * Math.random(); G.hold = 0.8 + Math.random() * 1.8;
+      if (Math.random() < 0.4 && (this.pBlink ?? 9) > 0.3) this.pBlink = 0;
+    }
+    const on = Math.abs(this.look.yaw) < 0.2 ? 1 : 0, ke = 1 - Math.exp(-dt * 16), kh = 1 - Math.exp(-dt * 3.2);
+    G.hy += (G.ty * 0.62 * on - G.hy) * kh; G.hp += (G.tp * 0.45 * on - G.hp) * kh;
+    G.yaw += (Math.max(-0.34, Math.min(0.34, G.ty * on - G.hy)) - G.yaw) * ke; G.pitch += (G.tp * on - G.hp - G.pitch) * ke;
   }
 
   // 도형 얼굴(화질 낮음): 입꼬리·입 벌림·오므림·눈썹

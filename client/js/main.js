@@ -1108,7 +1108,15 @@ function placeGest() {
   let y = tall ? H * 0.55 : H * 0.42;
   if (b && tall) y = b.right > innerWidth - 60 ? b.bottom + 12 : Math.max(b.top, H * 0.3);
   y = Math.round(Math.max(tall ? 190 : 60, Math.min(y, H - (tall ? 330 : 190))));
-  gb.style.top = y + 'px'; gs.style.setProperty('top', y + 'px', 'important');
+  gb.style.top = y + 'px';
+  // 펼친 칸이 보드 카드를 덮으면 카드 아래로, 아래가 좁으면 카드 위로 (맨 끝 자리에서는 버튼이 카드 옆에 있음)
+  const w = gs.offsetWidth || 214, h = gs.offsetHeight || 110, x1 = innerWidth - 62;
+  if (b && b.right > x1 - w - 6 && b.left < x1 + 6 && y < b.bottom + 6 && y + h > b.top - 6) {
+    const tops = ['#chatMiniForm', '#actionPanel', '#peekBtn'].map(q => $(q)).filter(e => e && e.offsetParent).map(e => e.getBoundingClientRect()).filter(r => r.height > 1).map(r => r.top);
+    const floor = Math.min(H, ...tops) - 8, below = b.bottom + 12, above = b.top - 12 - h, tt = $('#turnTxt').getBoundingClientRect();
+    if (below + h <= floor) y = Math.round(below); else if (above >= Math.max(tt.bottom, 0) + 6) y = Math.round(above);
+  }
+  gs.style.setProperty('top', y + 'px', 'important');
 }
 function openGest(on) { $('#gestures').classList.toggle('open', on); $('#gestBtn').classList.toggle('open', on); }
 function cardsOnTable() { return !!state && state.stage === 'showdown' && !world.cardsCollected; }
