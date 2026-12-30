@@ -138,19 +138,20 @@ const HOST = process.env.HOST || undefined; // 예: 127.0.0.1 (터널로만 내�
 const TS = process.env.HN_TEST === '1' ? Math.min(1, Math.max(0.02, +process.env.HN_TIME_SCALE || 1)) : 1;
 const T = ms => Math.round(ms * TS);
 const TURN_MS = +process.env.TURN_MS || 30000;
-const NEXT_HAND_MS = T(9000); // 쇼다운으로 끝난 판: 결과·팟 전달·카드 수거까지
-const NEXT_FOLD_MS = T(7000);
+const NEXT_HAND_MS = T(7400); // 쇼다운으로 끝난 판: 결과·팟 전달·카드 수거까지
+const NEXT_FOLD_MS = T(7300);
 const OPEN_ROOMS = process.env.HN_OPEN === '1'; // 테스트용: 입장 허가 생략 (봇 자동 테스트)  // 다 폴드해서 끝난 판
 if (OPEN_ROOMS) console.warn('주의: HN_OPEN=1 이라 방장 허락 없이 누구나 입장해요. 테스트할 때만 쓰세요');
-const HOLD_MS = T(1600);    // 마지막 베팅 칩이 앞에 놓이는 걸 보여주는 시간
+const HOLD_MS = T(1300);    // 마지막 베팅 칩이 앞에 놓이는 걸 보여주는 시간
 const COLLECT_MS = T(2100); // 딜러가 칩을 팟으로 모으는 연출 시간 (끝난 뒤 다음 카드)
-// 클라이언트 딜링 연출 시간과 맞춤: 버튼 옮기기(1.45초) → 딜러가 덱을 섞음(워시·리플·박스·컷, plan.ms) → 한 장씩 두 바퀴
-const dealMs = (n, plan) => T(plan ? 1800 + plan.ms + n * 2 * 340 + 600 : 1300 + n * 2 * 340 + 600);
+// 클라이언트 딜링 연출 시간과 맞춤 (world.js newHandSequence): 버튼 옮기기(1.15초) → 딜러가 덱을 섞음(plan.ms) → 한 장씩 두 바퀴. 여럿이면 조금 더 빠르게 돌림
+const dealGap = n => (n >= 5 ? 280 : 320);
+const dealMs = (n, plan) => T((plan ? 1450 + plan.ms : 1300) + n * 2 * dealGap(n) + 300);
 const GESTURES = new Set(['peek', 'board', 'shuffle', 'tap', 'think', 'nod', 'shake', 'drink', 'stretch', 'throw', 'beer']);
 const CEREMONIES = new Set(['arms', 'fist', 'clap', 'slap', 'cool', 'rake']);
 const rooms = new Map();
 // 딜러 10명: 방이 생길 때 무작위, 10판마다 교대(앞 딜러와 다른 사람), 방장이 ☰ 메뉴에서 고르면 판 사이에 바뀜
-const CROUPIERS = 10, CROUPIER_HANDS = 10, SWAP_MS = T(8000); // 교대 연출: 앞 딜러가 일어나 나가고 새 딜러가 들어와 앉음 (2.6 + 5.2초)
+const CROUPIERS = 10, CROUPIER_HANDS = 10, SWAP_MS = T(8400); // 교대 연출: 앞 딜러가 카드를 마저 치우고(길어야 0.6초) 일어나 나가고 새 딜러가 들어와 앉음 (2.6 + 5.2초)
 function newCroupier(not) { let id; do { id = 1 + Math.floor(Math.random() * CROUPIERS); } while (id === not && CROUPIERS > 1); return id; }
 
 function code4() {
@@ -184,6 +185,7 @@ function publicState(room, forSeat) {
     allinShow: !!room.allinShow,
     pauseAfterHand: !!room.pauseAfterHand,
     rebuyLeft: room.bust ? Math.max(0, room.bust.until - Date.now()) : 0,
+    rebuyIn: room.bust ? Math.max(0, room.bust.askAt - Date.now()) : 0, // 결과와 팟 전달(역전 응징)을 다 본 뒤에 리바인 창을 띄움
     bustSeats: room.bust ? [...room.bust.seats] : [],
     readyIn: Math.max(0, (room.readyAt || 0) - Date.now()),
     currentBet: g.currentBet,
@@ -410,7 +412,7 @@ function handleStatus(room, status) {
       room.timerKind = 'street';
       room.streetTimer = setTimeout(() => {
         const st = g.nextStreet();
-        room.readyAt = Date.now() + T(g.stage === 'flop' ? 3400 : g.stage === 'showdown' ? 0 : 2000);
+        room.readyAt = Date.now() + T(g.stage === 'flop' ? 3200 : g.stage === 'showdown' ? 0 : 1850);
         io.to(room.code).emit('street', { stage: g.stage, board: g.board });
         handleStatus(room, st);
       }, wait);
@@ -474,11 +476,12 @@ function endHand(room) {
     const winners = new Set((g.results?.pots || []).flatMap(p => p.winners)).size;
     // (클라이언트: 팟 전달이 0.8+1.6×(승자-1)+2.9초에 끝나고 5.6초 전엔 수거를 시작하지 않음 → 승자 3명부터 늦어짐)
     const nextMs = (reveal ? NEXT_HAND_MS : NEXT_FOLD_MS) + T(Math.max(0, winners * 1600 - 3500)) + (g.results?.badbeat ? BADBEAT_MS : 0); // 응징 연출 시간만큼 늦춤
-    // 칩을 다 잃은 사람: 15초 동안 리바인 결정 대기
+    // 칩을 다 잃은 사람: 결과를 다 본 뒤 12초 동안 리바인 결정 대기
+    const askIn = T(reveal ? 4600 : 4000) + (g.results?.badbeat ? BADBEAT_MS : 0);
     const busted = room.tourney ? [] : g.players.filter(p => p.inHand && p.chips === 0).map(p => p.seat); // 토너먼트는 리바인 없음
-    room.bust = busted.length ? { seats: new Set(busted), until: now + REBUY_MS } : null;
+    room.bust = busted.length ? { seats: new Set(busted), askAt: now + askIn, until: now + askIn + REBUY_MS } : null;
     room.nextAtNormal = now + nextMs; // 리바인 결정이 빨리 끝나도 결과·팟 전달·카드 수거 연출은 다 보여 줌
-    room.nextAt = now + Math.max(nextMs, busted.length ? REBUY_MS : 0);
+    room.nextAt = now + Math.max(nextMs, busted.length ? askIn + REBUY_MS : 0);
     // 토너먼트: 마지막 핸드가 끝나는 즉시 우승 확정 (예전엔 다음 핸드 시작 시점(14.5초 뒤)에야 확인)
     const alive = g.players.filter(p => p.chips > 0);
     if (room.tourney && room.tourney.started && alive.length === 1 && room.tourney.winner == null) {
@@ -494,7 +497,7 @@ function endHand(room) {
   }
 }
 
-const REBUY_MS = T(15000);
+const REBUY_MS = T(12000);
 // 토너먼트: 지정한 시간(분)마다 블라인드 100/200 → 200/400 → … → 1000/2000(최대). 일시정지 시간은 빼고 계산
 const T_MAX_LV = 9;
 function tElapsed(room) { const t = room.tourney; return t ? t.elapsed + (t.since ? Date.now() - t.since : 0) : 0; }
@@ -549,6 +552,7 @@ function startHand(room) {
     room.nextTimer = setTimeout(() => startHand(room), SWAP_MS);
     return;
   }
+  g.fullShuffle = !cr || cr.hands === 0; // 새 딜러의 첫 판만 섞는 순서를 다 보여 줌
   const st = g.startHand();
   if (st && room.croupier) room.croupier.hands++;
   if (!st) {
@@ -1114,7 +1118,7 @@ io.on('connection', socket => {
         if (!cand) return;
         r.hostToken = cand.token; r.approved.add(ht);
         const nm = cand.seat >= 0 && g.seats[cand.seat] ? g.seats[cand.seat].name : '관전자';
-        io.to(r.code).emit('notice', `방장이 나가서 ${nm}님이 방장이 됐어요`);
+        for (const [sid, c] of r.sockets) io.to(sid).emit('notice', c.token === cand.token ? '방장이 나가서 이제 내가 방장이에요. 게임 시작·일시정지·초대는 화면 가운데 버튼과 ☰ 메뉴에 있어요' : `방장이 나가서 ${nm}님이 방장이 됐어요`);
         broadcast(r); sendReqs(r);
       }, T(15000));
     }

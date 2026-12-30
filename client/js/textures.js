@@ -216,24 +216,29 @@ export function labelCanvas() { return canvas(512, 192); }
 
 export function drawLabel(g, { name, action, active, progress, color, away }) {
   g.clearRect(0, 0, 512, 192);
-  g.fillStyle = active ? 'rgba(40,30,10,0.85)' : 'rgba(10,10,14,0.65)';
-  roundRect(g, 76, 20, 360, 72, 30); g.fill();
-  g.strokeStyle = active ? '#ffcc55' : 'rgba(255,255,255,0.15)'; g.lineWidth = active ? 5 : 2;
-  roundRect(g, 76, 20, 360, 72, 30); g.stroke();
-  g.fillStyle = color || '#fff'; g.beginPath(); g.arc(112, 56, 12, 0, Math.PI * 2); g.fill();
-  g.fillStyle = away ? '#888' : '#fff'; g.font = 'bold 38px "Noto Sans KR", sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle';
-  g.fillText(name + (away ? ' (자리 비움)' : ''), 136, 57, 280);
+  // 이름 길이에 맞춘 판 (예전엔 늘 같은 너비라 짧은 이름은 빈 칸이 크고 글자는 작았음)
+  const nm = name + (away ? ' (비움)' : ''); g.font = 'bold 46px "Noto Sans KR", sans-serif'; g.textBaseline = 'middle';
+  const tw = Math.min(400, g.measureText(nm).width), W = tw + 78, x0 = 256 - W / 2;
+  g.fillStyle = active ? 'rgba(40,30,10,0.88)' : 'rgba(10,10,14,0.72)';
+  roundRect(g, x0, 14, W, 80, 34); g.fill();
+  g.strokeStyle = active ? '#ffcc55' : 'rgba(255,255,255,0.18)'; g.lineWidth = active ? 6 : 2;
+  roundRect(g, x0, 14, W, 80, 34); g.stroke();
+  g.fillStyle = color || '#fff'; g.beginPath(); g.arc(x0 + 32, 54, 12, 0, Math.PI * 2); g.fill();
+  g.fillStyle = away ? '#999' : '#fff'; g.textAlign = 'left';
+  g.fillText(nm, x0 + 54, 56, 400);
   if (active && progress != null) {
-    g.fillStyle = 'rgba(255,255,255,0.15)'; g.fillRect(100, 84, 312, 6);
-    g.fillStyle = progress < 0.25 ? '#ff5a4a' : '#ffcc55'; g.fillRect(100, 84, 312 * progress, 6);
+    g.fillStyle = 'rgba(255,255,255,0.15)'; g.fillRect(x0 + 28, 84, W - 56, 6);
+    g.fillStyle = progress < 0.25 ? '#ff5a4a' : '#ffcc55'; g.fillRect(x0 + 28, 84, (W - 56) * progress, 6);
   }
+  let wide = W;
   if (action) {
-    g.font = 'bold 34px "Noto Sans KR", sans-serif';
-    const w = Math.min(380, g.measureText(action).width + 44);
+    g.font = 'bold 40px "Noto Sans KR", sans-serif';
+    const w = Math.min(420, g.measureText(action).width + 44); wide = Math.max(W, w);
     g.fillStyle = action.startsWith('폴드') ? 'rgba(90,90,90,0.92)' : action.startsWith('올인') ? 'rgba(200,40,40,0.95)' : 'rgba(230,180,60,0.95)';
-    roundRect(g, 256 - w / 2, 110, w, 56, 28); g.fill();
-    g.fillStyle = '#111'; g.textAlign = 'center'; g.fillText(action, 256, 139, 360);
+    roundRect(g, 256 - w / 2, 110, w, 62, 31); g.fill();
+    g.fillStyle = '#111'; g.textAlign = 'center'; g.fillText(action, 256, 142, 390);
   }
+  return wide / 512; // 실제로 그린 너비 비율
 }
 
 export function stadiumFelt(A, R) {

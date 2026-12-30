@@ -11,8 +11,10 @@ const MAX_SEATS = 9;
 // (완전 무작위 덱에 어떤 무작위 순열을 더해도 결과는 여전히 완전 무작위)
 // 덱 배열은 [0]이 맨 아래, 끝이 맨 위 (pop 으로 위에서 한 장씩 돌림)
 // 단계마다 화면 연출 시간(ms): 서버가 판 시작 대기 시간을 이걸로 계산하고, 화면은 이 시간대로 딜러 동작을 보여 줌
-const SHUFFLE_MS = { down: 200, wash: 900, riffle: 650, box: 150, boxPacket: 130, cut: 500, up: 250 };
+const SHUFFLE_MS = { down: 200, wash: 900, riffle: 650, box: 150, boxPacket: 130, cut: 500, up: 560 };
 const SHUFFLE_ORDER = ['wash', 'riffle', 'riffle', 'box', 'riffle', 'cut'];
+// 딜러가 앉아 처음 섞을 때만 위 순서를 다 보여 주고, 그다음 판부터는 짧게 (판마다 5초 가까이 섞는 걸 기다려야 했음)
+const SHUFFLE_SHORT = ['riffle', 'box', 'riffle', 'cut'];
 
 function orderedDeck() {
   const d = [];
@@ -60,14 +62,15 @@ function cut(d) {
   return [...d.slice(n - c), ...d.slice(0, n - c)];
 }
 // 이번 판에 섞는 순서와 화면 시간. 박스 뭉치 수는 실제 딜러처럼 판마다 3~4개
-function shufflePlan() {
+function shufflePlan(full = true) {
   const packets = 3 + crypto.randomInt(2);
   const steps = [{ k: 'down', ms: SHUFFLE_MS.down }];
-  for (const k of SHUFFLE_ORDER) steps.push(k === 'box' ? { k, n: packets, ms: SHUFFLE_MS.box + packets * SHUFFLE_MS.boxPacket } : { k, ms: SHUFFLE_MS[k] });
+  for (const k of full ? SHUFFLE_ORDER : SHUFFLE_SHORT) steps.push(k === 'box' ? { k, n: packets, ms: SHUFFLE_MS.box + packets * SHUFFLE_MS.boxPacket } : { k, ms: SHUFFLE_MS[k] });
   steps.push({ k: 'up', ms: SHUFFLE_MS.up });
   return { steps, ms: steps.reduce((a, s) => a + s.ms, 0) };
 }
 function shuffleDeck(d, plan) {
+  if (!plan.steps.some(s => s.k === 'wash')) d = wash(d); // 짧은 순서로 보여 주는 판도 카드는 늘 완전 무작위로 섞음 (화면에서만 생략)
   for (const s of plan.steps) {
     if (s.k === 'wash') d = wash(d);
     else if (s.k === 'riffle') d = riffle(d);
@@ -192,7 +195,7 @@ class Game {
       p.inHand = eligible.includes(p);
     }
     this.handNo++;
-    this.shufflePlan = shufflePlan(); // 화면에 보여 줄 섞는 순서 (워시 → 리플 2번 → 박스 → 리플 → 컷)
+    this.shufflePlan = shufflePlan(this.fullShuffle !== false); // 화면에 보여 줄 섞는 순서 (워시 → 리플 2번 → 박스 → 리플 → 컷)
     this.deck = newDeck(this.shufflePlan);
     this.board = [];
     this.pot = 0;
@@ -391,4 +394,4 @@ class Game {
   }
 }
 
-module.exports = { Game, eval5, best7, handName, cmp, MAX_SEATS, shuffle: { orderedDeck, wash, riffle, box, cut, shufflePlan, shuffleDeck, newDeck, SHUFFLE_MS, SHUFFLE_ORDER } };
+module.exports = { Game, eval5, best7, handName, cmp, MAX_SEATS, shuffle: { orderedDeck, wash, riffle, box, cut, shufflePlan, shuffleDeck, newDeck, SHUFFLE_MS, SHUFFLE_ORDER, SHUFFLE_SHORT } };

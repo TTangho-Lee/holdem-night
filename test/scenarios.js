@@ -134,6 +134,7 @@ const none = () => null;
       console.log('탈락·리바인');
       await until(() => a.st.bustSeats.includes(2));
       ok(a.st.rebuyLeft > 0, '탈락한 사람에게 리바인 결정 시간');
+      ok(a.st.rebuyIn > 0 && a.st.rebuyIn < a.st.rebuyLeft, '리바인 창은 결과와 역전 응징 장면을 본 뒤에 (rebuyIn)');
       a.emit('rebuy', { chips: 5000 });
       await until(() => a.st.seats[2].chips === 5000);
       ok(a.st.seats[2].chips === 5000 && a.st.bustSeats.length === 0, '리바인 5000, 탈락 목록에서 빠짐');

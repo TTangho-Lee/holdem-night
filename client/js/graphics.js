@@ -7,6 +7,8 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
+// 니스 칠한 레일 등에 램프가 거울처럼 비치는 한 점은 밝기가 500을 넘기도 해서, 카메라가 조금 흔들릴 때마다 빛번짐이 크게 터져 하얗게 번쩍였음 → 조명을 받는 재질의 밝기에 상한을 둠 (화면에서는 어차피 흰색, 네온·램프처럼 스스로 빛나는 것은 그대로)
+THREE.ShaderChunk.opaque_fragment = '#ifdef STANDARD\n outgoingLight = min(outgoingLight, vec3(6.0));\n#endif\n' + THREE.ShaderChunk.opaque_fragment;
 export const FX_TIERS = ['full', 'lite', 'plain'];
 const isMobile = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
 

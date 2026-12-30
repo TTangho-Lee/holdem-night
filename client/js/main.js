@@ -4,7 +4,7 @@ import { Calm } from './calm.js';
 import { asset } from './assets.js';
 import { sfx, unlockAudio } from './sound.js';
 import { PLAYER_AVATARS, avatarsEnabled, QUALITY } from './avatar.js';
-import { handLabel, cardChip } from './handeval.js';
+import { showdownLabels, cardChip } from './handeval.js';
 import { connect, inviteUrl, roomFromLocation, goToRoom, showRoom, showLobby, lobbyUrl, isLoopbackPage, SERVER_ORIGIN, REMOTE } from './net.js';
 import { PROTOCOL, APP_VERSION } from './version.js';
 import { parseInvite, makeInviteLink, serverLabel, resolveHome, resolveAppLink, resolveBuiltinHome, fixedRoomLink, PAGES_HOME } from './invite.js';
@@ -291,6 +291,8 @@ function showOtherServer(r) {
 $('#knockApp').onclick = () => { if (appLink) openInApp(appLink); };
 if (otherServer) showOtherServer(otherServer);
 // 허가제 입장
+// 요청을 보낸 뒤: 버튼 글자와 색을 바꿔 보낸 것이 보이게 (예전엔 '입장 요청 보내기'가 그대로라 안 보낸 것처럼 보였음)
+function knockWait(on) { $('#knockGo').disabled = on; $('#knockGo').textContent = on ? '✓ 요청 보냄 · 방장을 기다리는 중' : '입장 요청 보내기'; if (on) $('#knockSub').textContent = '방장이 허락하면 저절로 들어가요. 이 화면을 켜 두세요'; }
 let knockedName = null; // 입장 요청을 이미 보냈으면 재연결(앱 전환 등) 때 자동으로 다시 보냄
 let inPending = false;  // 서버가 입장 요청을 받을 준비가 됨 (needKnock 받음)
 socket.on('needKnock', () => {
@@ -298,11 +300,11 @@ socket.on('needKnock', () => {
   $('#lobby').classList.add('hidden');
   // 승인 대기 중에 새로고침해도 요청을 다시 보냄 (예전엔 방장 목록에서 사라지고 이름 입력부터 다시)
   if (!knockedName) { try { const k = sessionStorage.getItem('hn_knock') || ''; if (roomCode && k.startsWith(roomCode + ':')) knockedName = k.slice(roomCode.length + 1); } catch (e) {} }
-  if (knockedName) { $('#knockNameL').classList.add('hidden'); $('#knockGo').disabled = true; $('#knockSub').textContent = '방장 승인을 기다리는 중…'; }
+  if (knockedName) { $('#knockNameL').classList.add('hidden'); knockWait(true); }
   if (knockedName) { $('#knockModal').classList.remove('hidden'); socket.emit('knock', { code: roomCode, name: knockedName }); return; }
   $('#knockModal').classList.remove('hidden');
   $('#knockName').value = localStorage.getItem('hn_name') || '';
-  $('#knockSub').textContent = '방장이 허락하면 들어갈 수 있어요'; $('#knockGo').disabled = false; $('#knockNameL').classList.remove('hidden');
+  knockWait(false); $('#knockSub').textContent = '방장이 허락하면 들어갈 수 있어요'; $('#knockNameL').classList.remove('hidden');
 });
 $('#knockGo').onclick = () => {
   if (otherServer) { if (!REMOTE) location.href = makeInviteLink(otherServer.server, otherServer.room, otherServer.token); return; }
@@ -313,8 +315,7 @@ $('#knockGo').onclick = () => {
   // 확인 화면에서 누른 경우: 이제 초대 토큰으로 입장 → 서버가 needKnock 을 보내면 위에서 이름과 함께 요청
   if (!inPending) { ss.set('hn_ok:' + roomCode, '1'); socket.emit('watch', { code: roomCode, token, inv: invOf(roomCode) }); }
   else socket.emit('knock', { code: roomCode, name: n });
-  $('#knockGo').disabled = true; $('#knockNameL').classList.add('hidden'); $('#knockApp').classList.add('hidden'); // 이 브라우저로 요청했으니 앱으로 또 가지 않게
-  $('#knockSub').textContent = '방장 승인을 기다리는 중…';
+  knockWait(true); $('#knockNameL').classList.add('hidden'); $('#knockApp').classList.add('hidden'); // 이 브라우저로 요청했으니 앱으로 또 가지 않게
 };
 $('#knockName').addEventListener('keydown', e => { if (e.key === 'Enter') $('#knockGo').click(); });
 // 거절: 남은 초를 세다가 0이 되면 다시 요청할 수 있게 (예전엔 '60초 뒤' 글자가 멈춰 있고 버튼이 계속 잠겨 새로고침해야 했음.
@@ -324,7 +325,7 @@ socket.on('denied', d => {
   knockedName = null; inPending = false; clearInterval(deniedTimer);
   try { sessionStorage.removeItem('hn_knock'); } catch (e) {}
   $('#lobby').classList.add('hidden'); $('#knockModal').classList.remove('hidden'); $('#knockNameL').classList.add('hidden');
-  $('#knockGo').disabled = true;
+  knockWait(false); $('#knockGo').disabled = true;
   let left = d && d.wait ? d.wait : 0;
   const kicked = !!(d && d.kicked);
   const show = () => { $('#knockSub').textContent = kicked ? (left > 0 ? `방장이 이 방에서 내보냈어요. ${left >= 60 ? Math.ceil(left / 60) + '분' : left + '초'} 뒤에 다시 요청할 수 있어요` : '방장이 이 방에서 내보냈어요') : left > 0 ? `방장이 입장을 거절했어요. ${left}초 뒤에 다시 요청할 수 있어요` : '방장이 입장을 거절했어요'; };
@@ -389,25 +390,30 @@ socket.on('settlement', ({ rows, live }) => {
   $('#settleModal').classList.remove('hidden');
 });
 // ---------- 리바인 ----------
-let rebuyDeclinedHand = -1;
+let rebuyDeclinedHand = -1, rebuyOpen = false, rebuyAt = 0; // rebuyAt: 결과와 팟 전달을 다 본 뒤 (서버가 알려 줌)
 function updateRebuy() {
   const st = state, me = st?.seats[mySeat];
   const live = ['preflop', 'flop', 'turn', 'river'].includes(st?.stage);
   const show = me && me.chips === 0 && !st.tourney && !(me.inHand && !me.folded && live); // 토너먼트는 리바인 없음
-  $('#rebuyBox').classList.toggle('hidden', !show);
+  // 결정할 시간이면 창을, 아니면 아래 줄에 '리바인' 버튼만 (예전엔 '이번엔 안 함' 뒤에도 작은 창이 계속 떠 있었음)
+  const mine = st.rebuyLeft > 0 && st.bustSeats.includes(mySeat) && rebuyDeclinedHand !== st.handNo, urgent = mine && Date.now() >= rebuyAt;
+  if (!show) rebuyOpen = false;
+  $('#rebuyBox').classList.toggle('hidden', !show || !(urgent || rebuyOpen));
+  $('#rebuyBtn').classList.toggle('hidden', !show || mine || rebuyOpen);
+  $('#rebuyNo').textContent = urgent ? '이번엔 안 함' : '닫기';
   if (!show) return;
-  const urgent = st.rebuyLeft > 0 && st.bustSeats.includes(mySeat) && rebuyDeclinedHand !== st.handNo;
-  $('#rebuyBox').classList.toggle('mini', !urgent);
   if (!$('#rebuyAmt').value) $('#rebuyAmt').value = st.startChips;
   $('#rebuyAmt').min = st.bb * 10;
 }
 setInterval(() => {
+  if (state && state.rebuyLeft > 0 && $('#rebuyBox').classList.contains('hidden') && !rebuyShown && Date.now() >= rebuyAt) { rebuyShown = true; updateHud(); }
   if (!state || $('#rebuyBox').classList.contains('hidden')) return;
   const left = state.rebuyLeft ? Math.max(0, Math.ceil((state.rebuyLeft - (Date.now() - stateAt)) / 1000)) : 0;
   $('#rebuyTimer').textContent = left > 0 ? `${left}초 안에 결정하지 않으면 이번 판은 관전` : '리바인하면 다음 판부터 참여해요';
 }, 250);
 $('#rebuyGo').onclick = () => socket.emit('rebuy', { chips: +$('#rebuyAmt').value });
-$('#rebuyNo').onclick = () => { rebuyDeclinedHand = state.handNo; socket.emit('rebuy', { decline: true }); updateRebuy(); };
+let rebuyShown = false;
+$('#rebuyNo').onclick = () => { if (rebuyOpen && !(state.rebuyLeft > 0 && state.bustSeats.includes(mySeat))) { rebuyOpen = false; updateRebuy(); return; } rebuyOpen = false; rebuyDeclinedHand = state.handNo; socket.emit('rebuy', { decline: true }); updateRebuy(); };
 // 리바인 알림은 잠깐 모아서 한 줄로 (예전: 여럿이 리바인하면 쇼다운 결과 밑으로 3~4줄이 쌓여 화면 가운데를 가림)
 let rbBuf = [], rbT = null;
 socket.on('rebought', ({ seat, chips }) => {
@@ -421,8 +427,9 @@ socket.on('paused', ({ on }) => toast(on ? '방장이 일시정지했어요' : '
   if (spec) seatEls.forEach((b, i) => {
     const p = state.seats[i], q = world.seatScreen(i);
     b.style.left = q.x * 100 + '%'; b.style.top = q.y * 100 + '%';
-    b.className = 'seat ' + (p ? 'taken' : 'empty');
-    b.textContent = p ? `${i + 1} · ${p.name}` : `${i + 1}번 앉기`;
+    const act = p && (p.sitOut || !p.connected ? '자리비움' : p.handName || p.lastAction || '');
+    b.className = 'seat ' + (p ? 'taken' : 'empty') + (state.stage !== 'waiting' ? ' live' : '') + (p && state.toAct === i ? ' turn' : '');
+    const txt = p ? `${i + 1} · ${p.name}${act ? ` · ${act}` : ''}` : `${i + 1}번 앉기`; if (b.textContent !== txt) b.textContent = txt; // 관전 화면은 이름과 행동을 여기 한 곳에만 (예전엔 3D 이름표와 두 개씩 겹침)
   });
   requestAnimationFrame(seatLoop);
 })();
@@ -434,6 +441,7 @@ socket.on('state', st => {
   state = st; mySeat = st.you; stateAt = Date.now();
   readyAt = st.readyIn > 0 ? Date.now() + st.readyIn : 0;
   readyAbs = Date.now() + (st.readyIn || 0);
+  rebuyAt = Date.now() + (st.rebuyIn || 0); if (!(st.rebuyLeft > 0) || st.rebuyIn > 0) rebuyShown = false;
   tourEnd = st.tourney && st.tourney.running && st.tourney.nextIn != null ? Date.now() + st.tourney.nextIn : null;
   world.applyState(st);
   if (prev?.croupier && st.croupier && prev.croupier.id !== st.croupier.id && prev.code === st.code) toast(`딜러 교대: ${st.croupier.id}번 ${DEALER_NAMES[st.croupier.id - 1] || ''}`);
@@ -446,7 +454,11 @@ socket.on('state', st => {
     if (!$('#histPanel').classList.contains('hidden') && state?.toAct === mySeat) { $('#histClose').click(); toast('내 차례예요', true); }
   }, st.readyIn || 0);
   // 판·라운드가 바뀌면 지난 라운드에 열어 둔 레이즈 창·폴드 확인·예약은 모두 닫음 (남은 입력이 다음 라운드에 쓰이지 않게)
-  if (newHand || prev.stage !== st.stage) { resetRaise(); $('#foldAsk').classList.add('hidden'); setPre(null); }
+  if (newHand || prev.stage !== st.stage) {
+    const me = st.seats[mySeat];
+    if (!newHand && PRE.on && me?.inHand && !me.folded && !me.allIn && LIVE_STAGES.includes(st.stage)) toast(`새 카드가 깔려서 '${preName()}' 예약을 풀었어요`, true); // 예전엔 말없이 풀려서 예약한 줄 알고 있다가 시간이 지났음
+    resetRaise(); $('#foldAsk').classList.add('hidden'); setPre(null);
+  }
   updateHud();
 });
 socket.on('deal', () => { pendingDeal = true; });
@@ -461,15 +473,17 @@ socket.on('ceremony', ({ seat, type }) => { if (seat !== mySeat) world.ceremony(
 socket.on('handEnd', res => {
   if (!res || !state) return;
   world.handEnd(res, Object.keys(res.reveal || {}).length > 0 || state.stage === 'showdown' && state.seats.filter(p => p && p.inHand && !p.folded).length > 1);
-  // 사이드팟이 여러 개여도 같은 사람(같은 승자 묶음)은 알림 한 줄로 합침 (예전: '승호 +5,680', '+2,160', '+1,636' 세 줄)
-  const sum = new Map();
+  // 사람마다 딴 돈을 모두 더해 한 줄로 (예전엔 메인팟을 나눠 먹고 사이드팟을 따로 따면 '+18,933', '+400', '+1,200'처럼 여러 줄로 나뉨)
+  const per = new Map();
   for (const p of res.pots) {
     if (p.returned && res.pots.length > 1) continue; // 콜 안 된 베팅이 돌아온 건 승리 알림 안 함
-    const names = p.winners.map(w => state.seats[w]?.name).join(', ');
-    const e = sum.get(names) || { amt: 0, n: p.winners.length, hand: p.hand }; e.amt += p.amount; sum.set(names, e);
+    p.winners.forEach(w => { const e = per.get(w) || { amt: 0, hand: p.hand }; e.amt += Math.floor(p.amount / p.winners.length); per.set(w, e); });
   }
+  // 이긴 이유: 공개한 사람은 '원 페어 (A) · K 키커'까지
+  const lab = showLabels(state, state.board.length), sum = new Map();
+  for (const [w, e] of per) { const L = lab[w], h = L ? L.label + (L.kick ? ` · ${L.kick}` : '') : e.hand || '', k = e.amt + '|' + h, g = sum.get(k) || { names: [], amt: e.amt, h }; g.names.push(state.seats[w]?.name); sum.set(k, g); }
   // 나눠 먹으면 한 사람 몫으로 ('봇1, 봇2 각 +1,005'; 예전엔 전체 팟 금액이 떠서 각자 그만큼 받은 것처럼 보였음)
-  for (const [names, e] of sum) toast(`${names} ${e.n > 1 ? '각 ' : ''}+${Math.floor(e.amt / e.n).toLocaleString()}${e.hand ? ` (${e.hand})` : ''}`, true);
+  for (const g of sum.values()) toast(`${g.names.join(', ')} ${g.names.length > 1 ? '각 ' : ''}+${g.amt.toLocaleString()}${g.h ? ` ${g.h}` : ''}`, true);
   if (res.pots.some(p => !(p.returned && res.pots.length > 1) && p.winners.includes(mySeat))) {
     sfx.win();
     cerWinHand = state.handNo; updateAfterHand(); // 이기면 세리머니 버튼이 뜸
@@ -845,9 +859,9 @@ $('#glowBtn').onclick = () => { turnFlash = !turnFlash; lsStore.set('hn_glow', t
 applyGlow();
 $('#startBtn').onclick = () => socket.emit('start');
 $('#inviteBtn').onclick = openInvite;
-$('#rebuyBtn').onclick = () => socket.emit('rebuy');
+$('#rebuyBtn').onclick = () => { rebuyOpen = true; updateRebuy(); };
 
-let readyAbs = 0;
+let readyAbs = 0, specAt = 0;
 // 느린 기기: 서버 기준 딜링 시간이 지나도 내 카드·보드 카드가 아직 날아가는 중이면 버튼을 조금 더 늦게 (최대 12초) — 카드보다 버튼이 먼저 뜨던 것
 const cardsOk = () => world.cardsSettled() || Date.now() > readyAbs + 12000;
 const PRE = new PreAction(); // 예약 액션: 누른 그 판·그 라운드에서만 (preact.js)
@@ -875,7 +889,7 @@ function updateHud() {
   // 누구 차례인지
   const ta = st.toAct >= 0 ? st.seats[st.toAct] : null;
   let turnTxt = !ta || Date.now() < readyAt ? '' : st.toAct === mySeat ? '내 차례' : `${ta.name} 차례`;
-  if (st.bustSeats?.length && st.rebuyLeft > 0) {
+  if (st.bustSeats?.length && st.rebuyLeft > 0 && Date.now() >= rebuyAt) {
     const others = st.bustSeats.filter(s => s !== mySeat).map(s => st.seats[s]?.name);
     turnTxt = st.bustSeats.includes(mySeat) && rebuyDeclinedHand !== st.handNo ? '리바인할지 정해 주세요' : others.length ? `${others.join(', ')} 리바인 결정 대기 중` : '';
   }
@@ -902,7 +916,9 @@ function updateHud() {
   $('#settleBtn').textContent = st.paused ? '💰 정산' : '💰 정산 (일시정지 후)';
   updateRebuy();
   updPause();
-  $('#specMsg').classList.toggle('hidden', mySeat >= 0);
+  if (mySeat >= 0) specAt = 0; else specAt ||= Date.now();
+  $('#specMsg').classList.toggle('hidden', mySeat >= 0 || (st.stage !== 'waiting' && Date.now() - specAt > 6000)); // 게임을 보고 있을 때는 안내가 테이블을 계속 덮지 않게
+  document.body.classList.toggle('seated', mySeat >= 0);
   // 자리비움 표시
   const meS = st.seats[mySeat];
   $('#backBtn').classList.toggle('hidden', !(meS && meS.sitOut && meS.chips > 0 && !st.tourney?.winner)); // 칩이 없거나(토너먼트 탈락) 토너먼트가 끝났으면 '돌아오기'는 의미 없음 (예전엔 우승 표시 위에 계속 떠 있음)
@@ -929,7 +945,6 @@ function updateHud() {
   $('#waitMsg').textContent = tWin ? `🏆 ${tWin} 우승! 토너먼트가 끝났어요` : `방장이 시작하기를 기다리는 중 (${players.length}명)`;
   if (mySeat < 0 && !tWin) $('#waitMsg').classList.add('hidden');
   updateAfterHand();
-  $('#rebuyBtn').classList.add('hidden');
   const betting = ['preflop', 'flop', 'turn', 'river'].includes(st.stage);
   const inHand = me && me.inHand && !me.folded && !me.allIn && betting;
   $('#actionPanel').classList.toggle('hidden', !inHand);
@@ -947,7 +962,7 @@ function updateHud() {
   const tc = Math.min(c.toCall, me.chips);
   const allinCall = tc >= me.chips && tc > 0;
   // 다른 라운드·다른 판으로 넘어갔거나 '콜 N' 금액이 바뀌었거나 콜이 곧 올인이면(숨긴 '아무거나 콜'로 전 재산 콜 방지) 예약 취소
-  if (PRE.on && !PRE.sync(st, { toCall: tc, allinCall })) setPre(null);
+  if (PRE.on) { const nm = preName(); if (!PRE.sync(st, { toCall: tc, allinCall })) { setPre(null); toast(`금액이 바뀌어서 '${nm}' 예약을 풀었어요`, true); } }
   $('#cofBtn').textContent = '체크 or 폴드';
   $('#preCallBtn').textContent = tc > 0 ? `콜 ${tc.toLocaleString()}${allinCall ? ' 올인' : ''}` : '체크';
   $('#anyCallBtn').classList.toggle('hidden', allinCall);
@@ -1026,6 +1041,7 @@ $('#askCheck').onclick = () => { $('#foldAsk').classList.add('hidden'); stopTogg
 $('#askFold').onclick = () => { $('#foldAsk').classList.add('hidden'); stopToggles(); sendAction({ type: 'fold' }); };
 $('#askCancel').onclick = () => $('#foldAsk').classList.add('hidden');
 $('#callBtn').onclick = () => { stopToggles(); sendAction({ type: 'call' }); };
+const preName = () => ({ cof: '체크 or 폴드', any: '아무거나 콜' }[PRE.on] || (PRE.amt > 0 ? `콜 ${PRE.amt.toLocaleString()}` : '체크'));
 function setPre(p) {
   const c = p && state ? myCtx() : null;
   if (p && c) PRE.set(p, state, Math.min(c.toCall, c.me.chips)); else PRE.clear();
@@ -1466,7 +1482,7 @@ function renderSeatBar(st) {
   const win = new Set((st.results?.pots || []).flatMap(p => p.winners));
   // 족보는 화면에서 이미 뒤집힌 보드 카드까지만으로 계산 (올인 런아웃 때 턴·리버가 뒤집히기 전에 결과가 미리 보이지 않게)
   const up = st.stage === 'showdown' && world.cardsCollected ? st.board.length : Math.min(st.board.length, world.faceUpBoard()); // 카드를 다 걷은 뒤에도 족보는 그대로
-  let nShow = 0;
+  const lab = showLabels(st, up); let nShow = 0;
   for (let k = 1; k <= n; k++) {
     const i = k - 1, p = st.seats[i];
     if (!p) continue;
@@ -1476,17 +1492,27 @@ function renderSeatBar(st) {
     let cards = '';
     if (p.hole && p.shown && p.shown.some(Boolean) && !p.folded) {
       nShow++;
-      const full = p.hole.every((c, k) => c && p.shown[k]);
-      const hn = full && up >= 3 ? handLabel(p.hole, st.board.slice(0, up)) : p.handName && up >= st.board.length ? p.handName : '';
+      const hn = lab[i] ? lab[i].label : p.handName && up >= st.board.length ? p.handName : '', kick = lab[i]?.kick || '';
       const [h1, h2 = ''] = hn.split(/ (?=\()/); // '투 페어 (Q, 7)' → 좁은 폰 칸에서는 앞부분만
-      cards = `<u>${p.hole.map((c, k) => (c && p.shown[k] ? cardChip(c) : '<i class="mc back">?</i>')).join('')}<q>${h1}<s> ${h2}</s></q></u>`;
+      cards = `<u>${p.hole.map((c, k) => (c && p.shown[k] ? cardChip(c) : '<i class="mc back">?</i>')).join('')}<q>${h1}<s> ${h2}</s>${kick ? `<var>${kick}</var>` : ''}</q></u>`; // 같은 족보면 키커까지 (예전엔 A·K와 A·Q가 똑같이 '원 페어 (A)'라 왜 졌는지 알 수 없었음)
     }
     out.push(`<div class="sb${cards ? ' show' : ''}${cards && win.has(i) ? ' win' : ''}${i === mySeat ? ' me' : ''}${dim ? ' dim' : ''}${st.toAct === i ? ' turn' : ''}"><b>${esc(p.name)}${i === mySeat ? ' (나)' : ''}</b><span>${(p.chips).toLocaleString()}${p.bet ? ` · <i>${p.bet.toLocaleString()}</i>` : ''}</span><em>${esc(act)}${p.bet && !/\d/.test(act) ? ` <i>${p.bet.toLocaleString()}</i>` : ''}</em>${cards}</div>`);
   }
   el.innerHTML = out.join('');
   document.body.classList.toggle('showing', nShow > 0);
   const tc = el.querySelector('.sb.turn');
-  requestAnimationFrame(() => placeSeatBar(tc));
+  requestAnimationFrame(() => { fitSeatText(); placeSeatBar(tc); });
+}
+// 공개된 두 장이 다 보이는 사람들의 족보와 키커 (자리 번호 → { label, kick })
+function showLabels(st, up) {
+  const who = st.seats.map((p, i) => (p && p.hole && p.shown && !p.folded && p.hole.every((c, k) => c && p.shown[k]) ? i : -1)).filter(i => i >= 0);
+  if (up < 3) return {};
+  const L = showdownLabels(who.map(i => st.seats[i].hole), st.board.slice(0, up)); return Object.fromEntries(who.map((i, k) => [i, L[k]]));
+}
+// 칸보다 긴 이름·족보는 글자를 줄여 칸 안에 (예전엔 '스트레이트 플러시'가 옆 칸까지 넘어감)
+function fitSeatText() {
+  const L = [...document.querySelectorAll('#seatBar .sb b, #seatBar .sb q')].map(e => { const cs = getComputedStyle(e); return { e, f: parseFloat(cs.fontSize), w: e.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight), s: e.scrollWidth }; });
+  for (const { e, f, w, s } of L) if (w > 8 && s > w + 0.5) e.style.fontSize = Math.max(e.tagName === 'Q' ? 7.5 : 8, f * w / s - 0.1).toFixed(1) + 'px';
 }
 // 가로 화면·PC: 목록을 팟 표시 바로 아래에 두고, 왼쪽 아래 버튼들(구석 채팅창 입력줄 자리 포함)까지만 늘어나게. 넘치면 지금 차례가 보이게 스크롤
 function placeSeatBar(tc) {
@@ -1509,7 +1535,12 @@ function placeSeatBar(tc) {
   if (tc && (tc.offsetTop < el.scrollTop || tc.offsetTop + tc.offsetHeight > el.scrollTop + el.clientHeight)) el.scrollTop = Math.max(0, tc.offsetTop - (el.clientHeight - tc.offsetHeight) / 2);
   placeMini();
 }
-addEventListener('resize', () => placeSeatBar());
+addEventListener('resize', () => { fitSeatText(); placeSeatBar(); });
+// 3D 이름표·행동 글자가 피해야 할 곳: 맨 윗줄 아래부터, 왼쪽 참가자 목록, 오른쪽 동작 버튼 줄 (world.placeOver)
+setInterval(() => {
+  const R = q => { const e = $(q), b = e && e.offsetParent !== null && e.getBoundingClientRect(); return b && b.height > 2 ? b : null; }, tb = R('#topbar'), sb = R('#seatBar'), ti = R('#tableInfo'), g = R('#gestures'), tall = innerWidth <= 640;
+  world.hudSafe = { top: tall ? Math.max(tb?.bottom || 0, sb?.bottom || 0, ti?.bottom || 0) + 4 : (tb?.bottom || 44) + 4, box: !tall && sb ? { top: 0, bottom: sb.bottom + 4, right: sb.right + 6 } : null, right: !phoneUi() && g ? innerWidth - g.left + 6 : 8 };
+}, 300);
 
 // ---------- 채팅 ----------
 // 화면 구석 작은 채팅창: 최근 3줄 + 입력창. 접으면 예전처럼 💬 버튼 + 잠깐 뜨는 말풍선
