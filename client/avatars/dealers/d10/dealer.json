@@ -1,1 +1,1 @@
-{"name": "화이트 티", "look": {"top": "#f4f4f4", "accent": "#5f7fa8", "hair": "#1a1210", "hat": null}}
+{"name": "화이트 티", "look": {"top": "#eeeeee", "accent": "#f4f1ea", "hair": "#1a1210"}, "skirt": null, "hat": null, "real": "real/", "hairPuff": 0.25, "dropFrontCards": true, "sealedMouth": true, "neck": [0.68, 1.05], "eyes": [0.0825, -0.0876]}
