@@ -878,7 +878,7 @@ export class Character {
         // 카드 옆 펠트를 손끝으로 톡톡 두 번 (손목만 까딱, 소리는 0.36·0.56초) → 레일 위로
         const T = os.t, w = ease5(T / 0.3) * (1 - ease5((T - 0.68) / 0.56)), hit = t0 => Math.exp(-(((T - t0) / 0.052) ** 2)), up = 1 - Math.max(hit(0.36), hit(0.56), easeS((T - 0.5) / 0.06) * (1 - easeS((T - 0.62) / 0.1)));
         P.rH.y += 0.03 * Math.sin(Math.PI * seg(T, 0, 0.3));
-        this.touch(P, 'r', 'press', v3(-0.135, TABLE_Y + 0.0100 + 0.042 * up, 0.605 - 0.012 * up), w, { pitch: -0.16 * up });
+        this.touch(P, 'r', 'press', v3(-0.135, TABLE_Y + 0.0100 + 0.042 * up, (os.extra?.z ?? 0.605) - 0.012 * up), w, { pitch: -0.16 * up });
         P.lean += 0.07 * easeIO(seg(T, 0.05, 0.36)) * (1 - easeIO(seg(T, 0.6, 1.2))); if (!this.isSelf) P.headPitch += 0.05 * hit(0.36) + 0.04 * hit(0.56);
         break;
       }
@@ -1185,7 +1185,7 @@ export class Character {
     const F = this.face;
     if (F) { this.eyes[0].scale.y = 1 - 0.9 * F.blinkR; this.eyes[1].scale.y = 1 - 0.9 * F.blinkL; } // eyes[0] 은 -x = 캐릭터 오른쪽
     else for (const e of this.eyes) e.scale.y = bl;
-    if (this.mouth && (F || this.faceDrawn)) this.drawCartoonFace(F);
+    if (!this.body && this.mouth && (F || this.faceDrawn)) this.drawCartoonFace(F); // 도형 얼굴일 때만 (예전엔 실사 몸에서도 숨겨 둔 도형의 벌린 입이 다시 나타나, 잔을 들거나 표정을 켜면 가슴 앞에 검은 점이 떠 있었음)
     // 도형 몸 눈동자: 눈 방향만큼 흰자 위에서 옮김 (yaw +는 고개와 같은 방향 = +x)
     for (const e of this.eyes) { const p = e.userData.pupil; if (p) { p.position.x = Math.sin(C.eyeYaw || 0) * 0.02; p.position.y = -Math.sin(C.eyePitch || 0) * 0.02; } }
 

@@ -36,6 +36,6 @@ export class Calm {
       }
       q.id = id;
     };
-    walk(W.scene); this.who = who; return max / dt;
+    walk(W.scene); if (W.over) walk(W.over); this.who = who; return max / dt;
   }
 }

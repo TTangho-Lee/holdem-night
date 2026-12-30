@@ -45,6 +45,20 @@ export function handLabel(hole, board) {
     default: return `하이 카드 (${RN(s[1])})`;
   }
 }
+// 함께 공개된 사람들의 족보 글자 + 이기고 진 이유(키커). 이긴 사람과 족보·숫자가 같은데 키커로 갈렸을 때만 붙임
+// list: [[카드, 카드], …] → [{ label: '원 페어 (A)', kick: 'K 키커' }, …]
+const MAIN = [1, 1, 2, 1, 1, 1, 2, 1, 1]; // 족보마다 글자에 이미 나온 숫자 개수
+export function showdownLabels(list, board) {
+  const S = list.map(h => (h && h[0] && h[1] && board.length >= 3 ? best([...h, ...board]) : null));
+  const top = S.filter(Boolean).sort((a, b) => cmp(b, a))[0];
+  return list.map((h, i) => {
+    const s = S[i], label = handLabel(h, board), m = s ? MAIN[s[0]] : 0; if (!s || top.slice(0, m + 1).join() !== s.slice(0, m + 1).join()) return { label, kick: '' };
+    const same = S.filter((o, j) => j !== i && o && o.slice(0, m + 1).join() === s.slice(0, m + 1).join() && cmp(o, s) !== 0).sort((a, b) => cmp(b, a));
+    if (!same.length) return { label, kick: '' };
+    const d = s.findIndex((v, k) => v !== same[0][k]);
+    return { label, kick: s[0] === 5 ? `${['', '', '둘째', '셋째', '넷째', '다섯째'][d]} ${RN(s[d])}` : `${RN(s[d])} 키커` };
+  });
+}
 const SUIT = { s: '♠', h: '♥', d: '♦', c: '♣' };
 const SC = { s: '#111', h: '#d0021b', d: '#0b56c9', c: '#0a8a3a' };
 export function cardChip(c) { return `<i class="mc" style="color:${SC[c[1]]}">${c[0] === 'T' ? '10' : c[0]}${SUIT[c[1]]}</i>`; }

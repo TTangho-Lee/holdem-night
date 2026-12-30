@@ -15,6 +15,9 @@ ok(plan.ms === plan.steps.reduce((a, s) => a + s.ms, 0) && plan.ms >= 4000 && pl
 const boxes = new Set(); for (let i = 0; i < 200; i++) boxes.add(S.shufflePlan().steps.find(s => s.k === 'box').n);
 ok(boxes.size === 2, '박스 뭉치 수는 판마다 3 또는 4로 바뀜');
 
+const short = S.shufflePlan(false);
+ok(JSON.stringify(short.steps.map(s => s.k)) === JSON.stringify(['down', 'riffle', 'box', 'riffle', 'cut', 'up']) && short.ms < plan.ms - 1000, `둘째 판부터는 짧게 보여 줌 (${short.ms}ms)`);
+
 console.log('단계마다 카드가 그대로 52장');
 const o = S.orderedDeck();
 ok(same52(S.wash([...o])), '워시');
@@ -62,6 +65,14 @@ console.log('치우침 없음');
   let adj = 0, pairs = 0;
   for (let i = 0; i < 2000; i++) { const d = S.newDeck().map(c => o.indexOf(c)); for (let j = 1; j < 52; j++) { pairs++; if (Math.abs(d[j] - d[j - 1]) === 1) adj++; } }
   ok(Math.abs(adj / pairs - 2 / 52) < 0.006, `원래 이웃이 이웃으로 남는 비율 ${(adj / pairs * 100).toFixed(2)}% (무작위 ${(2 / 52 * 100).toFixed(2)}%)`);
+}
+{ // 짧게 보여 주는 판도 카드는 완전 무작위 (워시는 화면에서만 생략)
+  const N = 52 * 400, cnt = new Map();
+  for (let i = 0; i < N; i++) { const d = S.newDeck(S.shufflePlan(false)); const c = d[d.length - 1]; cnt.set(c, (cnt.get(c) || 0) + 1); }
+  const e = N / 52; let chi = 0; for (const c of o) chi += ((cnt.get(c) || 0) - e) ** 2 / e;
+  let adj = 0, pairs = 0;
+  for (let i = 0; i < 2000; i++) { const d = S.newDeck(S.shufflePlan(false)).map(c => o.indexOf(c)); for (let j = 1; j < 52; j++) { pairs++; if (Math.abs(d[j] - d[j - 1]) === 1) adj++; } }
+  ok(chi < 100 && Math.abs(adj / pairs - 2 / 52) < 0.006, `짧은 순서도 치우침 없음 (카이제곱 ${chi.toFixed(1)}, 이웃 ${(adj / pairs * 100).toFixed(2)}%)`);
 }
 { const seen = new Set(); for (let i = 0; i < 1000; i++) seen.add(S.newDeck().join('')); ok(seen.size === 1000, '1000판 모두 다른 순서'); }
 

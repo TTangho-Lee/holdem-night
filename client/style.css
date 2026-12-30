@@ -36,6 +36,7 @@ label input { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; 
 .tabs button.on { background: rgba(255,200,110,0.2); color: #ffd98f; }
 .primary { display: block; width: 100%; margin-top: 14px; padding: 13px; border-radius: 12px; background: linear-gradient(#e0a640, #b97a1c); color: #1a0f05; font-weight: 800; font-size: 16px; box-shadow: 0 4px 0 #6d460c; }
 .primary:active { transform: translateY(2px); box-shadow: 0 2px 0 #6d460c; }
+.primary:disabled { background: rgba(224,166,64,0.22); color: #f0d9ac; box-shadow: none; transform: none; cursor: default; } /* 눌러도 안 되는 상태가 보이게 */
 .err { color: #ff7a6a; font-size: 13px; min-height: 18px; margin-top: 8px; }
 
 /* HUD */
@@ -115,13 +116,14 @@ label input { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; 
   #hint { bottom: 200px; }
 }
 
-#afterHand { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; align-items: center; pointer-events: none; width: max-content; max-width: 96vw; }
-#afterHand > div { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; justify-content: center; background: rgba(10,8,6,0.82); border: 1px solid rgba(255,210,120,0.3); padding: 6px 8px; border-radius: 12px; pointer-events: auto; }
+/* 이긴 뒤 세리머니·카드 공개 줄: 동작 버튼(레이즈·콜·폴드)이 있던 맨 아랫줄에 한 줄로 (예전엔 화면 가운데 아래에 떠서 내 카드와 칩을 덮음) */
+#afterHand { margin-left: auto; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; pointer-events: none; }
+#afterHand > div { display: flex; flex-wrap: nowrap; gap: 5px; align-items: center; justify-content: center; background: rgba(10,8,6,0.82); border: 1px solid rgba(255,210,120,0.3); padding: 6px 8px; border-radius: 12px; pointer-events: auto; }
 #afterHand span { font-size: 12px; color: #ffd98f; margin-right: 4px; font-weight: 700; }
-#afterHand button { padding: 7px 10px; border-radius: 8px; background: rgba(255,255,255,0.08); font-size: 13px; font-weight: 700; }
+#afterHand button { white-space: nowrap; padding: 7px 10px; border-radius: 8px; background: rgba(255,255,255,0.08); font-size: 13px; font-weight: 700; }
 #afterHand button:active { background: rgba(255,210,120,0.3); }
 #afterHand .red { color: #ff7a7a; }
-@media (max-width: 640px) { #afterHand { top: 18%; } #afterHand button { padding: 6px 8px; font-size: 12px; } }
+@media (max-width: 640px) { #afterHand { order: 3; width: 100%; align-items: stretch; } #afterHand button { flex: 1 1 auto; min-width: 0; padding: 8px 3px; font-size: 11.5px; } #cerRow span { display: none; } }
 
 .joinRow { display: flex; gap: 6px; margin-top: 12px; }
 .joinRow input { flex: 1; min-width: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.4); color: #fff; font-size: 15px; }
@@ -130,6 +132,9 @@ label input { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; 
 #seatLayer .seat { position: absolute; transform: translate(-50%, -50%); pointer-events: auto; padding: 8px 14px; border-radius: 999px; font-weight: 800; font-size: 14px; white-space: nowrap; }
 #seatLayer .seat.empty { background: linear-gradient(#e0a640, #b97a1c); color: #1a0f05; box-shadow: 0 3px 10px rgba(0,0,0,0.5); }
 #seatLayer .seat.taken { background: rgba(0,0,0,0.6); color: #fff; pointer-events: none; font-weight: 600; font-size: 12px; }
+#seatLayer .seat.turn { outline: 2px solid #ffcc55; }
+#seatLayer .seat.empty.live { padding: 4px 9px; font-size: 11.5px; opacity: 0.72; } #seatLayer .seat.empty.live:hover { opacity: 1; } /* 게임을 보는 중: 빈자리 버튼은 작게 */
+#seatLayer .seat.taken.live { padding: 4px 9px; }
 #sitModal { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: safe center; overflow-y: auto; padding: 10px 0; touch-action: pan-y; background: rgba(0,0,0,0.45); z-index: 5; }
 #sitModal h2 { margin: 0 0 4px; color: #ffd98f; font-size: 20px; }
 .ghost { display: block; width: 100%; margin-top: 8px; padding: 10px; border-radius: 12px; background: transparent; color: #bbb; }
@@ -156,13 +161,10 @@ label input { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; 
 
 #rebuyBox { position: absolute; left: 50%; top: 30%; transform: translateX(-50%); background: rgba(10,8,6,0.9); border: 1px solid rgba(255,210,120,0.45); border-radius: 16px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: auto; min-width: 280px; }
 #rebuyBox b { color: #ffd98f; font-size: 18px; } #rebuyBox span { font-size: 13px; opacity: 0.85; }
-#rebuyBox.mini { top: auto; bottom: 120px; padding: 8px 12px; }
-#rebuyBox.mini span { display: none; }
 .rbRow { display: flex; gap: 6px; align-items: center; }
 .rbRow input { width: 100px; padding: 8px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2); background: #000; color: #fff; font-weight: 700; }
 .rbRow .primary { width: auto; margin: 0; padding: 9px 14px; }
 #rebuyNo { padding: 9px 10px; border-radius: 10px; background: rgba(255,255,255,0.1); font-size: 13px; }
-#rebuyBox.mini #rebuyNo { display: none; }
 #settleModal { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,0.5); z-index: 6; pointer-events: auto; }
 #settleModal h2 { margin: 0; color: #ffd98f; }
 #settleTable { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 8px; }
@@ -188,7 +190,8 @@ label input { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; 
 @media (max-width: 640px) { #topbar { gap: 4px; overflow-x: auto; } #topbar > * { white-space: nowrap; font-size: 11px; padding: 5px 8px; flex: none; } }
 
 /* ☰ 메뉴 */
-#menu { position: absolute; top: calc(max(8px, env(safe-area-inset-top)) + 42px); right: 8px; width: 230px; background: rgba(12,9,7,0.96); border: 1px solid rgba(255,210,120,0.3); border-radius: 14px; padding: 8px; display: flex; flex-direction: column; gap: 4px; pointer-events: auto; z-index: 4; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+#menu { position: absolute; top: calc(max(8px, env(safe-area-inset-top)) + 42px); right: 8px; width: 230px; background: rgba(12,9,7,0.96); border: 1px solid rgba(255,210,120,0.3); border-radius: 14px; padding: 8px; display: flex; flex-direction: column; gap: 4px; pointer-events: auto; z-index: 24; box-shadow: 0 10px 30px rgba(0,0,0,0.5); } /* 폰의 🙂 동작 버튼보다 위 */
+body:has(#menu:not(.hidden)) #seatBar { z-index: 0 !important; } /* 메뉴를 열면 참가자 칸이 메뉴 첫 줄(소리)을 덮지 않게 */
 #menu > button { text-align: left; padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,0.06); font-size: 14px; }
 #menu > button:disabled { opacity: 0.45; }
 #pauseBtn.on { background: #e0a640 !important; color: #1a0f05; } #pauseBtn.wait { background: rgba(224,166,64,0.35) !important; }
@@ -221,6 +224,9 @@ label input { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; 
   #tableInfo { top: 46px; }
 }
 
+/* 폰에서 앉아 있을 때: 게임 시작·초대 버튼이 딜러 얼굴을 덮지 않게 빈 테이블 쪽으로 */
+@media (max-width: 640px) { body.seated #center { top: 63%; } }
+@media (max-height: 500px) and (min-width: 641px) { body.seated #center { top: 58%; } }
 #waitMsg { max-width: 80vw; }
 #waitMsg.win { background: rgba(10,8,6,0.88); border: 1px solid #ffd27a; color: #ffd98f; font-size: 17px; font-weight: 800; padding: 12px 20px; }
 #actionPanel:has(#raisePanel:not(.hidden)) .btns, #actionPanel:has(#raisePanel:not(.hidden)) #myTimer { display: none !important; }
@@ -242,15 +248,10 @@ label input { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; 
 .modeRow button { flex: 1; padding: 9px; border-radius: 10px; background: rgba(255,255,255,0.08); font-weight: 700; }
 .modeRow button.on { background: #e0a640; color: #1a0f05; }
 #lvlTxt { background: rgba(0,0,0,0.6); padding: 4px 10px; border-radius: 10px; font-size: 12px; color: #ffd98f; white-space: nowrap; }
-#cerRow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; }
-#cerRow span { font-size: 13px; color: #ffd98f; font-weight: 700; width: 100%; text-align: center; }
-#cerRow button { padding: 8px 10px; border-radius: 10px; font-size: 13px; background: rgba(0,0,0,0.6); border: 1px solid rgba(255,210,120,0.45); pointer-events: auto; }
+#cerRow button { border: 1px solid rgba(255,210,120,0.45); pointer-events: auto; }
 
 /* 리바인 창이 쇼다운 공개 패널(z-index 5)에 가려 버튼을 못 누르던 문제: 아래쪽 + 맨 위로 */
 #rebuyBox { top: auto; bottom: 110px; z-index: 6; }
-/* 세리머니·카드 공개 줄이 쇼다운 공개 패널(가운데 위)에 가려지던 문제: 아래쪽 엄지 닿는 곳으로 */
-#afterHand { top: auto; bottom: 110px; z-index: 6; }
-@media (max-width: 640px) { #afterHand { top: auto; } }
 
 #knockModal, #foldAsk { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,0.6); z-index: 30; }
 #knockModal.hidden, #foldAsk.hidden { display: none; }
@@ -290,9 +291,9 @@ body.hasSeatBar #seatBar { display: flex; flex-direction: column; position: abso
 @media (max-width: 640px) {
   body.hasSeatBar #seatBar { flex-direction: row; width: auto; max-height: none; display: flex; position: absolute; top: calc(max(8px, env(safe-area-inset-top)) + 34px); left: 6px; right: 6px; gap: 4px; overflow-x: auto; pointer-events: auto; scrollbar-width: none; z-index: 4; }
   #seatBar::-webkit-scrollbar { display: none; }
-  #seatBar .sb { flex: none; min-width: 62px; max-width: 86px; background: rgba(0,0,0,0.62); border: 1px solid rgba(255,255,255,0.12); border-radius: 9px; padding: 3px 6px; display: flex; flex-direction: column; line-height: 1.2; }
+  #seatBar .sb { flex: none; min-width: 62px; max-width: 86px; background: rgba(0,0,0,0.62); border: 1px solid rgba(255,255,255,0.12); border-radius: 9px; padding: 3px 6px; display: flex; flex-direction: column; align-items: stretch; line-height: 1.2; } /* stretch: 긴 이름이 칸 너비를 넘지 않게 */
   #seatBar .sb b { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #seatBar .sb span { font-size: 11px; color: #ffd98f; white-space: nowrap; } #seatBar .sb span i { font-style: normal; color: #8fd3ff; }
+  #seatBar .sb span { font-size: 11px; color: #ffd98f; white-space: nowrap; text-align: left; } #seatBar .sb span i { font-style: normal; color: #8fd3ff; }
   #seatBar .sb em { max-width: none; font-style: normal; font-size: 10px; color: #cfc6b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 12px; }
   #seatBar .sb.dim { opacity: 0.42; }
   #seatBar .sb.turn { border-color: #ffd27a; box-shadow: 0 0 8px rgba(255,210,122,0.6); }
@@ -410,10 +411,10 @@ body.panelOpen #seatBar { display: none !important; }
 .camList { margin: 10px 0 4px 18px; padding: 0; font-size: 14px; line-height: 1.5; color: #e9dcc5; } .camList li { margin-bottom: 6px; }
 /* 폰 가로(낮은 화면): 쇼다운 공개 패널은 작게, 세리머니 줄은 오른쪽 아래로 (예전엔 화면 가운데에서 공개 패널과 내 공개 카드를 덮음) */
 @media (max-height: 500px) and (min-width: 641px) {
-  #afterHand { left: auto; right: 10px; transform: none; top: auto; bottom: max(10px, env(safe-area-inset-bottom)); max-width: calc(100vw - 340px); align-items: flex-end; }
-  #cerRow span { width: auto; }
+  #cerRow span { display: none; }
   #afterHand > div { padding: 4px 6px; }
   #afterHand button { padding: 6px 8px; font-size: 12px; }
+  #rebuyBox { left: auto; right: 10px; bottom: 10px; transform: none; padding: 8px 12px; gap: 5px; } #rebuyBox b { font-size: 15px; } #rebuyBox span { font-size: 12px; } /* 테이블 가운데를 덮지 않게 오른쪽 아래로 */
 }
 /* PC 앱으로 띄운 서버: 로비의 외부 접속 링크·같은 와이파이 상태 */
 #hostNet { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,0.06); font-size: 13px; line-height: 1.7; text-align: left; overflow-wrap: anywhere; }
@@ -528,6 +529,7 @@ body.panelOpen #chatMini { display: none; }
 #seatBar .sb .mc.back { background: #7a1620; color: #f4efe4; }
 #seatBar .sb q { quotes: none; font-size: 12.5px; font-weight: 700; color: #ffd98f; margin-left: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 #seatBar .sb s { text-decoration: none; }
+#seatBar .sb var { font-style: normal; color: #fff; background: rgba(224,166,64,0.38); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
 #seatBar .sb.show { grid-template-areas: 'n a c' 's s s'; background: rgba(0,0,0,0.74); opacity: 1; }
 #seatBar .sb.win { border-color: #ffd27a; box-shadow: 0 0 10px rgba(255,210,122,0.6); }
 /* 가로 화면·PC: 목록 뒤 사람이 비쳐 보이게 옅게, 공개 카드가 있을 때만 조금 넓게 */
@@ -553,7 +555,7 @@ body.panelOpen #chatMini { display: none; }
   #seatBar .sb.show span, #seatBar .sb.show em { display: none !important; }
   #seatBar .sb u { flex-wrap: wrap; gap: 2px; margin: 1px 0 0; }
   #seatBar .sb .mc { font-size: 12.5px; padding: 0 3px; line-height: 1.2; letter-spacing: -0.5px; }
-  #seatBar .sb q { width: 100%; font-size: 10px; margin: 0; } #seatBar .sb s { display: none; }
+  #seatBar .sb q { width: 100%; font-size: 10px; margin: 0; } #seatBar .sb s { display: none; } #seatBar .sb var { padding: 0 2px; margin-left: 2px; }
   #potTxt { position: fixed; top: max(8px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); font-size: 15px; padding: 3px 13px; white-space: nowrap; z-index: 4; }
   #seatBar .sb span i { display: none; } #seatBar .sb em i { display: inline; } /* 좁은 칸: 베팅은 동작 옆에 */
   #tableInfo { left: 0; right: 0; transform: none; }
