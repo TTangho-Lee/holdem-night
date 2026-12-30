@@ -137,6 +137,7 @@ npm run app       # PC 앱 개발 실행
 - **검은 점**: 실사 몸에서도 도형 얼굴의 벌린 입이 다시 보이던 것 (`drawCartoonFace` 는 도형 몸만).
 - **번쩍임**: 니스 레일에 램프가 비친 한 점이 빛번짐으로 터짐 → 조명을 받는 재질 밝기 상한 6 (`graphics.js`, `opaque_fragment`).
 - **1인칭 팔**은 어깨까지 그림(`fpUpper`), **키커**는 `showdownLabels`, **리바인 창**은 서버의 `rebuyIn` 뒤에.
+- **2번 딜러 윗옷**: 작은 화면에서 살색으로 보여 진한 분홍(`#cb5a88`)으로 바꿈. `tools/dealers/real/topcolor.py` 로 `skin.jpg`·`skin_s.jpg` 의 윗옷 칸만 고침 → 2번을 다시 구우면 이 단계도 다시.
 
 ## 9. 승호님이 정한 것과 일하는 방식
 - 한국어로, 쉬운 말로 보고. 결과 먼저.
