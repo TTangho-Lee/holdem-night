@@ -2,7 +2,7 @@
 // 파일: client/avatars/dealers/d<번호>/ — body·head·opacity(머리카락)·skirt·hat 텍스처, 화질 낮음용 *_s (약 2/3 크기), dealer.json(이름·모양·도형 색)
 // 딜러를 처음 볼 때 그 딜러 것만 받음 (휴대폰 데이터·메모리 아낌)
 import * as THREE from 'three';
-import { loadRawModel, QUALITY } from './avatar.js';
+import { loadRawModel, QUALITY, addForeTwist } from './avatar.js';
 import { asset, hasFile } from './assets.js';
 import { slimGeo } from './slim.js';
 const isMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
@@ -114,9 +114,23 @@ function loadReal(u) {
     .then(([fab, det, h]) => ({ g, bones: j.bones, skin, fab, det, keep: new Set(j.keep || []), sheer: j.sheer || null, hair: h })));
 }
 // 실사 딜러 전용 머리카락 (real/hair.json·hair.bin·hair.png): 실사 몸과 같은 뼈·바인드 좌표에 붙인 카드 메시. 있으면 원래 머리카락 묶음·머리 덩어리 껍데기를 대신함
+// 머리카락 카드(좁은 띠)의 점마다, 띠 가운데에서 그 점까지의 방향·거리: 화면에서 너무 가늘어진 가닥을 넓힐 때 씀 (휴대폰·화질 낮음만)
+function hairSides(g) {
+  if (!LITE || !g?.attributes.strand || g.attributes.hside) return g;
+  const P = g.attributes.position, S = g.attributes.strand, I = g.index.array, n = P.count, p = new Float32Array(n * 3), t = new Float32Array(n * 3), best = new Float32Array(n).fill(0.7), H = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { p[i * 3] = P.getX(i); p[i * 3 + 1] = P.getY(i); p[i * 3 + 2] = P.getZ(i); t[i * 3] = S.getX(i); t[i * 3 + 1] = S.getY(i); t[i * 3 + 2] = S.getZ(i); }
+  for (let k = 0; k < I.length; k += 3) for (let e = 0; e < 3; e++) {
+    const a = I[k + e] * 3, b = I[k + (e + 1) % 3] * 3, x = p[a] - p[b], y = p[a + 1] - p[b + 1], z = p[a + 2] - p[b + 2], l = Math.hypot(x, y, z); if (l < 1e-7) continue;
+    const c = Math.abs(x * t[a] + y * t[a + 1] + z * t[a + 2]) / l; // 0: 가닥에 직각
+    if (c < best[a / 3]) { best[a / 3] = c; H[a] = x / 2; H[a + 1] = y / 2; H[a + 2] = z / 2; }
+    if (c < best[b / 3]) { best[b / 3] = c; H[b] = -x / 2; H[b + 1] = -y / 2; H[b + 2] = -z / 2; }
+  }
+  g.setAttribute('hside', new THREE.BufferAttribute(H, 3));
+  return g;
+}
 function loadRealHair(u) {
   if (hasFile(u + 'hair.json') === false) return Promise.resolve(null);
-  return realGeo(u, 'hair').then(r => r && texS(u, r[0].tex).then(tex => ({ g: r[1], bones: r[0].bones, tex, rough: r[0].rough ?? 0.5, gloss: r[0].gloss ?? 1 }))).catch(e => { console.warn('real hair', e); return null; });
+  return realGeo(u, 'hair').then(r => r && texS(u, r[0].tex).then(tex => ({ g: hairSides(r[1]), bones: r[0].bones, tex, rough: r[0].rough ?? 0.5, gloss: r[0].gloss ?? 1 }))).catch(e => { console.warn('real hair', e); return null; });
 }
 // 모양 파일: 줄인 것(<이름>.slim)이 있으면 그것, 없으면 <이름>.json + .bin → [적힌 정보, 모양]
 function realGeo(u, name) {
@@ -139,12 +153,22 @@ const TOE = `{ float mn = min(outgoingLight.r, min(outgoingLight.g, outgoingLigh
       #include <opaque_fragment>`;
 const toe = fs => (QUALITY === 'low' ? fs : fs.replace('#include <opaque_fragment>', TOE));
 // 가닥 머리카락 재질: 빛이 가닥을 따라 길게 맺히는 윤기(흰 띠 + 머리색 띠, Kajiya-Kay)와 안쪽 그늘. 가닥 방향 값(strand)이 있는 머리카락에만 씀
+const HAIRPX = { value: 500 }; // 그리는 화면 높이의 절반(화소)
 function strandHair(m, gloss) {
   m.onBeforeCompile = sh => {
-    sh.uniforms.uGloss = { value: gloss };
+    sh.uniforms.uGloss = { value: gloss }; sh.uniforms.uHairPx = HAIRPX;
     sh.vertexShader = 'attribute vec4 strand;\nvarying vec4 vStrand;\n' + sh.vertexShader.replace('#include <skinnormal_vertex>', `#include <skinnormal_vertex>
-      vStrand = vec4(normalMatrix * (skinMatrix * vec4(strand.xyz, 0.0)).xyz, strand.w);`);
-    sh.fragmentShader = 'uniform float uGloss;\nvarying vec4 vStrand;\n' + sh.fragmentShader
+      vStrand = vec4(normalMatrix * (skinMatrix * vec4(strand.xyz, 0.0)).xyz, strand.w);
+      ${LITE ? 'hairSide = (modelViewMatrix * vec4((skinMatrix * vec4(hside, 0.0)).xyz, 0.0)).xyz;' : ''}`);
+    // 휴대폰·화질 낮음: 한 화소보다 가는 가닥은 띄엄띄엄 점으로 찍히므로, 한 화소 남짓으로 넓혀 이어진 선으로 그림 (화소의 1/3 도 안 되는 것은 안 그림)
+    if (LITE) sh.vertexShader = 'attribute vec3 hside;\nuniform float uHairPx;\nvarying float vCov;\nvec3 hairSide;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
+      { float hl = length(hairSide.xy), wp = 2.0 * hl * uHairPx * projectionMatrix[1][1] / max(-mvPosition.z, 0.05), want = 1.6;
+        vCov = hl > 1e-6 ? min(1.0, wp / want) : 1.0;
+        if (hl > 1e-6 && wp < want) { mvPosition.xy += hairSide.xy * (min(want / max(wp, 0.02), 40.0) - 1.0); gl_Position = projectionMatrix * mvPosition; } }`);
+    sh.fragmentShader = (LITE ? 'varying float vCov;\n' : '') + '#define HAIR_BIAS 1.0\nuniform float uGloss;\nvarying vec4 vStrand;\n' + sh.fragmentShader
+      // 휴대폰·화질 낮음: 화면 한 칸보다 가는 가닥은 점으로 부서져 보여서, 투명도만 한 단계 흐린 그림에서 읽어 가닥을 뭉침 (색은 그대로 또렷하게)
+      .replace('#include <map_fragment>', LITE ? 'vec4 hairTx = texture2D(map, vMapUv); hairTx.a = texture2D(map, vMapUv, HAIR_BIAS).a; diffuseColor *= hairTx;' : '#include <map_fragment>')
+      .replace('#include <alphatest_fragment>', LITE ? '#include <alphatest_fragment>\nif (vCov < 0.35) discard;' : '#include <alphatest_fragment>')
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         #ifdef DOUBLE_SIDED
           normal *= faceDirection; // 카드 뒷면도 머리 바깥을 향한 법선 그대로
@@ -632,10 +656,10 @@ export function dressDealer(body, assets) {
       for (const x of [rm.material].flat()) clipUnderTable(x, clip, cm, lap);
       rm.customDepthMaterial = clipUnderTable(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }), clip, cm, lap);
     }
-    base.parent.add(rm); body.realMesh = rm;
+    base.parent.add(rm); body.realMesh = rm; addForeTwist(body, rm);
     if (RH) {
       keepLashes(base, M); // 원래 머리카락 묶음에서 속눈썹만 남김
-      const hm = realBody(base, { g: RH.g, bones: RH.bones, skin: null }, new THREE.MeshStandardMaterial({ map: RH.tex, alphaTest: 0.45, side: THREE.DoubleSide, roughness: RH.rough, metalness: 0, ...(RH.g.attributes.strand && dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.3 } : {}) }));
+      const hm = realBody(base, { g: RH.g, bones: RH.bones, skin: null }, new THREE.MeshStandardMaterial({ map: RH.tex, alphaTest: LITE ? 0.36 : 0.45, side: THREE.DoubleSide, roughness: RH.rough, metalness: 0, ...(RH.g.attributes.strand && dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.3 } : {}) }));
       if (RH.g.attributes.strand) {
         rim(strandHair(hm.material, RH.gloss), 0.9, RIM.hairLo);
         if (!LITE) { // 가닥 끝의 반투명한 가장자리: 속은 위에서 또렷하게 그렸고, 그 둘레만 한 번 더 옅게 (PC 화질 높음)
@@ -643,6 +667,7 @@ export function dressDealer(body, assets) {
           const sm = new THREE.SkinnedMesh(hm.geometry, soft); sm.bind(hm.skeleton, hm.bindMatrix); sm.frustumCulled = false; sm.receiveShadow = true; sm.renderOrder = 2; base.parent.add(sm); body.realHairSoft = sm;
         }
       }
+      if (LITE) hm.onBeforeRender = r => { const T = r.getRenderTarget(); HAIRPX.value = (T ? T.height : r.domElement.height) / 2; };
       base.parent.add(hm); body.realHair = hm;
     }
     assets = { ...assets, morph: null }; // 얼굴 모양은 실사 몸에 이미 맞춰 둠

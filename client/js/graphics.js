@@ -25,7 +25,7 @@ export function initialTier(quality) {
 const FinalShader = {
   uniforms: {
     tColor: { value: null }, tDepth: { value: null }, tAO: { value: null },
-    useAO: { value: 0 }, aoStrength: { value: 0.85 },
+    useFXAA: { value: 0 }, useAO: { value: 0 }, aoStrength: { value: 0.85 },
     useDOF: { value: 0 }, focus: { value: 2.6 }, focusRange: { value: 3.0 }, maxBlur: { value: 6.0 }, nearFocus: { value: 0.0 },
     cameraNear: { value: 0.03 }, cameraFar: { value: 60 },
     resolution: { value: new THREE.Vector2(1, 1) },
@@ -41,7 +41,7 @@ const FinalShader = {
   fragmentShader: /* glsl */`
     precision highp float;
     uniform sampler2D tColor; uniform sampler2D tDepth; uniform sampler2D tAO;
-    uniform float useAO, aoStrength, useDOF, focus, focusRange, maxBlur, nearFocus, cameraNear, cameraFar, time, vignette, grain, saturation, contrast;
+    uniform float useFXAA, useAO, aoStrength, useDOF, focus, focusRange, maxBlur, nearFocus, cameraNear, cameraFar, time, vignette, grain, saturation, contrast;
     uniform vec2 resolution; uniform vec3 warmth;
     varying vec2 vUv;
     #include <tonemapping_pars_fragment>
@@ -49,9 +49,23 @@ const FinalShader = {
     float viewDist(vec2 uv) { float z = texture2D(tDepth, uv).x; return cameraNear * cameraFar / ((cameraFar - cameraNear) * z - cameraFar) * -1.0; }
     // 멀리 있는 것(벽·선반)만 부드럽게 흐리고, 테이블·사람은 또렷하게
     float coc(float d) { return clamp((d - focus) / focusRange, 0.0, 1.0) + clamp((nearFocus - d) / max(nearFocus * 0.6, 0.001), 0.0, 1.0) * step(0.001, nearFocus); }
+    // 휴대폰은 계단 없애기(MSAA) 없이 그리므로, 마지막에 밝기가 갑자기 바뀌는 가장자리만 그 방향으로 살짝 섞음 (FXAA 식, 화면당 한 번)
+    float edgeL(vec3 c) { c = min(c, 1.0); return sqrt(dot(c, vec3(0.299, 0.587, 0.114))); }
+    vec3 smoothEdge(vec3 c) {
+      vec2 px = 1.0 / resolution;
+      float m = edgeL(c), nw = edgeL(texture2D(tColor, vUv + vec2(-0.5, -0.5) * px).rgb), ne = edgeL(texture2D(tColor, vUv + vec2(0.5, -0.5) * px).rgb), sw = edgeL(texture2D(tColor, vUv + vec2(-0.5, 0.5) * px).rgb), se = edgeL(texture2D(tColor, vUv + vec2(0.5, 0.5) * px).rgb);
+      float lo = min(m, min(min(nw, ne), min(sw, se))), hi = max(m, max(max(nw, ne), max(sw, se)));
+      if (hi - lo < max(0.035, hi * 0.11)) return c;
+      vec2 d = vec2(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));
+      d = clamp(d / (min(abs(d.x), abs(d.y)) + max((nw + ne + sw + se) * 0.03, 0.008)), -6.0, 6.0) * px;
+      vec3 a = 0.5 * (min(texture2D(tColor, vUv + d * -0.1667).rgb, 1.5) + min(texture2D(tColor, vUv + d * 0.1667).rgb, 1.5));
+      vec3 b = a * 0.5 + 0.25 * (min(texture2D(tColor, vUv - d * 0.5).rgb, 1.5) + min(texture2D(tColor, vUv + d * 0.5).rgb, 1.5));
+      float lb = edgeL(b); return lb < lo || lb > hi ? a : b;
+    }
     float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233)) + time * 7.13) * 43758.5453); }
     void main() {
       vec3 c = texture2D(tColor, vUv).rgb;
+      if (useFXAA > 0.5) c = smoothEdge(c);
       if (useDOF > 0.5) {
         float k = coc(viewDist(vUv));
         if (k > 0.01) {
@@ -113,7 +127,7 @@ export class PostFX {
     }
     const u = this.mat.uniforms;
     u.tColor.value = this.rt.texture; u.tDepth.value = depth;
-    u.useAO.value = full ? 1 : 0; u.tAO.value = full ? this.gtao.pdRenderTarget.texture : null;
+    u.useFXAA.value = this.rt.samples ? 0 : 1; u.useAO.value = full ? 1 : 0; u.tAO.value = full ? this.gtao.pdRenderTarget.texture : null;
     u.useDOF.value = full ? 1 : 0;
     u.grain.value = full ? 0.025 : 0.018;
     this.setSize(this.w, this.h);
