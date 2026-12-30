@@ -3,6 +3,8 @@
 // 딜러를 처음 볼 때 그 딜러 것만 받음 (휴대폰 데이터·메모리 아낌)
 import * as THREE from 'three';
 import { loadRawModel, QUALITY } from './avatar.js';
+import { asset, hasFile } from './assets.js';
+import { slimGeo } from './slim.js';
 const isMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
 import { shellMesh } from './dealer-shell.js';
 
@@ -22,27 +24,29 @@ const metaCache = {}, texCache = {};
 const dir = id => `avatars/dealers/d${id}/`;
 
 export function dealerMeta(id) {
-  return metaCache[id] ||= fetch(dir(id) + 'dealer.json').then(r => { if (!r.ok) throw new Error('dealer.json ' + r.status); return r.json(); });
+  return metaCache[id] ||= fetch(asset(dir(id) + 'dealer.json')).then(r => { if (!r.ok) throw new Error('dealer.json ' + r.status); return r.json(); });
 }
 function texture(url, srgb = true) {
-  return loader.loadAsync(url).then(t => { if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; });
+  return loader.loadAsync(asset(url)).then(t => { if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; });
 }
 function headUrl(id) {
   const n = small ? 'head_s.jpg' : 'head.jpg';
   if (FACE_SET !== 'celeb') return Promise.resolve(dir(id) + n);
   const c = dir(id) + (small ? 'head_celeb_s.jpg' : 'head_celeb.jpg');
+  if (hasFile(c) !== undefined) return Promise.resolve(hasFile(c) ? c : dir(id) + n); // 서버가 준 목록에 답이 있음
   return fetch(c, { method: 'HEAD' }).then(r => (r.ok && /image/.test(r.headers.get('content-type') || '') ? c : dir(id) + n)).catch(() => dir(id) + n);
 }
 // 얼굴 모양(사진 비율로 눈 사이·턱선·코·입술 위치를 옮기는 값): 얼굴 텍스처와 짝. 연예인 얼굴이면 morph_celeb.json(얼굴 폴더), 아니면 morph.json
 function headMorph(id, hu) {
   const u = dir(id) + (/head_celeb/.test(hu) ? 'morph_celeb.json' : 'morph.json');
-  return fetch(u).then(r => (r.ok && /json/.test(r.headers.get('content-type') || '') ? r.json() : null)).catch(() => null);
+  if (hasFile(u) === false) return Promise.resolve(null);
+  return fetch(asset(u)).then(r => (r.ok && /json/.test(r.headers.get('content-type') || '') ? r.json() : null)).catch(() => null);
 }
 // 딜러마다 고른 머리 모양 (다른 Rocketbox 여자 모델의 머리카락·속눈썹): avatars/dealers/hair/<이름>/hair.json + hair.bin
 const hairCache = {};
 function loadHair(name) {
   if (!name) return Promise.resolve(null);
-  return hairCache[name] ||= Promise.all([fetch(`avatars/dealers/hair/${name}/hair.json`).then(r => r.json()), fetch(`avatars/dealers/hair/${name}/hair.bin`).then(r => r.arrayBuffer())])
+  return hairCache[name] ||= Promise.all([fetch(asset(`avatars/dealers/hair/${name}/hair.json`)).then(r => r.json()), fetch(asset(`avatars/dealers/hair/${name}/hair.bin`)).then(r => r.arrayBuffer())])
     .then(([j, buf]) => {
       const at = (k, T) => { const [o, n] = j.layout[k]; return new T(buf, o, n / T.BYTES_PER_ELEMENT); };
       const g = new THREE.BufferGeometry();
@@ -71,32 +75,53 @@ export function loadDealerAssets(id) {
   texCache[id].catch(() => { delete texCache[id]; });
   return texCache[id];
 }
+// 교대로 나간 딜러: 그림·모양을 그래픽 메모리에서 내리고 다시 부를 때 새로 받게 함 (한 명에 수십 MB라 10판마다 쌓이면 휴대폰이 버티지 못함)
+// 재질의 그림 중 환경광(envMap)·렌더 타깃은 모두가 같이 쓰므로 그대로 둠. 다른 곳에서 아직 쓰는 그림이면 three.js 가 다음 화면에서 다시 올림
+export function freeDealer(id, root) {
+  const own = texCache[id]; delete texCache[id];
+  root?.traverse(o => {
+    if (!o.isMesh) return;
+    o.geometry?.dispose(); o.skeleton?.dispose();
+    for (const m of [o.material].flat()) {
+      if (!m) continue;
+      for (const k in m) { const t = m[k]; if (t?.isTexture && k !== 'envMap' && !t.isRenderTargetTexture) t.dispose(); }
+      m.dispose();
+    }
+  });
+  own?.then(({ tex, real }) => {
+    for (const t of [tex.body, tex.head, tex.hair, tex.skirt, tex.hat, real?.skin, real?.fab, real?.det, real?.hair?.tex]) t?.dispose();
+    real?.g.dispose(); real?.hair?.g.dispose();
+  }).catch(() => {});
+}
 
 // 실사풍 몸 (화질 높음에서만, 휴대폰 포함, dealer.json의 real 폴더가 있는 딜러): MakeHuman 기본 몸(CC0)을 Rocketbox 뼈에 맞춰 얹은 촘촘한 메시 + 그 몸에 옮겨 그린 사진 텍스처
 // 위치는 Rocketbox 바인드 자세 좌표(cm)라 원래 모델의 뼈 역행렬을 그대로 씀. 얼굴 근육 뼈(입·눈꺼풀·눈썹)도 같이 묶여 웃음·깜빡임이 따라감
 const REAL = true; // 화질 높음·낮음, PC·휴대폰 모두 사진 딜러. 낮음: 작은 텍스처(skin_s.jpg, hair_s.png)·가벼운 재질 / 휴대폰: 옷감·세부 지도 없이 가벼운 재질
 const LITE = small || isMobile;
-const texS = (u, n) => (small ? texture(u + n.replace(/\.(\w+)$/, '_s.$1')).catch(() => texture(u + n)) : texture(u + n));
+const texS = (u, n) => (small && hasFile(u + n.replace(/\.(\w+)$/, '_s.$1')) !== false ? texture(u + n.replace(/\.(\w+)$/, '_s.$1')).catch(() => texture(u + n)) : texture(u + n));
+// body.bin·hair.bin 한 칸 읽기. 셋째 값이 있으면 눌러 담은 것(자리 16비트, 방향·무게 8비트): 값 = 정수 × k + b (예전 파일은 셋째 값이 없음)
+function unpackAttr(buf, [o, n, c], T) {
+  if (!c) return new T(buf, o, n / T.BYTES_PER_ELEMENT);
+  const S = { u8: Uint8Array, u16: Uint16Array, i8: Int8Array }[c.t], q = new S(buf, o, n / S.BYTES_PER_ELEMENT), r = new T(q.length), m = c.k.length;
+  for (let i = 0; i < q.length; i++) r[i] = q[i] * c.k[i % m] + c.b[i % m];
+  return r;
+}
 function loadReal(u) {
-  return fetch(u + 'body.json').then(r => r.json()).then(j => Promise.all([j, fetch(u + 'body.bin').then(r => { if (!r.ok) throw new Error('body.bin ' + r.status); return r.arrayBuffer(); }), texS(u, 'skin.jpg'),
+  const hair = loadRealHair(u); // 몸과 함께 받기 시작
+  return Promise.all([realGeo(u, 'body'), texS(u, 'skin.jpg')]).then(([[j, g], skin]) => Promise.all([
     j.mat && !LITE ? texture(u + j.mat, false).catch(e => { console.warn('fabric map', e); return null; }) : null,
-    j.det && !LITE ? texture(u + j.det, false).catch(e => { console.warn('detail map', e); return null; }) : null]))
-    .then(([j, buf, skin, fab, det]) => {
-      const at = (k, T) => { const [o, n] = j.layout[k]; return new T(buf, o, n / T.BYTES_PER_ELEMENT); };
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.BufferAttribute(at('pos', Float32Array), 3));
-      g.setAttribute('normal', new THREE.BufferAttribute(at('nrm', Float32Array), 3));
-      g.setAttribute('uv', new THREE.BufferAttribute(at('uv', Float32Array), 2));
-      g.setAttribute('skinWeight', new THREE.BufferAttribute(at('sw', Float32Array), 4));
-      g.setAttribute('skinIndex', new THREE.BufferAttribute(at('si', Uint16Array), 4));
-      g.setIndex(new THREE.BufferAttribute(at('ind', Uint32Array), 1));
-      return { g, bones: j.bones, skin, fab, det, keep: new Set(j.keep || []) };
-    }).then(R => (R.hair = null, fetch(u + 'hair.json').then(r => (r.ok ? r.json() : null)).catch(() => null).then(h => h && loadRealHair(u, h)).then(h => ((R.hair = h), R))));
+    j.det && !LITE ? texture(u + j.det, false).catch(e => { console.warn('detail map', e); return null; }) : null, hair])
+    .then(([fab, det, h]) => ({ g, bones: j.bones, skin, fab, det, keep: new Set(j.keep || []), sheer: j.sheer || null, hair: h })));
 }
 // 실사 딜러 전용 머리카락 (real/hair.json·hair.bin·hair.png): 실사 몸과 같은 뼈·바인드 좌표에 붙인 카드 메시. 있으면 원래 머리카락 묶음·머리 덩어리 껍데기를 대신함
-function loadRealHair(u, j) {
-  return Promise.all([fetch(u + j.bin).then(r => { if (!r.ok) throw new Error('hair.bin ' + r.status); return r.arrayBuffer(); }), texS(u, j.tex)]).then(([buf, tex]) => {
-    const at = (k, T) => { const [o, n] = j.layout[k]; return new T(buf, o, n / T.BYTES_PER_ELEMENT); };
+function loadRealHair(u) {
+  if (hasFile(u + 'hair.json') === false) return Promise.resolve(null);
+  return realGeo(u, 'hair').then(r => r && texS(u, r[0].tex).then(tex => ({ g: r[1], bones: r[0].bones, tex, rough: r[0].rough ?? 0.5, gloss: r[0].gloss ?? 1 }))).catch(e => { console.warn('real hair', e); return null; });
+}
+// 모양 파일: 줄인 것(<이름>.slim)이 있으면 그것, 없으면 <이름>.json + .bin → [적힌 정보, 모양]
+function realGeo(u, name) {
+  return slimGeo(`${u}${name}.slim`, () => fetch(asset(`${u}${name}.json`)).then(r => (r.ok ? r.json() : null)).then(j => j && fetch(asset(u + (j.bin || name + '.bin'))).then(r => { if (!r.ok) throw new Error(`${name}.bin ${r.status}`); return r.arrayBuffer(); }).then(buf => {
+    const at = (k, T) => unpackAttr(buf, j.layout[k], T);
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(at('pos', Float32Array), 3));
     g.setAttribute('normal', new THREE.BufferAttribute(at('nrm', Float32Array), 3));
@@ -105,8 +130,8 @@ function loadRealHair(u, j) {
     g.setAttribute('skinIndex', new THREE.BufferAttribute(at('si', Uint16Array), 4));
     g.setIndex(new THREE.BufferAttribute(at('ind', Uint32Array), 1));
     if (j.layout.str) g.setAttribute('strand', new THREE.BufferAttribute(at('str', Float32Array), 4)); // 가닥 방향(xyz)·안쪽 그늘(w): 가닥 카드로 만든 머리카락
-    return { g, bones: j.bones, tex, rough: j.rough ?? 0.5, gloss: j.gloss ?? 1 };
-  }).catch(e => { console.warn('real hair', e); return null; });
+    return [j, g];
+  })));
 }
 // 화질 높음의 화면 톤(Neutral)은 어두운 색에서 가장 약한 색(대개 파랑)을 거의 0 으로 깎아, 검은 갈색 머리는 국방색·피부 그늘은 초록빛 갈색으로 보임
 // → 딜러 살·머리카락만 톤에 들어가기 전에 그만큼 거꾸로 더해 둠 (화면에는 원래 색 그대로 나옴)
@@ -124,7 +149,7 @@ function strandHair(m, gloss) {
         #ifdef DOUBLE_SIDED
           normal *= faceDirection; // 카드 뒷면도 머리 바깥을 향한 법선 그대로
         #endif
-        hairT = normalize(vStrand.xyz); hairS = vStrand.w; hairJ = (dot(diffuseColor.rgb, vec3(0.333)) - 0.02) * 3.0;`)
+        hairT = normalize(vStrand.xyz); hairS = pow(clamp(vStrand.w, 0.0, 1.0), 1.7); hairJ = (dot(diffuseColor.rgb, vec3(0.333)) - 0.02) * 3.0;`)
       .replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>
         vec3 hairT; float hairS, hairJ;
         float strandLobe(vec3 n, vec3 h, float shift, float k) { float d = dot(normalize(hairT + n * shift), h); return pow(max(1.0 - d * d, 0.0), k); }
@@ -150,6 +175,17 @@ function realSkin(map, fab, g, det) {
   if (LITE) { // 휴대폰·화질 낮음: 셰이더를 가볍게. 휴대폰 화질 높음은 장면 반사광(초록 펠트가 비쳐 얼굴 그늘이 초록빛) 대신 딜러용 주변광
     const l = new THREE.MeshStandardMaterial({ map, roughness: 0.6, metalness: 0, ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.42 } : {}) });
     if (QUALITY !== 'low') { l.onBeforeCompile = sh => { sh.fragmentShader = toe(sh.fragmentShader); }; l.customProgramCacheKey = () => 'liteSkin'; }
+    else { // 화질 낮음: 그늘이 푸르스름한 회색, 살색이 창백하게 보이지 않게 살색(붉은 기가 파란 기보다 뚜렷한 색)만 따뜻하게 (계산 몇 줄)
+      l.onBeforeCompile = sh => {
+        sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', `{
+          vec3 a = diffuseColor.rgb; float sk = smoothstep(0.06, 0.20, (a.r - a.b) / max(a.r, 0.02)) * smoothstep(0.03, 0.12, a.g), y = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
+          float sh = 1.0 - smoothstep(0.10, 0.75, y / max(dot(a, vec3(0.299, 0.587, 0.114)), 0.02));
+          outgoingLight = mix(outgoingLight, max(mix(vec3(y), outgoingLight, 1.04), 0.0) * mix(vec3(1.03, 0.955, 0.985), vec3(1.08, 0.93, 0.94), sh), sk);
+        }
+        #include <opaque_fragment>`);
+      };
+      l.customProgramCacheKey = () => 'lowSkin';
+    }
     return l;
   }
   const m = new THREE.MeshPhysicalMaterial({ map, roughness: 0.52, metalness: 0, specularIntensity: 0.35, sheen: fab ? 1 : 0.25, sheenRoughness: 0.55, sheenColor: '#ffd8c8',
@@ -160,7 +196,7 @@ function realSkin(map, fab, g, det) {
         vec3 a = diffuseColor.rgb;
         float l = dot(reflectedLight.directDiffuse, vec3(0.333)), sk = ${fab ? '1.0 - fabCloth' : '1.0'};
         reflectedLight.directDiffuse += a * vec3(0.20, 0.05, 0.03) * smoothstep(0.0, 0.25, l) * (1.0 - smoothstep(0.25, 0.9, l)) * sk;
-        reflectedLight.indirectDiffuse *= mix(vec3(1.0), vec3(1.04, 0.98, 0.96), sk);
+        reflectedLight.indirectDiffuse *= mix(vec3(1.05, 1.0, 0.92), vec3(1.04, 0.98, 0.96), sk); // 옷: 흰 옷 아래쪽 그늘이 푸르스름하게 뜨지 않게
       }`);
     sh.fragmentShader = toe(sh.fragmentShader);
   };
@@ -202,7 +238,7 @@ function uvScale(g) {
     if (a2 > 1e-9) r.push(Math.sqrt(a3 / a2));
   }
   r.sort((x, y) => x - y);
-  return r.length ? r[r.length >> 1] : 100;
+  return r.length ? r[r.length >> 1] * (g.userData.unit || 1) : 100; // unit: 줄인 모양 파일의 위치 단위
 }
 export const FABRIC = { weaveCm: 0.7, aniso: 0.5 };
 // 천 결 방향(접선): 몸을 두르는 가로 방향 (= 위쪽 × 법선). 텍스처 좌표로 구하면 몸 텍스처 조각마다·촘촘한 곳마다 방향이 튀어서
@@ -251,7 +287,8 @@ function fabric(m, src, g, det) {
         }` : ''}`)
       .replace('#include <lights_physical_fragment>', phys + `
         #ifdef USE_SHEEN
-          material.sheenColor = mix(sheenColor, mix(diffuseColor.rgb, vec3(1.0), mix(0.55, 0.3, smoothstep(0.04, 0.25, dot(diffuseColor.rgb, vec3(0.333))))), fabCloth) * fab.g; // 검정 천은 광택을 더 희게(벨벳 가장자리 은빛)
+          float fabSat = 1.0 - min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b)) / max(max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)), 0.004); vec3 fabTint = mix(vec3(1.0), diffuseColor.rgb / max(max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)), 0.004), 0.75 * smoothstep(0.35, 0.85, fabSat));
+          material.sheenColor = mix(sheenColor, mix(diffuseColor.rgb, fabTint, mix(0.55, 0.3, smoothstep(0.04, 0.25, dot(diffuseColor.rgb, vec3(0.333))))), fabCloth) * fab.g; // 검정 천은 광택을 더 희게(벨벳 가장자리 은빛), 색이 진한 천은 제 색으로(빨간 벨벳이 잿빛으로 뜨지 않게)
           material.sheenRoughness = mix(material.sheenRoughness, 0.3, fabCloth);
         #endif
         #ifdef USE_CLEARCOAT
@@ -265,11 +302,27 @@ function fabric(m, src, g, det) {
   m.customProgramCacheKey = () => 'fabric' + (isMap ? 'Map' : 'One') + (det ? 'Det' : '') + (prevKey ? prevKey() : '');
   return m;
 }
+// 비치는 천: 비스듬히 보이는 곳(주름 옆면·옆 윤곽)일수록 겹쳐 보여 진해짐
+function sheerCloth(m, a) {
+  Object.assign(m, { transparent: true, opacity: a, depthWrite: false, side: THREE.DoubleSide });
+  const prev = m.onBeforeCompile, key = m.customProgramCacheKey.bind(m);
+  m.onBeforeCompile = (sh, r) => {
+    prev(sh, r);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', `diffuseColor.a = 1.0 - pow(1.0 - diffuseColor.a, 1.0 / max(abs(dot(normalize(normal), normalize(vViewPosition))), 0.2));
+      #include <opaque_fragment>`);
+  };
+  m.customProgramCacheKey = () => 'sheer' + key();
+  return m;
+}
 function realBody(base, R, mat = null) {
   const byName = {}; base.skeleton.bones.forEach((b, i) => { byName[b.name] = i; });
   const idx = R.bones.map(n => byName[n] ?? byName.Bip01_Head);
-  const bones = idx.map(i => base.skeleton.bones[i]), inv = idx.map(i => base.skeleton.boneInverses[i].clone());
+  const bones = idx.map(i => base.skeleton.bones[i]), inv = idx.map(i => base.skeleton.boneInverses[i].clone().multiply(R.g.userData.dq || new THREE.Matrix4())); // dq: 줄인 모양 파일의 위치를 원래 크기로 (slim.js)
   const m = new THREE.SkinnedMesh(R.g, mat || rim(realSkin(R.skin, R.fab, R.g, R.det))); // 테두리 빛 1.5배는 검정 코트 팔이 회색으로 바래서 되돌림
+  if (R.sheer && !mat) { // 비치는 천(튤 치마 겉겹): body.bin 끝쪽 삼각형 묶음 [시작, 개수, 진하기]
+    const [s0, n, a] = R.sheer; R.g.clearGroups(); R.g.addGroup(0, s0 * 3, 0); R.g.addGroup(s0 * 3, n * 3, 1);
+    m.material = [m.material, sheerCloth(rim(realSkin(R.skin, R.fab, R.g, R.det)), a)];
+  }
   m.bind(new THREE.Skeleton(bones, inv), new THREE.Matrix4());
   m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
   return m;
@@ -360,27 +413,33 @@ function materials(tex) {
     skirt: tex.skirt && rim(mk(tex.skirt, 'shell')), hat: tex.hat && rim(mk(tex.hat, 'shell')),
     // 눈알(원래 모델의 따로 있는 3D 안구): 화질 높음에서만 따로 매끈한 재질 (각막 광택, 작은 반사점)
     eye: QUALITY === 'mid' ? new THREE.MeshPhysicalMaterial({ map: tex.head, roughness: 0.3, metalness: 0, specularIntensity: 0.6, clearcoat: 1, clearcoatRoughness: 0.05,
-      ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.22 } : {}) }) : null,
+      ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.22 } : {}) })
+      : new THREE.MeshLambertMaterial({ map: tex.head }), // 화질 낮음: 얼굴 재질을 같이 쓰면 조명이 넓게 번져 눈동자가 뿌옇게 보임 (반짝임은 그림에 있음)
   };
 }
 
 // 윤곽광: 머리·어깨·팔 가장자리(카메라에서 비스듬히 보이는 면)에 위쪽 뒤에서 오는 은은한 빛을 더해 어두운 벽돌·선반 배경과 떼어 냄
 // 실제 빛을 하나 더 두면 테이블·손님까지 밝아져서, 딜러 재질에만 넣는 계산(가장자리 정도 × 위를 향한 정도)으로 함. 픽셀마다 몇 줄이라 저사양도 부담 없음
 // 그림자 쪽(빛을 덜 받는 쪽)에서 더 보이도록 밝은 곳은 덜 더함. k: 재질별 세기 배율 (머리카락은 조금 더)
-export const RIM = { color: new THREE.Color('#ffe9d2'), strength: QUALITY === 'low' ? 0.16 : 0.22, power: 2.6 };
-function rim(mat, k = 1) {
+export const RIM = { color: new THREE.Color('#ffe9d2'), strength: QUALITY === 'low' ? 0.16 : 0.22, power: 2.6, neon: new THREE.Color('#ff5a3c'), neonK: QUALITY === 'low' ? 0.22 : 0.34,
+  key: new THREE.Vector3(0.62, 0.45, 0.64).normalize(), lo: new THREE.Color(0.56, 0.465, 0.455), hi: 1.08, hairLo: new THREE.Color(0.5, 0.47, 0.47) }; // neon: 뒤 벽 왼쪽 네온이 머리카락·어깨 가장자리에 번지는 붉은빛
+// key·lo·hi: 한쪽(플레이어가 볼 때 오른쪽 위)에서 오는 빛의 명암. 테이블 등 두 개와 주변광이 얼굴을 앞에서 고르게 비춰 코·볼·턱의 굴곡이 안 보이던 것을, 반대쪽을 lo 만큼 어둡게 눌러 살림 (픽셀마다 몇 줄)
+function rim(mat, k = 1, lo = RIM.lo) {
   const prev = mat.onBeforeCompile, prevKey = mat.customProgramCacheKey?.bind(mat);
-  const u = { uRim: { value: RIM.color.clone().multiplyScalar(RIM.strength * k) }, uRimPow: { value: RIM.power } };
+  const u = { uRim: { value: RIM.color.clone().multiplyScalar(RIM.strength * k) }, uRimPow: { value: RIM.power }, uNeon: { value: RIM.neon.clone().multiplyScalar(RIM.neonK * k) }, uKey: { value: RIM.key.clone() }, uKeyLo: { value: lo.clone() }, uKeyHi: { value: RIM.hi } };
   mat.userData.rim = u;
   mat.onBeforeCompile = (sh, r) => {
     if (prev && prev !== THREE.Material.prototype.onBeforeCompile) prev(sh, r);
     Object.assign(sh.uniforms, u);
-    sh.fragmentShader = 'uniform vec3 uRim;\nuniform float uRimPow;\n' + sh.fragmentShader.replace('#include <opaque_fragment>', `{
+    sh.fragmentShader = 'uniform vec3 uRim, uNeon, uKey, uKeyLo;\nuniform float uRimPow, uKeyHi;\n' + sh.fragmentShader.replace('#include <opaque_fragment>', `{
         vec3 rn = normalize(normal), rv = normalize(vViewPosition);
+        vec3 rw = (vec4(rn, 0.0) * viewMatrix).xyz;
+        outgoingLight *= mix(uKeyLo, vec3(uKeyHi), smoothstep(-0.40, 0.78, dot(rw, uKey)));
         float edge = pow(1.0 - clamp(abs(dot(rn, rv)), 0.0, 1.0), uRimPow);
         float upw = smoothstep(-0.25, 0.55, (vec4(rn, 0.0) * viewMatrix).y);
         float lum = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
-        outgoingLight += uRim * edge * upw * (0.45 + 0.55 * diffuseColor.rgb) * (1.0 - 0.6 * clamp(lum, 0.0, 1.0));
+        outgoingLight += uRim * edge * upw * (mix(0.10, 0.45, smoothstep(0.004, 0.10, dot(diffuseColor.rgb, vec3(0.333)))) + 0.55 * diffuseColor.rgb) * (1.0 - 0.6 * clamp(lum, 0.0, 1.0));
+        outgoingLight += uNeon * edge * smoothstep(0.15, 0.85, -rw.x) * smoothstep(0.75, 0.1, rw.z) * (0.10 + 0.6 * diffuseColor.rgb);
       }
       #include <opaque_fragment>`);
   };
@@ -564,9 +623,9 @@ export function dressDealer(body, assets) {
       keepLashes(base, M); // 원래 머리카락 묶음에서 속눈썹만 남김
       const hm = realBody(base, { g: RH.g, bones: RH.bones, skin: null }, new THREE.MeshStandardMaterial({ map: RH.tex, alphaTest: 0.45, side: THREE.DoubleSide, roughness: RH.rough, metalness: 0, ...(RH.g.attributes.strand && dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.3 } : {}) }));
       if (RH.g.attributes.strand) {
-        strandHair(hm.material, RH.gloss);
+        rim(strandHair(hm.material, RH.gloss), 0.9, RIM.hairLo);
         if (!LITE) { // 가닥 끝의 반투명한 가장자리: 속은 위에서 또렷하게 그렸고, 그 둘레만 한 번 더 옅게 (PC 화질 높음)
-          const soft = strandHair(new THREE.MeshStandardMaterial({ map: RH.tex, alphaTest: 0.04, transparent: true, depthWrite: false, depthFunc: THREE.LessDepth, side: THREE.DoubleSide, roughness: RH.rough, metalness: 0, ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.3 } : {}) }), RH.gloss);
+          const soft = rim(strandHair(new THREE.MeshStandardMaterial({ map: RH.tex, alphaTest: 0.04, transparent: true, depthWrite: false, depthFunc: THREE.LessDepth, side: THREE.DoubleSide, roughness: RH.rough, metalness: 0, ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.3 } : {}) }), RH.gloss), 0.9, RIM.hairLo);
           const sm = new THREE.SkinnedMesh(hm.geometry, soft); sm.bind(hm.skeleton, hm.bindMatrix); sm.frustumCulled = false; sm.receiveShadow = true; sm.renderOrder = 2; base.parent.add(sm); body.realHairSoft = sm;
         }
       }
