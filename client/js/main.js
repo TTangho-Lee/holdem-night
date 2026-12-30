@@ -477,20 +477,15 @@ socket.on('handEnd', res => {
 });
 
 // ---------- HUD ----------
-// 세로 화면: 알림이 '누구 차례' 글자와 공개 패널을 덮지 않게 둘 중 아래쪽 바로 밑에 띄움
+// 알림 자리: 보드 카드 바로 아래 빈 테이블. 거기가 좁으면(옆자리에서 볼 때 등) 위쪽 목록·차례 글자 밑 (딜러 얼굴과 카드를 덮지 않게)
 function placeToast() {
-  const t = $('#toast');
-  if (innerWidth > 640) { t.style.removeProperty('top'); return; }
+  const t = $('#toast'), b = world && world.boardScreenRect && world.boardScreenRect(), h = t.offsetHeight || 44;
+  const ah = $('#afterHand'), lim = ah && !ah.classList.contains('hidden') && ah.offsetParent !== null ? ah.getBoundingClientRect().top : innerHeight - (innerWidth <= 640 ? 170 : 110);
   let y = 0;
-  for (const id of ['tableInfo', 'showPanel']) { const e = $('#' + id); if (e && !e.classList.contains('hidden') && e.offsetParent !== null) { const r = e.getBoundingClientRect(); if (r.height > 2) y = Math.max(y, r.bottom); } }
-  if (y) y += 6;
-  // 옆자리에서 보면 보드가 화면 위쪽에 와서 알림이 보드 카드를 가림 → 보드 아래(안 되면 위)로 비켜 띄움
-  const b = world && world.boardScreenRect && world.boardScreenRect(), h = t.offsetHeight || 44, w = t.offsetWidth || 260;
-  const top0 = y || t.getBoundingClientRect().top;
-  if (b && top0 < b.bottom && top0 + h > b.top && innerWidth / 2 + w / 2 > b.left && innerWidth / 2 - w / 2 < b.right) {
-    const ah = $('#afterHand'), lim = ah && !ah.classList.contains('hidden') && ah.offsetParent !== null ? ah.getBoundingClientRect().top : innerHeight - 170;
-    if (b.bottom + 8 + h <= lim) y = b.bottom + 8;
-    else if (b.top - 8 - h >= (y || 0)) y = b.top - 8 - h;
+  if (b && b.bottom > innerHeight * 0.2 && b.bottom + 10 + h <= lim) y = b.bottom + 10;
+  else if (innerWidth <= 640) {
+    for (const id of ['tableInfo', 'seatBar']) { const e = $('#' + id); if (e && e.offsetParent !== null) { const r = e.getBoundingClientRect(); if (r.height > 2) y = Math.max(y, r.bottom + 6); } }
+    if (b && y < b.bottom && y + h > b.top && b.top - 8 - h >= y) y = b.top - 8 - h;
   }
   if (y) t.style.setProperty('top', Math.round(y) + 'px', 'important'); else t.style.removeProperty('top');
 }
@@ -876,20 +871,6 @@ function updateHud() {
   // 내 칩·베팅은 숫자 HUD로 (3D 시선 표시는 상대 칩만)
   $('#myInfo').classList.toggle('hidden', !me);
   if (me) $('#myInfo').innerHTML = `<b>${me.chips.toLocaleString()}</b>` + (me.bet ? `<small>베팅 ${me.bet.toLocaleString()}</small>` : '');
-  // 공개된 카드(쇼다운·카드 오픈·올인)를 화면에 크게: 3D 카드가 작게 보여도 누가 뭘 들었는지 바로 알 수 있게
-  const win = new Set((st.results?.pots || []).flatMap(p => p.winners));
-  const shown = st.seats.map((p, i) => p && p.hole && p.shown && p.shown.some(Boolean) && !p.folded ? { p, i } : null).filter(Boolean);
-  $('#showPanel').classList.toggle('hidden', !shown.length);
-  if (shown.length) $('#showPanel').innerHTML = shown.map(({ p, i }) => {
-    const cs = p.hole.map((c, k) => (c && p.shown[k] ? cardChip(c) : '<i class="mc back">?</i>')).join('');
-    const full = p.hole.every((c, k) => c && p.shown[k]);
-    // 족보는 화면에서 이미 뒤집힌 보드 카드까지만으로 계산 (올인 런아웃 때 턴·리버가 뒤집히기 전에 결과가 미리 보이지 않게)
-    const up = st.stage === 'showdown' && world.cardsCollected ? st.board.length : Math.min(st.board.length, world.faceUpBoard()); // 카드를 다 걷은 뒤에도 족보는 그대로 (예전엔 걷히는 순간 족보 글자만 사라짐)
-    // 런아웃 중·쇼다운 모두 같은 형식(예: '투 페어 (Q, 7)')으로 (예전엔 쇼다운 끝나면 서버 이름 '투페어'로 바뀌어 표기가 달라짐)
-    const hn = full && up >= 3 ? handLabel(p.hole, st.board.slice(0, up)) : p.handName && up >= st.board.length ? p.handName : '';
-    return `<div class="${win.has(i) ? 'win' : ''}"><span class="nm">${esc(p.name)}</span>${cs}<em>${hn || ''}</em></div>`;
-  }).join('');
-  placeShowPanel();
   placeToast();
   // 누구 차례인지
   const ta = st.toAct >= 0 ? st.seats[st.toAct] : null;
@@ -937,7 +918,7 @@ function updateHud() {
   $('#peekBtn').classList.toggle('hidden', mySeat < 0);
   $('#boardBtn').classList.toggle('hidden', mySeat < 0);
   const gHide = mySeat < 0 || st.stage === 'showdown'; // 쇼다운 때는 숨김
-  $('#gestures').classList.toggle('hidden', gHide);
+  $('#gestures').classList.toggle('hidden', gHide); $('#gestBtn').classList.toggle('hidden', gHide); if (gHide) openGest(false);
   $('#standBtn').classList.toggle('hidden', !(me && (!me.inHand || me.folded || st.stage === 'waiting' || st.stage === 'showdown')));
   $('#startBtn').classList.toggle('hidden', !canStart || mySeat < 0);
   $('#startBtn').disabled = players.filter(p => p.chips > 0).length < 2;
@@ -1118,30 +1099,25 @@ function myTurnBody(st) {
   return (toCall > 0 ? `콜 ${toCall.toLocaleString()}` : '체크할 수 있어요') + ` · 팟 ${(st.pot || 0).toLocaleString()}`;
 }
 // 일시정지 안내: 쇼다운 공개 카드가 테이블에 있는 동안은 띄우지 않음 (예전엔 테이블 가운데에서 보드·공개 카드를 덮음)
-// 세로 화면: 공개 패널이 길어지면(여러 명 공개) 옆자리에서 보는 보드 카드를 덮음 → 보드 위로 끌어올림 (자리 막대 아래까지만)
-function placeShowPanel() {
-  const sp = $('#showPanel'), gs = $('#gestures');
-  const on = innerWidth <= 640 && !sp.classList.contains('hidden');
-  if (!on) { sp.style.removeProperty('top'); gs.style.removeProperty('top'); return; }
-  sp.style.removeProperty('top');
-  let r = sp.getBoundingClientRect();
-  const b = world.boardScreenRect && world.boardScreenRect();
-  if (b && r.bottom > b.top - 4 && r.top < b.bottom && r.right > b.left && r.left < b.right) {
-    const bar = $('#seatBar'), tb = $('#topbar');
-    const minTop = Math.max(tb ? tb.getBoundingClientRect().bottom : 40, bar && bar.offsetParent !== null ? bar.getBoundingClientRect().bottom : 0) + 6;
-    const top = Math.max(minTop, Math.round(b.top - 4 - r.height));
-    if (top < r.top) { sp.style.setProperty('top', top + 'px', 'important'); r = sp.getBoundingClientRect(); }
-  }
-  // 공개 패널(2열, 화면 너비)이 오른쪽 동작 버튼 줄을 덮지 않게 버튼 줄을 패널 아래로 내림
-  gs.style.setProperty('top', Math.round(r.bottom + 8) + 'px', 'important');
+// 폰: 동작 버튼은 하나로 접어 두고(🙂), 보드 카드 아래 오른쪽에 둠. 누르면 옆으로 펼쳐짐 (예전엔 세로 줄이 다섯 번째 보드 카드를 가림)
+const phoneUi = () => innerWidth <= 640 || innerHeight <= 500;
+function placeGest() {
+  const gb = $('#gestBtn'), gs = $('#gestures');
+  if (!phoneUi()) { gb.style.removeProperty('top'); gs.style.removeProperty('top'); return; }
+  const b = world.boardScreenRect && world.boardScreenRect(), H = innerHeight, tall = innerWidth <= 640;
+  let y = tall ? H * 0.55 : H * 0.42;
+  if (b && tall) y = b.right > innerWidth - 60 ? b.bottom + 12 : Math.max(b.top, H * 0.3);
+  y = Math.round(Math.max(tall ? 190 : 60, Math.min(y, H - (tall ? 330 : 190))));
+  gb.style.top = y + 'px'; gs.style.setProperty('top', y + 'px', 'important');
 }
+function openGest(on) { $('#gestures').classList.toggle('open', on); $('#gestBtn').classList.toggle('open', on); }
 function cardsOnTable() { return !!state && state.stage === 'showdown' && !world.cardsCollected; }
 function updPause() {
   $('#pauseOverlay').classList.toggle('hidden', !(state && state.paused) || cardsOnTable());
   const tw = state && state.tourney && state.tourney.winner;
   if (tw != null) $('#waitMsg').classList.toggle('hidden', cardsOnTable());
 }
-setInterval(() => { updPause(); if (state && !$('#showPanel').classList.contains('hidden')) placeShowPanel(); }, 300);
+setInterval(() => { updPause(); if (state) placeGest(); }, 300);
 // 딜링 연출이 끝나면 버튼 활성화
 let lastUp = -1;
 setInterval(() => {
@@ -1247,7 +1223,10 @@ world.onBeerHit = () => {
   d.classList.remove('on'); void d.offsetWidth; d.classList.add('on');
 };
 
+$('#gestBtn').onclick = () => { placeGest(); openGest(!$('#gestures').classList.contains('open')); };
+document.addEventListener('pointerdown', e => { if ($('#gestures').classList.contains('open') && !e.target.closest('#gestures, #gestBtn, #beerPick')) openGest(false); });
 document.querySelectorAll('#gestures button').forEach(b => b.onclick = () => {
+  if (b.dataset.g !== 'beer') setTimeout(() => openGest(false), 180);
   const g = b.dataset.g, ch = world.selfChar();
   if (!ch) return;
   if (b.dataset.pick) { if ($('#beerPick').classList.contains('hidden')) openBeerPick(); else closeBeerPick(); return; }
@@ -1467,7 +1446,7 @@ setInterval(renderLvl, 1000);
 socket.on('tourneyEnd', ({ name }) => toast(`🏆 ${name} 토너먼트 우승!`, true));
 
 // 좌석 칩 목록: 이름·칩·이번 베팅·마지막 액션 (자리 순서대로, 나도 포함, 폴드·자리비움은 흐리게)
-// 세로 폰은 위쪽 가로 줄, 가로 화면·PC는 왼쪽 위 팟 표시 아래 세로 목록
+// 세로 폰은 위쪽에 다섯 칸씩 두 줄(9명이 한눈에), 가로 화면·PC는 왼쪽 위 팟 표시 아래 세로 목록
 function renderSeatBar(st) {
   const el = $('#seatBar');
   const on = st.stage !== 'waiting' || st.seats.filter(Boolean).length > 1;
@@ -1475,24 +1454,40 @@ function renderSeatBar(st) {
   el.classList.toggle('hidden', !on);
   if (!on) return;
   const n = st.seats.length, out = [];
+  // 공개된 카드(쇼다운·카드 오픈·올인)는 그 사람 칸 안에 크게: 3D 카드가 작게 보여도 누가 뭘 들었는지 바로 알 수 있게 (예전엔 따로 뜬 판이 이 목록·딜러 얼굴을 덮음)
+  const win = new Set((st.results?.pots || []).flatMap(p => p.winners));
+  // 족보는 화면에서 이미 뒤집힌 보드 카드까지만으로 계산 (올인 런아웃 때 턴·리버가 뒤집히기 전에 결과가 미리 보이지 않게)
+  const up = st.stage === 'showdown' && world.cardsCollected ? st.board.length : Math.min(st.board.length, world.faceUpBoard()); // 카드를 다 걷은 뒤에도 족보는 그대로
+  let nShow = 0;
   for (let k = 1; k <= n; k++) {
     const i = k - 1, p = st.seats[i];
     if (!p) continue;
     const away = !p.connected || p.sitOut, dim = away || p.folded || (st.tourney && p.chips === 0) || (!p.inHand && st.stage !== 'waiting');
     const out_ = st.tourney && p.chips === 0 && !(p.inHand && !p.folded && st.stage !== 'showdown'); // 토너먼트 탈락 (예전엔 '0'·'자리비움'으로만 보여 헷갈림)
     const act = out_ ? '탈락' : away ? '자리비움' : p.lastAction || (p.allIn ? '올인' : '');
-    out.push(`<div class="sb${i === mySeat ? ' me' : ''}${dim ? ' dim' : ''}${st.toAct === i ? ' turn' : ''}"><b>${esc(p.name)}${i === mySeat ? ' (나)' : ''}</b><span>${(p.chips).toLocaleString()}${p.bet ? ` · <i>${p.bet.toLocaleString()}</i>` : ''}</span><em>${esc(act)}</em></div>`);
+    let cards = '';
+    if (p.hole && p.shown && p.shown.some(Boolean) && !p.folded) {
+      nShow++;
+      const full = p.hole.every((c, k) => c && p.shown[k]);
+      const hn = full && up >= 3 ? handLabel(p.hole, st.board.slice(0, up)) : p.handName && up >= st.board.length ? p.handName : '';
+      const [h1, h2 = ''] = hn.split(/ (?=\()/); // '투 페어 (Q, 7)' → 좁은 폰 칸에서는 앞부분만
+      cards = `<u>${p.hole.map((c, k) => (c && p.shown[k] ? cardChip(c) : '<i class="mc back">?</i>')).join('')}<q>${h1}<s> ${h2}</s></q></u>`;
+    }
+    out.push(`<div class="sb${cards ? ' show' : ''}${cards && win.has(i) ? ' win' : ''}${i === mySeat ? ' me' : ''}${dim ? ' dim' : ''}${st.toAct === i ? ' turn' : ''}"><b>${esc(p.name)}${i === mySeat ? ' (나)' : ''}</b><span>${(p.chips).toLocaleString()}${p.bet ? ` · <i>${p.bet.toLocaleString()}</i>` : ''}</span><em>${esc(act)}${p.bet && !/\d/.test(act) ? ` <i>${p.bet.toLocaleString()}</i>` : ''}</em>${cards}</div>`);
   }
   el.innerHTML = out.join('');
-  // 8~9명이면 칸이 화면 밖으로 넘침(가로 스크롤, 스크롤바 숨김) → 지금 차례인 칸이 보이게 맞춤
+  document.body.classList.toggle('showing', nShow > 0);
   const tc = el.querySelector('.sb.turn');
-  if (tc && (tc.offsetLeft < el.scrollLeft || tc.offsetLeft + tc.offsetWidth > el.scrollLeft + el.clientWidth)) el.scrollLeft = Math.max(0, tc.offsetLeft - (el.clientWidth - tc.offsetWidth) / 2);
   requestAnimationFrame(() => placeSeatBar(tc));
 }
 // 가로 화면·PC: 목록을 팟 표시 바로 아래에 두고, 왼쪽 아래 버튼들(구석 채팅창 입력줄 자리 포함)까지만 늘어나게. 넘치면 지금 차례가 보이게 스크롤
 function placeSeatBar(tc) {
   const el = $('#seatBar');
-  if (innerWidth <= 640 || el.offsetParent === null) { el.style.removeProperty('--sbTop'); el.style.removeProperty('--sbMax'); return; }
+  if (innerWidth <= 640 || el.offsetParent === null) {
+    el.style.removeProperty('--sbTop'); el.style.removeProperty('--sbMax');
+    if (el.offsetParent !== null) document.body.style.setProperty('--under', Math.round(el.getBoundingClientRect().bottom + 6) + 'px'); // 차례 글자 등은 이 목록 바로 밑에
+    return;
+  }
   const ti = $('#tableInfo').getBoundingClientRect(), tb = $('#topbar').getBoundingClientRect();
   const top = Math.round(Math.max(tb.bottom, ti.height > 2 ? ti.bottom : 0) + 6);
   let low = innerHeight - 10;
@@ -1500,7 +1495,7 @@ function placeSeatBar(tc) {
     const b = $(q)?.getBoundingClientRect();
     if (b && b.height > 0 && b.left < 10 + el.offsetWidth && b.top > innerHeight * 0.35) low = Math.min(low, b.top);
   }
-  if (miniOn) low -= ($('#chatMiniForm')?.offsetHeight || 40) + 40; // 구석 채팅창 입력줄과 한두 줄은 남김
+  if (miniOn && !(innerHeight <= 500 && document.body.classList.contains('showing'))) low -= ($('#chatMiniForm')?.offsetHeight || 40) + 40; // 구석 채팅창 입력줄과 한두 줄은 남김
   el.style.setProperty('--sbTop', top + 'px');
   el.style.setProperty('--sbMax', Math.max(48, low - 6 - top) + 'px');
   if (tc && (tc.offsetTop < el.scrollTop || tc.offsetTop + tc.offsetHeight > el.scrollTop + el.clientHeight)) el.scrollTop = Math.max(0, tc.offsetTop - (el.clientHeight - tc.offsetHeight) / 2);
@@ -1579,7 +1574,7 @@ window.addEventListener('keydown', e => {
 // 위치: 왼쪽 아래 버튼들(카드 보기·내 칩·리바인·카드 공개 줄 등) 바로 위.
 // 위쪽엔 팟 표시·공개 패널이 있으니, 자리가 모자라면 지난 줄을 줄여서 겹치지 않게
 const MINI_BELOW = ['#peekBtn', '#boardBtn', '#myInfo', '#rebuyBtn', '#actionPanel', '#afterHand', '#rebuyBox'];
-const MINI_ABOVE = ['#tableInfo', '#showPanel', '#seatBar', '#topbar'];
+const MINI_ABOVE = ['#tableInfo', '#seatBar', '#topbar'];
 let miniKey = '';
 function placeMini() {
   const mini = $('#chatMini');

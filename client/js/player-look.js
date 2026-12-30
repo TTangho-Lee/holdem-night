@@ -64,7 +64,7 @@ function inject(m, kind, u, o) {
         diffuseColor.rgb *= mix(vec3(1.0), uSkinG, sk);
         if (uRef.y > 0.0) diffuseColor.rgb = mix(diffuseColor.rgb, uHairT * clamp(pow(L0 / uRef.x, uRef.y), 0.3, 2.4), hr);
         if (uRef.w > 0.0) diffuseColor.rgb = mix(diffuseColor.rgb, uTopT * clamp(pow(L0 / uRef.z, uRef.w), 0.35, 1.9), tp);
-        diffuseColor.rgb *= mix(1.0, 0.55 + 0.5 * vAo, ey); // 눈: 눈꺼풀 그늘
+        diffuseColor.rgb *= mix(1.0, 0.68 + 0.45 * vAo, ey); // 눈: 눈꺼풀 그늘
       }`);
     f = f.replace('#include <roughnessmap_fragment>', `float roughnessFactor = ${hair ? '0.62' : 'mix(mix(mix(0.9 - 0.25 * gl, 0.6 - 0.2 * gl, sk), 0.72, hr), 0.09, ey)'};`);
     if (hi) f = f.replace('#include <lights_physical_fragment>', THREE.ShaderChunk.lights_physical_fragment.replace('float specularIntensityFactor = specularIntensity;', `float specularIntensityFactor = ${hair ? '0.35' : 'mix(mix(mix(0.25, 0.3 + 0.7 * gl, sk), 0.25, hr), 1.0, ey)'};`)
@@ -109,7 +109,13 @@ function inject(m, kind, u, o) {
       #include <lights_fragment_end>
       { vec3 a = diffuseColor.rgb; float l = dot(reflectedLight.directDiffuse, vec3(0.333)); // 살: 그림자 경계에 붉은 기가 번짐
         reflectedLight.directDiffuse += a * vec3(0.20, 0.05, 0.03) * smoothstep(0.0, 0.25, l) * (1.0 - smoothstep(0.25, 0.9, l)) * sk;
-        reflectedLight.indirectDiffuse *= mix(vec3(1.0), vec3(1.05, 0.98, 0.95), sk); }`);
+        reflectedLight.indirectDiffuse *= mix(vec3(1.0), vec3(1.07, 0.985, 0.94), sk); }`); // 살: 그늘 쪽도 따뜻하게 (예전엔 그늘진 얼굴이 잿빛)
+    if (!hair) f = f.replace('#include <opaque_fragment>', `{ // 살: 어두운 색 되살리기(TOE)와 고른 둘레 빛에 씻긴 혈색을 되돌리고 명암을 조금 또렷하게. 눈: 보는 쪽 위에서 비친 작은 빛점
+        float sl = dot(outgoingLight, vec3(0.299, 0.587, 0.114)); vec3 sc = max(sl + (outgoingLight - sl) * 1.06, 0.0);
+        outgoingLight = mix(outgoingLight, sc * (0.88 + 0.28 * smoothstep(0.02, 0.42, sl)), sk);
+        ${head ? `vec3 er = reflect(-normalize(vViewPosition), normalize(normal)); float cl = smoothstep(0.972, 0.99, dot(er, normalize(vec3(-0.34, 0.52, 0.78)))) + 0.12 * smoothstep(0.93, 0.98, dot(er, normalize(vec3(0.42, -0.2, 0.88))));
+        outgoingLight += vec3(1.0, 0.95, 0.88) * cl * 0.85 * ey * smoothstep(0.25, 0.7, vAo);` : ''} }
+      #include <opaque_fragment>`);
     f = f.replace('#include <opaque_fragment>', `${low ? '' : `{ vec3 rn = normalize(normal), rv = normalize(vViewPosition); // 가장자리 빛: 어두운 벽에서 윤곽이 떨어져 보이게 (딜러와 같은 식)
         float edge = pow(1.0 - clamp(abs(dot(rn, rv)), 0.0, 1.0), 2.6), upw = smoothstep(-0.25, 0.55, (vec4(rn, 0.0) * viewMatrix).y);
         outgoingLight += vec3(1.0, 0.82, 0.64) * 0.2 * vAo * edge * upw * (${hair ? '0.3' : 'mix(0.16, 0.42, sk)'} + 0.6 * diffuseColor.rgb) * (1.0 - 0.6 * clamp(dot(outgoingLight, vec3(0.299, 0.587, 0.114)), 0.0, 1.0)); }

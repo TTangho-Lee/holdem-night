@@ -1362,7 +1362,7 @@ export class World {
     this.renderer.setSize(w, h, false);
     this.fx?.setSize(w, h);
     this.camera.aspect = w / h;
-    this.baseFov = w / h < 0.8 ? 84 : w / h < 1.3 ? 74 : 62;
+    this.baseFov = w / h < 0.8 ? 97 : /* 폰 세로: 딜러 양옆 사람 얼굴까지 보이게 (예전 84는 팔만 보임) */ w / h < 1.3 ? 74 : 62;
     this.camera.fov = this.baseFov;
     if (this.spec) this.placeSpecCam();
     this.camera.updateProjectionMatrix();
@@ -2552,7 +2552,7 @@ export class World {
         }
         boardFov = Math.max(20, Math.min(100, 2 * Math.atan(Math.max(ty, tx / this.camera.aspect) * 1.08) * 180 / Math.PI));
       }
-      const target = this.spec ? this.specFov : peek ? this.baseFov * (this.camera.aspect < 1 ? (this.peekFovP ?? 0.9) : (this.peekFovL ?? 0.85)) : /* 세로 화면: 양손이 다 보이게 덜 확대 */ board ? boardFov : this.baseFov;
+      const target = this.spec ? this.specFov : peek ? this.baseFov * (this.camera.aspect < 1 ? (this.peekFovP ?? 0.78) : (this.peekFovL ?? 0.85)) : /* 세로 화면: 양손이 다 보이게 덜 확대 */ board ? boardFov : this.baseFov;
       // 카드 볼 때: 들린 카드 쪽으로 시선을 정확히 맞춤
       if (ch && !this.spec) {
         const k = ch.cur.peekV || 0, cam = this.camera;
@@ -2626,6 +2626,8 @@ export class World {
           _qa.premultiply(pq.invert());
           cam.position.lerp(cam.parent.worldToLocal(P), w); cam.quaternion.slerp(_qa, w);
         }
+        // 폰 세로: 시선을 조금 들어 위쪽(딜러·옆 사람)이 참가자 목록 밑으로 내려오고, 아래쪽 빈 나무 테두리는 덜 보이게
+        if (!tp && cam.aspect < 0.8) cam.rotateX((this.tiltP ?? 0.088) * (1 - Math.min(1, k)) * (1 - (this._bk || 0)));
         // 화질 높음: 숨 쉬듯 아주 살짝 흔들리는 시점 (0.1도 안팎). 카드 볼 때와 보드 볼 때는 줄임
         if (this.hq && !tp && this.sway !== false) {
           const sk = (1 - 0.7 * Math.min(1, k)) * (1 - 0.7 * (this._bk || 0));
