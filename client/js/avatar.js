@@ -180,6 +180,31 @@ function aimHinge(upper, bone, child, targetW) {
   setWorldQuat(bone, _hq2.multiply(_hq).multiply(_q3));
 }
 
+// 아래팔 비틀림을 팔꿈치(0)에서 손목(1)까지 서서히: 뼈가 하나라 팔꿈치에서 통째로 돌아 살이 띠처럼 끊겨 보였음.
+// 덜 비틀린 뼈 둘(0·절반)을 더 두고 아래팔 살을 자리에 따라 나눠 맡김 (딜러 실사 몸, dealers.js 가 붙임)
+const _tq = new THREE.Quaternion();
+function twistFore(w, fore) { w.bones.forEach((b, i) => { b.position.copy(fore.position); b.scale.copy(fore.scale); b.quaternion.copy(fore.quaternion).multiply(_tq.setFromAxisAngle(w.axis, -w.a * (1 - i * 0.5))); }); }
+export function addForeTwist(body, mesh) {
+  const sk = mesh.skeleton, g = mesh.geometry, T = body.foreTwist = {}, SI = g.attributes.skinIndex, SW = g.attributes.skinWeight, P = g.attributes.position;
+  for (const S of ['R', 'L']) {
+    const f = sk.bones.findIndex(b => b.name.endsWith(`${S}_Forearm`)), h = sk.bones.findIndex(b => b.name.endsWith(`${S}_Hand`)); if (f < 0 || h < 0) { body.foreTwist = null; return; }
+    const at = i => new THREE.Vector3().setFromMatrixPosition(sk.boneInverses[i].clone().invert()), E = at(f), D = at(h).sub(E), l2 = D.lengthSq(), n0 = sk.bones.length;
+    const bones = [0, 1].map(() => { const b = new THREE.Bone(); b.name = `twist${S}`; sk.bones[f].parent.add(b); return b; });
+    T[S] = { bones, axis: new THREE.Vector3(1, 0, 0), a: 0 }; twistFore(T[S], sk.bones[f]);
+    for (const b of bones) { sk.bones.push(b); sk.boneInverses.push(sk.boneInverses[f].clone()); }
+    if (!g.userData.twisted) { const v = new THREE.Vector3(); for (let i = 0; i < SI.count; i++) {
+      let w = 0, k; const L = [];
+      for (k = 0; k < 4; k++) { const j = SI.getComponent(i, k), q = SW.getComponent(i, k); if (j === f) w += q; else if (q > 0) L.push([j, q]); }
+      if (w <= 0) continue;
+      const u = Math.min(1, Math.max(0, (v.fromBufferAttribute(P, i).sub(E).dot(D) / l2 - 0.06) / 0.86)) * 2;
+      if (u < 1) L.push([n0, w * (1 - u)], [n0 + 1, w * u]); else L.push([n0 + 1, w * (2 - u)], [f, w * (u - 1)]);
+      L.sort((a, b) => b[1] - a[1]); L.length = Math.min(4, L.length); const sum = L.reduce((a, b) => a + b[1], 0);
+      for (k = 0; k < 4; k++) { SI.setComponent(i, k, L[k]?.[0] ?? 0); SW.setComponent(i, k, (L[k]?.[1] ?? 0) / sum); }
+    } }
+  }
+  g.userData.twisted = true; sk.boneMatrices = null; sk.boneTexture?.dispose(); sk.boneTexture = null; sk.init();
+}
+
 // 위팔 롤: 쉬는 자세에서 바로 겨누면(aim) 팔을 머리 위로 들 때 쉬는 방향의 거의 반대쪽이라 위팔이 제 축으로
 // 한 프레임에 크게 돌았음(응징 치켜들기·턱 괴기). 위팔의 굽힘축(로컬 z)을 IK 평면의 팔꿈치 경첩축에 맞춰 돌려,
 // 팔 방향이 어디든 롤이 팔꿈치가 굽는 방향을 따라 이어지게 함 (팔꿈치 경첩축은 폴 벡터로 정해져 늘 연속)
@@ -668,6 +693,7 @@ export class AvatarBody {
       const phc = eff[k];
       const half = new THREE.Quaternion().setFromAxisAngle(axis, phc * sup * 0.5);
       setWorldQuat(fore, foreW.multiply(half));
+      if (this.foreTwist) { const w = this.foreTwist[S]; w.axis.copy(axis); w.a = phc * sup * 0.5; }
       // 한계에 걸린 만큼은 손도 덜 돌림 (손목에서 꺾여 돌지 않게)
       if (phc !== ph) want.premultiply(new THREE.Quaternion().setFromAxisAngle(axis.clone().applyQuaternion(foreW), (phc - ph) * sup));
       setWorldQuat(hand, want);
@@ -756,6 +782,7 @@ export class AvatarBody {
         solve(pen);
       }
     }
+    if (this.foreTwist) for (const S of ['R', 'L']) twistFore(this.foreTwist[S], B[`${S}_Forearm`]);
     // 팔이 닿지 않는 만큼 몸을 더 숙임. 목표가 한 프레임에 확 바뀌어도(손 목표가 팔 길이를 막 넘을 때) 숙임이 툭 시작되지 않게 두 번 걸러 따라감
     const want = Math.min(ch.leanCap ?? 0.55, deficit * (ch.leanGain ?? 7));
     this.wantLean = (this.wantLean ?? want) + (want - (this.wantLean ?? want)) * (1 - Math.exp(-dt * 15));

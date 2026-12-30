@@ -1098,8 +1098,8 @@ export class World {
     later(0.25, () => {
       if (this.turnSeat !== seat || d.oneShot || d.track.busy(wclock, 0.9) || d.grabbed) return;
       const dir = l.clone().setY(0).normalize();
-      const x = Math.max(-0.38, Math.min(0.09, dir.x * 0.42)), z = Math.max(0.24, 0.12 + dir.z * 0.36); // 오른팔이 닿는 곳까지만 (한 걸음 옮기지 않게)
-      const out = v3(base.x + x, TABLE_Y + 0.12, base.z + z), hold = out.clone().add(v3(dir.x * 0.03, 0.025, 0.03)); // 손바닥을 위로 펴 '어서요' 하듯 살짝 들어 올림
+      const x = Math.max(-0.38, Math.min(0.09, dir.x * 0.42)), z = Math.max(0.37 - Math.max(0, -x - 0.2) * 0.6, 0.12 + dir.z * 0.36), up = 0.12 + 0.07 * Math.max(0, Math.min(1, (x + 0.3) / 0.25)); // 오른팔이 닿는 곳까지만 (한 걸음 옮기지 않게). 몸 앞을 가로지를 땐 가슴에서 떨어진 앞쪽 (예전 0.24 는 손목이 가슴 속에 들어갔음)
+      const out = v3(base.x + x, TABLE_Y + up, base.z + z), hold = out.clone().add(v3(dir.x * 0.03, 0.025, 0.03)); // 손바닥을 위로 펴 '어서요' 하듯 살짝 들어 올림
       this.hand([{ t: 0.6, p: out, pose: 'flat', roll: -1.5, look: head0 * 0.7, lead: 0.6 }, { t: 1.0, p: hold, pose: 'flat', roll: -1.6, look: head0 * 0.7, stay: 0.1 }]);
     });
   }
