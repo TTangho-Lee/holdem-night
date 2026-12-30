@@ -578,23 +578,32 @@ function smoothShoulders(mesh) {
 
 // 앉으면 허벅지를 따라 앞으로 눕는 퍼진 치마 앞자락이 위로 솟아 테이블 펠트를 뚫음 → 테이블 밑(딜러 자리 파임 원 바깥)에서는 높이를 테이블 아래로 눌러 둠
 // clip: x,z = 파임 원 중심, y = 반지름, w = 누를 높이 (99면 끔). 월드가 매 프레임 앉아 있을 때만 켬
-function clipUnderTable(mat, clip) {
+// low: 실사 몸처럼 치마가 몸과 한 덩어리일 때 - 아랫몸(선 자세에서 허리 아래, 손 안쪽)만 누름. 값은 점 위치를 cm 로 되돌리는 행렬 (slim.js 가 줄인 모양이면 그 행렬)
+// lap: 골반 높이(월드 y). 앉거나 일어설 때 허벅지를 따라 올라온 치마가 무릎 위로 부풀지 않게, 아랫몸은 골반보다 조금 위에서 부드럽게 멈춤
+function clipUnderTable(mat, clip, low = null, lap = null) {
   const prev = mat.onBeforeCompile, prevKey = mat.customProgramCacheKey?.bind(mat), own = prev && prev !== THREE.Material.prototype.onBeforeCompile;
   mat.onBeforeCompile = (sh, r) => {
     if (own) prev(sh, r); // 가장자리 빛(rim)처럼 먼저 붙은 수정도 그대로
     sh.uniforms.uClip = clip;
-    sh.vertexShader = 'uniform vec4 uClip;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
+    if (low) Object.assign(sh.uniforms, { uClipCm: { value: low }, uLap: lap });
+    sh.vertexShader = (low ? 'uniform mat4 uClipCm;\nuniform float uLap;\n' : '') + 'uniform vec4 uClip;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
       {
         vec4 cw = modelMatrix * vec4(transformed, 1.0);
         vec2 dd = cw.xz - uClip.xz;
-        if (uClip.w < 50.0 && dot(dd, dd) > uClip.y * uClip.y && cw.y > uClip.w) {
-          cw.y = uClip.w;
+        ${low ? `vec3 cm = (uClipCm * vec4(position, 1.0)).xyz; bool cl = cm.y < 90.0 && abs(cm.x) < 45.0;
+        if (cl && cw.y > uLap) {
+          cw.y = mix(cw.y, uLap + 0.07 * (1.0 - exp((uLap - cw.y) / 0.07)), smoothstep(90.0, 80.0, cm.y));
+          mvPosition = viewMatrix * cw;
+          gl_Position = projectionMatrix * mvPosition;
+        }` : 'const bool cl = true;'}
+        if (cl && uClip.w < 50.0 && dot(dd, dd) > uClip.y * uClip.y && cw.y > uClip.w${low ? ' - 0.08' : ''}) { // 실사 몸은 칩 통 바닥보다도 아래로
+          cw.y = uClip.w${low ? ' - 0.08' : ''};
           mvPosition = viewMatrix * cw;
           gl_Position = projectionMatrix * mvPosition;
         }
       }`);
   };
-  mat.customProgramCacheKey = () => 'clipUnderTable' + (own && prevKey ? prevKey() : '');
+  mat.customProgramCacheKey = () => 'clipUnderTable' + (low ? 'Low' : '') + (own && prevKey ? prevKey() : '');
   return mat;
 }
 
@@ -618,6 +627,11 @@ export function dressDealer(body, assets) {
     const RH = assets.real.hair;
     hideOldSkin(base, M, RH ? new Set() : assets.real.keep, !!assets.meta.sealedMouth); // 새 머리카락이 있으면 원래 머리 덩어리 껍데기도 숨김
     const rm = realBody(base, assets.real);
+    { // 치마가 몸과 한 덩어리인 실사 몸: 앉으면 앞자락이 테이블 위로 솟지 않게 (그림자도 같이)
+      const clip = body.skirtClip = { value: new THREE.Vector4(0, 0, 0, 99) }, cm = assets.real.g.userData.dq || new THREE.Matrix4(), lap = body.lapY = { value: 99 };
+      for (const x of [rm.material].flat()) clipUnderTable(x, clip, cm, lap);
+      rm.customDepthMaterial = clipUnderTable(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }), clip, cm, lap);
+    }
     base.parent.add(rm); body.realMesh = rm;
     if (RH) {
       keepLashes(base, M); // 원래 머리카락 묶음에서 속눈썹만 남김
@@ -657,7 +671,7 @@ export function dressDealer(body, assets) {
     if (fv && sh.material.isMeshPhysicalMaterial) fabric(sh.material, fv, sh.geometry);
     sh.castShadow = true; sh.receiveShadow = true;
     if (kind === 'skirt') {
-      const clip = body.skirtClip = { value: new THREE.Vector4(0, 0, 0, 99) };
+      const clip = body.skirtClip ||= { value: new THREE.Vector4(0, 0, 0, 99) };
       clipUnderTable(sh.material, clip);
       sh.customDepthMaterial = clipUnderTable(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }), clip); // 그림자도 같이
     }

@@ -34,6 +34,12 @@ function parse(buf) {
 // ── 재질 ──
 // 딜러에게는 앞에서 비추는 전용 조명이 있지만 플레이어 얼굴은 램프를 등진 그늘이라 거의 검게 묻혔음
 // → 테이블 위 가운데 쪽에서 얼굴로 오는 부드러운 빛을 재질 안에서 하나 더함 (자리마다 조명을 놓으면 모든 재질이 무거워짐). 자리는 월드 좌표로 정해져 어느 자리든 앞에서 비춤
+// 평소 표정: smile 입꼬리, lid 눈꺼풀(크게 뜬 눈을 편하게), brow 눈썹(+올림 -내림), lop 왼쪽이 더 움직이는 정도
+const MOOD = {
+  Male_Adult_02: { smile: 0.16, lid: 0.17, brow: -0.06, lop: 0.2 }, Female_Adult_01: { smile: 0.24, lid: 0.05, brow: 0.06, lop: -0.12 }, Male_Adult_04: { smile: 0.12, lid: 0.1, brow: 0, lop: 0.16 },
+  Female_Adult_04: { smile: 0.34, lid: 0.05, brow: 0.05, lop: 0.1 }, Male_Adult_06: { smile: 0.3, lid: 0.09, brow: 0.1, lop: 0.25 }, Female_Adult_12: { smile: 0.12, lid: 0.13, brow: -0.05, lop: -0.2 },
+  Male_Adult_09: { smile: 0.22, lid: 0.2, brow: -0.05, lop: 0.1 }, Female_Adult_15: { smile: 0.3, lid: 0.07, brow: 0.08, lop: -0.15 }, Male_Adult_12: { smile: 0.12, lid: 0.2, brow: -0.12, lop: 0.12 }, Male_Adult_16: { smile: 0.2, lid: 0.11, brow: 0.05, lop: 0.2 },
+};
 export const KEY = { color: [1, 0.95, 0.88], mid: 1.5, low: 1.1, k: 0.45, y: 1.95, turn: 0.42, amb: [0.34, 0.325, 0.315] };
 // 화면 톤(Neutral)이 어두운 색의 가장 약한 칸을 0 으로 깎아 초록·국방색으로 뜨는 것 되돌리기 (dealers.js TOE 와 같은 식)
 const TOE = `{ float mn = min(outgoingLight.r, min(outgoingLight.g, outgoingLight.b)) * 1.1; outgoingLight += (mn < 0.04 ? sqrt(max(mn, 0.0) / 6.25) - mn : 0.04) / 1.1; }`;
@@ -164,6 +170,7 @@ export function loadPlayer(name, { quality, mobile, aniso = 4 }) {
     }
     mesh.material = [M[0], M[1]];
     root.userData.ref = h.ref;
+    root.userData.mood = MOOD[name];
     root.userData.faceK = { mouth: 1 - 0.8 * (h.smile || 0) }; // 쉬는 얼굴이 이미 살짝 웃고 있으므로, 웹캠 표정의 입꼬리는 그만큼 덜 움직임 (활짝 웃을 때 입이 찢어지지 않게)
     return root;
   });

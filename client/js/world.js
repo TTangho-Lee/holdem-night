@@ -2505,6 +2505,7 @@ export class World {
     }
     for (const d of [this.dealer, this.dealerOld]) { // 자리에 있을 때(앉기·일어서기 포함, 걸을 때만 끔): 치마 앞자락이 테이블 위로 솟지 않게 (dealers.js clipUnderTable)
       const c = d?.body?.skirtClip; if (!c) continue;
+      if (d.body.lapY && d.body.B?.Pelvis) { d.body.B.Pelvis.updateWorldMatrix(true, false); d.body.lapY.value = d.body.B.Pelvis.matrixWorld.elements[13]; }
       c.value.set(0, NOTCH_R0 - 0.01, -NOTCH_CY, d.walk ? 99 : TABLE_Y - 0.03);
     }
     this.placeDeck();
