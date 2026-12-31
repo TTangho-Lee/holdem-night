@@ -43,7 +43,7 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
       document.querySelector('#name').value = '나'; document.querySelector('#sitGo').click();
     });
     await until(() => p.evaluate(() => window.__world?.state?.you === 0), 15000);
-    await p.evaluate(() => { const W = window.__world; W.maxDt = 5; W.autoFx.tick = () => {}; }); // 느린 소프트웨어 그리기라 화질이 저절로 내려가지 않게
+    await p.evaluate(() => { const W = window.__world; W.maxDt = 5; if (W.autoFx) W.autoFx.tick = () => {}; }); // 느린 소프트웨어 그리기라 화질이 저절로 내려가지 않게
     log('fx tier', await p.evaluate(() => window.__world.fx?.tier));
     const code = await p.evaluate(() => window.__world.state.code);
     const strat = modes.includes('play') ? 'calling' : 'timeout';
