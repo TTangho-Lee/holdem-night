@@ -6,6 +6,7 @@
 #   y: [낮은, 높은] 삼각형 가운데 높이(cm, 바인드 자세), x: [최소 |x|, 최대 |x|], z: [낮은, 높은] (+z 앞)
 #   bones_not: 이 뼈가 주인인 삼각형 빼기(이름 일부), key: 기준 색(이 색과 Lab 거리 keyR 안만), keyR, uvbox: [[x0, y0, x1, y1], ...] 텍스처 사각형(0~1)
 #   cloth: true 면 옷감 지도(mat.png)의 옷 칸만
+#   op: "lift" 이면 칸 안에서 밝기가 t: [t0, t1] 를 넘는 텍셀을 gain 만큼 밝힘
 #   op: "skin" 이면 색을 옮기지 않고, 칸 안에서 밝기 below 아래(머리카락 색) 텍셀을 둘레 피부색으로 메움
 #   to: 목표 색(#rrggbb), contrast, detail, keep, feather(가장자리 흐림 px, 3072 기준)
 # skin_s.jpg 는 skin.jpg 를 같은 크기로 줄여 새로 씀
@@ -17,7 +18,8 @@ T = {'u16': np.uint16, 'u8': np.uint8, 'i8': np.int8, 'f32': np.float32, 'u32': 
 def load(d, name='body'):
     j = json.load(open(f'{d}/{name}.json')); buf = open(f'{d}/{j.get("bin", name + ".bin")}', 'rb').read()
     out = {}
-    for k, (o, n, c) in j['layout'].items():
+    for k, v in j['layout'].items():
+        o, n, c = v if len(v) > 2 else (*v, {'t': {'ind': 'u32', 'si': 'u16'}.get(k, 'f32'), 'k': [1.0] * (4 if k in ('str', 'sw', 'si') else 3 if k in ('pos', 'nrm', 'ind') else 2), 'b': [0.0] * (4 if k in ('str', 'sw', 'si') else 3 if k in ('pos', 'nrm', 'ind') else 2)})
         a = np.frombuffer(buf, T[c['t']], n // np.dtype(T[c['t']]).itemsize, o)
         m = len(c['k']); out[k] = a.reshape(-1, m).astype(np.float64) * np.array(c['k']) + np.array(c['b'])
     return j, out
@@ -64,7 +66,12 @@ def run(n, cfg):
             w *= np.clip((r.get('keyR', 25) - dist) / (r.get('keyR', 25) * 0.35), 0, 1)
         if r.get('cloth'):  # 옷감 지도(mat.png B: 옷이면 0.5 이상, 피부 0)로 옷 칸만
             mt = cv2.resize(cv2.imread(f'{d}/mat.png')[..., 0], (W, H), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255
-            w *= np.clip((mt - 0.3) / 0.15, 0, 1)
+            w *= np.clip((mt - 0.05) / 0.12, 0, 1)  # 옷감 B: 면 0.35·반짝이 0.25·트위드 높음, 피부 0
+        if r.get('op') == 'lift':  # 칸 안에서 밝기 t0~t1 를 넘는 텍셀만 gain 만큼 밝힘 (검은 옷 위 조금 밝은 라펠처럼 비슷한 어두운 색끼리 구분)
+            t0, t1 = r['t']; ww = cv2.GaussianBlur(w, (0, 0), r.get('feather', 2))
+            k = np.clip((cv2.GaussianBlur(L[..., 0], (0, 0), r.get('blur', 3)) - t0) / (t1 - t0), 0, 1); k = k * k * (3 - 2 * k)
+            out[..., 0] += r['gain'] * k * ww
+            print(f'd{n} {r.get("name", "")}: 밝힌 텍셀 {int(((k * ww) > 0.3).sum())}'); continue
         if r.get('op') == 'skin':  # 칸 안의 어두운 텍셀(머리카락 색)을 둘레 피부색으로 메움 (머리카락이 너무 내려온 곳)
             dk = ((w > 0.5) & (L[..., 0] < r.get('below', 40))).astype(np.uint8) * 255
             dk = cv2.dilate(dk, np.ones((5, 5), np.uint8))

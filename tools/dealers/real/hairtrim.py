@@ -19,16 +19,28 @@ def run(n, cfg):
     _, lab = connected_components(coo_matrix((np.ones(len(r)), (r, c)), shape=(nv, nv)), directed=False)
     tl = lab[I[:, 0]]; kill = np.zeros(len(I), bool)
     for q in cfg:
+        if 'x' not in q: continue
         for comp in np.unique(tl):
             t = np.where(tl == comp)[0]; m = P[np.unique(I[t])].mean(0)
             if not (q['x'][0] <= abs(m[0]) <= q['x'][1] and q['y'][0] <= m[1] <= q['y'][1] and q['z'][0] <= m[2] <= q['z'][1] and len(t) <= q.get('maxTris', 1e9)): continue
             if 'tips' in q: kill[t[(P[I[t]][:, :, 1] < q['tips']).all(1)]] = True
             else: kill[t] = True
-    o, nb, cc = j['layout']['ind']; assert cc['t'] in ('u16', 'u32') and cc['k'] == [1, 1, 1] and cc['b'] == [0, 0, 0]
+    L = j['layout']['ind']; o, nb = L[0], L[1]; cc = L[2] if len(L) > 2 else {'t': 'u32', 'k': [1, 1, 1], 'b': [0, 0, 0]}
+    assert cc['t'] in ('u16', 'u32') and cc['k'] == [1, 1, 1] and cc['b'] == [0, 0, 0]
     T = np.uint16 if cc['t'] == 'u16' else np.uint32
     buf = bytearray(open(f'{d}/hair.bin', 'rb').read()); ind = np.frombuffer(buf, T, nb // np.dtype(T).itemsize, o).reshape(-1, 3).copy()
     ind[kill] = ind[kill][:, :1]  # 세 점을 같은 점으로 → 그려지지 않음
-    buf[o:o + nb] = ind.tobytes(); open(f'{d}/hair.bin', 'wb').write(bytes(buf))
+    buf[o:o + nb] = ind.tobytes()
+    for q in cfg:  # "shade": 가닥 안쪽 그늘(strand w)을 밝힘 — 가닥 뿌리가 모이는 정수리 가마가 검은 점으로 보일 때. {"center": [x,y,z], "r": cm, "min": 0~1}
+        sh = q.get('shade')
+        if not sh: continue
+        so, sn, sc = j['layout']['str']; assert sc['t'] == 'i8'
+        st = np.frombuffer(buf, np.int8, sn, so).reshape(-1, 4).copy()
+        dd = np.linalg.norm(P - np.array(sh['center']), axis=1); k = np.clip(1 - dd / sh['r'], 0, 1) ** 0.7
+        w = st[:, 3] * sc['k'][3]; nw = np.maximum(w, w + (sh['min'] - w) * k)
+        st[:, 3] = np.clip(np.round(nw / sc['k'][3]), -127, 127).astype(np.int8)
+        buf[so:so + sn] = st.tobytes(); print(f'd{n} 가닥 그늘 밝힘: 점 {int((k > 0).sum())}')
+    open(f'{d}/hair.bin', 'wb').write(bytes(buf))
     print(f'd{n} 머리카락 삼각형 {int(kill.sum())} / {len(I)} 지움')
 
 if __name__ == '__main__':

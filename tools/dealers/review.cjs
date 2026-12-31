@@ -189,24 +189,26 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
         await mannequinOn(false); await p.setViewport({ width: SW, height: SH }); await sleep(300); await stepBy(2, 8);
       }
       if (modes.includes('play')) {
-        // 한 판: 섞기 → 돌리기 → 플랍. 나(0번)는 차례가 오면 체크/콜
-        await p.evaluate(() => { const b = document.querySelector('#startBtn'); if (b && !b.classList.contains('hidden')) b.click(); });
+        // 한 판: 섞기 → 돌리기 → 플랍·턴·리버. 나(0번)는 차례가 오면 체크/콜. 순간마다 정면·옆·자리 몇 곳에서
+        const st0 = await p.evaluate(() => { const b = document.querySelector('#startBtn'); const s = window.__world.state; if (b && !b.classList.contains('hidden') && s.stage === 'waiting') b.click(); return s.stage + ' btn:' + (b ? b.className : '-'); });
+        log('play start', st0);
         await until(() => p.evaluate(() => window.__world.state.stage !== 'waiting'), 15000);
-        const tsList = (process.env.TS || '0.8,2.0,3.2,4.4,6.6,8.0').split(',').map(Number);
-        await until(() => p.evaluate(() => !!window.__world.shuf), 20000);
+        const tsList = (process.env.TS || '0.8,2.0,3.2,4.4,6.6,8.0,10,13,16,19').split(',').map(Number);
         let t = 0;
-        const views = [[0, 1.35, 2.3, 0, 1.0, 0.3], [2.0, 1.3, 1.0, 0, 0.95, 0.35]];
+        const pv = JSON.parse(process.env.PLAYSEATS || '[4,1,7]');
         for (const at of tsList) {
-          await stepBy(at - t, Math.round((at - t) / 0.1)); t = at;
-          const urls = await render(views.map(v => ({ local: true, pos: v.slice(0, 3), at: v.slice(3), fov: 34, hide: [0, 1, 2, 3, 4, 5, 6, 7, 8] })));
-          urls.forEach((u, k) => save(`d${id}_play_t${at.toFixed(1).replace('.', '_')}_v${k}`, u));
+          for (let k = 0; t < at; k++) { const dd = Math.min(0.1, at - t); await p.evaluate(d => { const W = window.__world, s = W.state; if (s.toAct === s.you) document.querySelector('#callBtn')?.click(); W.step(d, 1); }, dd); t += dd; if (k % 3 === 2) await sleep(20); }
+          const sc = (await seatCams()).filter(c => pv.includes(c.i));
+          const urls = await render([{ local: true, pos: [0, 1.35, 2.3], at: [0, 1.0, 0.3], fov: 34, hide: [0, 1, 2, 3, 4, 5, 6, 7, 8] }, ...sc]);
+          const tag = await p.evaluate(() => window.__world.state.stage);
+          save(`d${id}_play_t${at.toFixed(1).replace('.', '_')}_front`, urls[0]);
+          sc.forEach((c, k) => save(`d${id}_play_t${at.toFixed(1).replace('.', '_')}_seat${c.i + 1}`, urls[k + 1]));
+          log('play', at, tag);
         }
-        // 다음 판을 위해 끝까지 빨리 (내 차례는 체크/콜)
-        for (let i = 0; i < 200; i++) {
+        for (let i = 0; i < 60; i++) {
           const st = await p.evaluate(() => { const W = window.__world, s = W.state; if (s.toAct === s.you) document.querySelector('#callBtn')?.click(); return s.stage; });
-          if (st === 'waiting' || st === 'showdown' && i > 20) break; await stepBy(1, 3);
+          if (st === 'waiting') break; await stepBy(1, 2);
         }
-        await stepBy(6, 12);
       }
     }
   } catch (e) { log('ERR', e.stack || e); }
