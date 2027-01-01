@@ -648,8 +648,8 @@
    "sigma": 7,
    "feather": 8,
    "tint": 0.5,
-   "maxk": 16,
-   "minL": 0.5
+   "maxk": 22,
+   "minL": 0.42
   }
  ],
  "1": [
@@ -923,8 +923,8 @@
    "sigma": 7,
    "feather": 8,
    "tint": 0.5,
-   "maxk": 16,
-   "minL": 0.5
+   "maxk": 22,
+   "minL": 0.42
   }
  ]
 }
