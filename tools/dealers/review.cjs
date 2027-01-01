@@ -153,6 +153,21 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
         return { a, pos: [pos.x, pos.y, pos.z], at: [at.x, at.y, at.z], fov, focus: dist }; }) };
     }, ANGS);
 
+    // 얼굴 가까이: 눈 뼈 두 개의 가운데를 기준으로 정면·옆에서 얼굴/머리~어깨를 찍을 카메라 (딜러 몸 방향 기준: 90 = 딜러의 왼쪽)
+    const headCams = (list) => p.evaluate(list => {
+      const W = window.__world, V = W.camera.position.constructor, d = W.dealer, r = d.root; r.updateMatrixWorld(true);
+      const eyes = []; let head = null; r.traverse(o => { if (o.isBone && /Eye/.test(o.name) && !/brow|lid|Lid|Brow/.test(o.name)) eyes.push(o); if (o.isBone && o.name === 'Bip01_Head') head = o; });
+      const E = new V(); if (eyes.length) { eyes.forEach(b => E.add(b.getWorldPosition(new V()))); E.multiplyScalar(1 / eyes.length); } else head.getWorldPosition(E).add(new V(0, 0.09, 0));
+      const hq = head ? head.getWorldQuaternion(new r.quaternion.constructor()) : null;
+      const fwd = new V(0, 0, 1).transformDirection(r.matrixWorld).setY(0).normalize(), left = new V(1, 0, 0).transformDirection(r.matrixWorld).setY(0).normalize();
+      return list.map(([name, a, kind]) => { const t = a * Math.PI / 180, dir = fwd.clone().multiplyScalar(Math.cos(t)).addScaledVector(left, Math.sin(t));
+        const face = kind === 'face', at = E.clone().add(new V(0, face ? -0.035 : -0.13, 0)).addScaledVector(fwd, face ? -0.03 : -0.05), dist = face ? 0.8 : 1.5;
+        const pos = at.clone().addScaledVector(dir, dist).add(new V(0, face ? 0.02 : 0.06, 0));
+        return { name, pos: [pos.x, pos.y, pos.z], at: [at.x, at.y, at.z], fov: face ? 20 : 22, focus: dist, eye: [E.x, E.y, E.z] }; });
+    }, list);
+    const fit = async (w, h) => { await p.setViewport({ width: w, height: h }); for (let i = 0; i < 40; i++) { await sleep(120); if (await p.evaluate((w, h) => { const c = window.__world.renderer.domElement; window.dispatchEvent(new Event('resize')); return c.width === Math.round(w * devicePixelRatio) && c.height === Math.round(h * devicePixelRatio); }, w, h)) return true; await stepBy(0.02, 1); } log('!! size', w, h); return false; };
+    const CLOSE = [['face_front', 0, 'face'], ['face_045', 45, 'face'], ['face_090', 90, 'face'], ['face_270', 270, 'face'], ['bust_front', 0, 'bust'], ['bust_090', 90, 'bust'], ['bust_270', 270, 'bust']];
+    const CW = +(process.env.CW || 1200);
     for (const id of DEALERS) {
       log('dealer', id);
       await pick(id);
@@ -174,6 +189,18 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
         const urls = await render(C.map(c => ({ local: true, pos: c.slice(0, 3), at: c.slice(3, 6), fov: c[6] || 25, hide: [0, 1, 2, 3, 4, 5, 6, 7, 8] })));
         C.forEach((c, k) => save(`d${id}_${c[7] || 'c' + k}`, urls[k]));
       }
+      if (modes.includes('closeseat')) { // 앉아서 쉴 때 게임 조명 그대로, 손님 숨김
+        await stepBy(1.2, 6); await fit(CW, CW);
+        const cams = await headCams(CLOSE); const urls = await render(cams.map(c => ({ ...c, hide: [0, 1, 2, 3, 4, 5, 6, 7, 8] })));
+        cams.forEach((c, k) => save(`d${id}_seat_${c.name}`, urls[k]));
+        await fit(SW, SH);
+      }
+      if (modes.includes('close')) { // 마네킹처럼 선 자세에서 얼굴·머리~어깨
+        await mannequinOn(true); await stepBy(2, 8); await fit(CW, CW);
+        const cams = await headCams(CLOSE); const urls = await render(cams);
+        cams.forEach((c, k) => save(`d${id}_stand_${c.name}`, urls[k]));
+        await mannequinOn(false); await fit(SW, SH); await stepBy(2, 8);
+      }
       if (modes.includes('seats')) {
         await stepBy(1.2, 4);
         const cams = await seatCams();
@@ -181,12 +208,11 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
         cams.forEach((c, k) => save(`d${id}_seat${c.i + 1}`, urls[k]));
       }
       if (modes.includes('mannequin')) {
-        await p.setViewport({ width: MW, height: MH }); await sleep(300);
-        await mannequinOn(true); await stepBy(2, 8);
+        await mannequinOn(true); await stepBy(2, 8); await fit(MW, MH);
         const { box, cams } = await angCams(); log('box', box.map(v => v.toFixed(2)).join(' '));
         const urls = await render(cams);
         cams.forEach((c, k) => save(`d${id}_ang${String(c.a).padStart(3, '0')}`, urls[k]));
-        await mannequinOn(false); await p.setViewport({ width: SW, height: SH }); await sleep(300); await stepBy(2, 8);
+        await mannequinOn(false); await fit(SW, SH); await stepBy(2, 8);
       }
       if (modes.includes('play')) {
         // 한 판: 섞기 → 돌리기 → 플랍·턴·리버. 나(0번)는 차례가 오면 체크/콜. 순간마다 정면·옆·자리 몇 곳에서
@@ -201,6 +227,7 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
           const sc = (await seatCams()).filter(c => pv.includes(c.i));
           const urls = await render([{ local: true, pos: [0, 1.35, 2.3], at: [0, 1.0, 0.3], fov: 34, hide: [0, 1, 2, 3, 4, 5, 6, 7, 8] }, ...sc]);
           const tag = await p.evaluate(() => window.__world.state.stage);
+          if (process.env.PLAYCLOSE) { await fit(CW, CW); const hc = await headCams(CLOSE.filter(c => c[2] === 'face' && c[1] !== 45)); const u2 = await render(hc.map(c => ({ ...c, hide: [0, 1, 2, 3, 4, 5, 6, 7, 8] }))); hc.forEach((c, k) => save(`d${id}_play_t${at.toFixed(1).replace('.', '_')}_${c.name}`, u2[k])); await fit(SW, SH); }
           save(`d${id}_play_t${at.toFixed(1).replace('.', '_')}_front`, urls[0]);
           sc.forEach((c, k) => save(`d${id}_play_t${at.toFixed(1).replace('.', '_')}_seat${c.i + 1}`, urls[k + 1]));
           log('play', at, tag);

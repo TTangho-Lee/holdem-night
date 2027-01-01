@@ -7,6 +7,8 @@
 #   bones_not: 이 뼈가 주인인 삼각형 빼기(이름 일부), key: 기준 색(이 색과 Lab 거리 keyR 안만), keyR, uvbox: [[x0, y0, x1, y1], ...] 텍스처 사각형(0~1)
 #   cloth: true 면 옷감 지도(mat.png)의 옷 칸만
 #   op: "lift" 이면 칸 안에서 밝기가 t: [t0, t1] 를 넘는 텍셀을 gain 만큼 밝힘
+#   op: "even" 이면 칸 안에서 둘레보다 어두운 큰 얼룩만 둘레 밝기 쪽으로 (amount, pct, sigma, tint)
+#   op: "spots" 이면 칸 안의 작은 검은 점만 메움 (thr, maxarea)
 #   op: "skin" 이면 색을 옮기지 않고, 칸 안에서 밝기 below 아래(머리카락 색) 텍셀을 둘레 피부색으로 메움
 #   to: 목표 색(#rrggbb), contrast, detail, keep, feather(가장자리 흐림 px, 3072 기준)
 # skin_s.jpg 는 skin.jpg 를 같은 크기로 줄여 새로 씀
@@ -64,6 +66,9 @@ def run(n, cfg):
         if 'key' in r:
             k = hexlab(r['key']); dist = np.sqrt(((L[..., 1:] - k[1:]) ** 2).sum(-1) + (r.get('keyL', 0.5) * (L[..., 0] - k[0])) ** 2)
             w *= np.clip((r.get('keyR', 25) - dist) / (r.get('keyR', 25) * 0.35), 0, 1)
+        if r.get('skinonly'):  # 옷감 지도에서 옷 칸은 빼고 피부만
+            mt = cv2.resize(cv2.imread(f'{d}/mat.png')[..., 0], (W, H), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255
+            w *= 1 - np.clip((mt - 0.03) / 0.06, 0, 1)
         if r.get('cloth'):  # 옷감 지도(mat.png B: 옷이면 0.5 이상, 피부 0)로 옷 칸만
             mt = cv2.resize(cv2.imread(f'{d}/mat.png')[..., 0], (W, H), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255
             w *= np.clip((mt - 0.05) / 0.12, 0, 1)  # 옷감 B: 면 0.35·반짝이 0.25·트위드 높음, 피부 0
@@ -72,6 +77,26 @@ def run(n, cfg):
             k = np.clip((cv2.GaussianBlur(L[..., 0], (0, 0), r.get('blur', 3)) - t0) / (t1 - t0), 0, 1); k = k * k * (3 - 2 * k)
             out[..., 0] += r['gain'] * k * ww
             print(f'd{n} {r.get("name", "")}: 밝힌 텍셀 {int(((k * ww) > 0.3).sum())}'); continue
+        if r.get('op') == 'even':  # 칸 안에서 둘레보다 어두운 큰 얼룩(눈 밑 그늘 등)만 둘레 밝기(칸 안 흐린 밝기의 pct 번째 %) 쪽으로 밝힘, 잔결은 그대로
+            f = r.get('feather', 6); ww = cv2.GaussianBlur(w, (0, 0), f) if f else w
+            low = cv2.GaussianBlur(out[..., 0], (0, 0), r.get('sigma', 8)); sel = ww > 0.3
+            ref = np.percentile(low[sel], r.get('pct', 70)); k = np.clip(ref - low, 0, None) * r.get('amount', 0.7) * ww
+            k *= np.clip((low - ref * r.get('minL', 0.55)) / (ref * 0.1), 0, 1); k = np.minimum(k, r.get('maxk', 14))  # 눈썹·속눈썹·머리카락·입안처럼 아주 어두운 칸은 빼고, 한 번에 너무 밝히지 않음
+            out[..., 0] += k
+            for ch in (1, 2):  # 그늘의 보랏빛·갈색빛도 둘레 색 쪽으로 조금
+                lc = cv2.GaussianBlur(out[..., ch], (0, 0), r.get('sigma', 8)); rc = np.average(lc[sel], weights=ww[sel])
+                out[..., ch] += (rc - lc) * np.clip(k / 6, 0, 1) * r.get('tint', 0.5)
+            print(f'd{n} {r.get("name", "")}: 밝힘 평균 {k[sel].mean():.1f} 최대 {k.max():.1f} (기준 L{ref:.0f})'); continue
+        if r.get('op') == 'spots':  # 칸 안의 작은 검은 점(둘레 흐린 밝기보다 thr 넘게 어둡고 넓이 maxarea 화소 이하)을 둘레 피부색으로 메움
+            Lc = out[..., 0]; lowc = cv2.GaussianBlur(Lc, (0, 0), 12)
+            dk = ((lowc - Lc > r.get('thr', 7)) & (lowc - Lc < r.get('thrmax', 25)) & (lowc > r.get('minL', 45)) & (w > 0.5)).astype(np.uint8)  # 머리카락처럼 아주 어두운 칸은 빼고
+            num, lab_, st, _ = cv2.connectedComponentsWithStats(dk)
+            keepc = np.zeros(num, bool); keepc[1:] = st[1:, 4] <= r.get('maxarea', 200); dk = (keepc[lab_] * 255).astype(np.uint8)
+            dk = cv2.dilate(dk, np.ones((5, 5), np.uint8))
+            cur = rgb(out); fill = cv2.inpaint(cv2.cvtColor(cur, cv2.COLOR_RGB2BGR), dk, 7, cv2.INPAINT_TELEA)
+            ww = cv2.GaussianBlur(dk.astype(np.float32) / 255, (0, 0), 1.5)[..., None]
+            out = lab(np.clip(cur * (1 - ww) + cv2.cvtColor(fill, cv2.COLOR_BGR2RGB) * ww, 0, 255).astype(np.uint8))
+            print(f'd{n} {r.get("name", "")}: 점 {int(keepc.sum())}개 메움'); continue
         if r.get('op') == 'skin':  # 칸 안의 어두운 텍셀(머리카락 색)을 둘레 피부색으로 메움 (머리카락이 너무 내려온 곳)
             dk = ((w > 0.5) & (L[..., 0] < r.get('below', 40))).astype(np.uint8) * 255
             dk = cv2.dilate(dk, np.ones((5, 5), np.uint8))
@@ -83,8 +108,9 @@ def run(n, cfg):
         if f: w = cv2.GaussianBlur(w, (0, 0), f)
         sel = w > 0.02
         if not sel.any(): print(n, '칸 없음', r); continue
-        t = hexlab(r['to']); wt = w[sel]
+        wt = w[sel]
         mL = np.average(L[..., 0][sel], weights=wt); ma = np.average(L[..., 1][sel], weights=wt); mb = np.average(L[..., 2][sel], weights=wt)
+        t = np.array([mL, ma, mb]) if r['to'] == 'mean' else hexlab(r['to'])  # mean: 색은 그대로, 칸 안 큰 얼룩만 contrast 배로 고름
         low = cv2.GaussianBlur(L[..., 0], (0, 0), r.get('sigma', 10)); hi = L[..., 0] - low
         nl = t[0] + (low - mL) * r.get('contrast', 0.6) + hi * r.get('detail', 1.0)
         na = t[1] + (L[..., 1] - ma) * r.get('keep', 0.3); nb = t[2] + (L[..., 2] - mb) * r.get('keep', 0.3)

@@ -496,7 +496,9 @@ export class Character {
         const M = DEALER_MOOD[this.croupierId] || DEALER_MOOD[0], D = this.moodD ||= { s: 0, b: 0, ts: 0, tb: 0, next: 4 };
         if ((D.next -= dt) < 0) { D.next = 5 + Math.random() * 8; D.ts = (Math.random() * 2 - 1) * 0.12; D.tb = (Math.random() * 2 - 1) * 0.07; } // 몇 초마다 표정이 아주 조금 풀렸다 살아남
         const q = 1 - Math.exp(-dt * 1.2); D.s += (D.ts + 0.1 * (this.attendW || 0) - D.s) * q; D.b += (D.tb - D.b) * q; // 누군가를 볼 때는 조금 더 웃음
-        o.jaw = 0; o.frown = Math.max(0, (M.frown || 0) - D.s); o.pucker = 0; o.brow = M.brow + D.b; o.smile = Math.max(0, M.smile + (M.frown ? 0 : D.s)); o.lop = M.lop; o.blinkL = Math.max(b, M.lid); o.blinkR = Math.max(b, M.lid * 0.85);
+        o.jaw = 0; o.frown = Math.max(0, (M.frown || 0) - D.s); o.pucker = 0; o.brow = M.brow + D.b; o.smile = Math.max(0, M.smile + (M.frown ? 0 : D.s)); o.lop = M.lop;
+        const gz = Math.min(0.5, Math.max(0, ((this.cur?.eyePitch || 0) - 0.04) * 1.8)); // 아래(카드·손)를 보면 윗눈꺼풀이 눈알을 따라 내려옴 (예전엔 눈을 크게 뜬 채 눈알만 내려가 눈이 검게 보였음)
+        o.blinkL = Math.max(b, M.lid + gz * (1 - M.lid)); o.blinkR = Math.max(b, M.lid * 0.85 + gz * (1 - M.lid * 0.85));
         this.face = o; return;
       }
       // 플레이어: 몸짓에 맞는 표정과 자연스러운 눈 깜빡임

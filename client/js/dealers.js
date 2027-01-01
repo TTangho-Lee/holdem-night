@@ -706,6 +706,7 @@ export function dressDealer(body, assets) {
     const tm = trimMesh(base, assets.trim, assets.meta.trim.t || 1, M.body);
     if (tm) base.parent.add(tm);
   }
+  if (assets.meta.headScale) body.model.traverse(o => { if (o.isBone && o.name === 'Bip01_Head') o.scale.setScalar(assets.meta.headScale); }); // 몸에 비해 얼굴·머리가 커 보이는 딜러 (dealer.json headScale, 머리 뼈 아래 얼굴·눈·머리카락이 같이 줄어듦)
   return body;
 }
 
