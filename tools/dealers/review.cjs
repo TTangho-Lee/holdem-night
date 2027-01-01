@@ -14,7 +14,8 @@ const Q = process.env.Q || 'mid', TAG = process.env.TAG || '';
 const DEALERS = (process.env.DEALERS || '1,2,3,4,5,6,7,8,9,10').split(',').map(Number);
 const SEATS = (process.env.SEATS || '0,1,2,3,4,5,6,7,8').split(',').map(Number);
 const ANGS = (process.env.ANG || '0,45,90,135,180,225,270,315').split(',').map(Number);
-const SW = +(process.env.SW || 1280), SH = +(process.env.SH || 720), MW = +(process.env.MW || 720), MH = +(process.env.MH || 1080);
+const SW = +(process.env.SW || 1280), SH = +(process.env.SH || 720), TW = +(process.env.STEPW || Math.min(SW, 1280)), TH = Math.round(TW * SH / SW), // TW×TH: 시간을 옮기며 그릴 때 크기 (찍을 때만 SW×SH 등으로 키움)
+      MW = +(process.env.MW || 720), MH = +(process.env.MH || 1080);
 const FACES = process.env.FACES || (fs.mkdirSync('/tmp/hn_nofaces', { recursive: true }), '/tmp/hn_nofaces');
 fs.mkdirSync(OUT, { recursive: true });
 const PORT = 7100 + Math.floor(Math.random() * 800), URL = `http://127.0.0.1:${PORT}`;
@@ -26,7 +27,7 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
   let srvOut = ''; srv.stdout.on('data', d => (srvOut += d)); srv.stderr.on('data', d => (srvOut += d));
   for (let i = 0; i < 200; i++) { const up = await new Promise(r => http.get(URL, res => { res.resume(); r(true); }).on('error', () => r(false))); if (up) break; await sleep(50); }
   const b = await puppeteer.launch({ executablePath: '/home/user/br/shell/chrome-headless-shell-linux64/chrome-headless-shell', headless: 'shell',
-    args: ['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--no-proxy-server'], defaultViewport: { width: SW, height: SH }, protocolTimeout: 1800000 });
+    args: ['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--no-proxy-server'], defaultViewport: { width: TW, height: TH }, protocolTimeout: 1800000 });
   const bots = [];
   try {
     const p = await b.newPage();
@@ -193,18 +194,18 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
         await stepBy(1.2, 6); await fit(CW, CW);
         const cams = await headCams(CLOSE); const urls = await render(cams.map(c => ({ ...c, hide: [0, 1, 2, 3, 4, 5, 6, 7, 8] })));
         cams.forEach((c, k) => save(`d${id}_seat_${c.name}`, urls[k]));
-        await fit(SW, SH);
+        await fit(TW, TH);
       }
       if (modes.includes('close')) { // 마네킹처럼 선 자세에서 얼굴·머리~어깨
         await mannequinOn(true); await stepBy(2, 8); await fit(CW, CW);
         const cams = await headCams(CLOSE); const urls = await render(cams);
         cams.forEach((c, k) => save(`d${id}_stand_${c.name}`, urls[k]));
-        await mannequinOn(false); await fit(SW, SH); await stepBy(2, 8);
+        await mannequinOn(false); await fit(TW, TH); await stepBy(2, 8);
       }
       if (modes.includes('seats')) {
         await stepBy(1.2, 4);
         const cams = await seatCams();
-        const urls = await render(cams);
+        await fit(SW, SH); const urls = await render(cams); await fit(TW, TH);
         cams.forEach((c, k) => save(`d${id}_seat${c.i + 1}`, urls[k]));
       }
       if (modes.includes('mannequin')) {
@@ -212,7 +213,7 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
         const { box, cams } = await angCams(); log('box', box.map(v => v.toFixed(2)).join(' '));
         const urls = await render(cams);
         cams.forEach((c, k) => save(`d${id}_ang${String(c.a).padStart(3, '0')}`, urls[k]));
-        await mannequinOn(false); await fit(SW, SH); await stepBy(2, 8);
+        await mannequinOn(false); await fit(TW, TH); await stepBy(2, 8);
       }
       if (modes.includes('play')) {
         // 한 판: 섞기 → 돌리기 → 플랍·턴·리버. 나(0번)는 차례가 오면 체크/콜. 순간마다 정면·옆·자리 몇 곳에서
@@ -227,7 +228,7 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
           const sc = (await seatCams()).filter(c => pv.includes(c.i));
           const urls = await render([{ local: true, pos: [0, 1.35, 2.3], at: [0, 1.0, 0.3], fov: 34, hide: [0, 1, 2, 3, 4, 5, 6, 7, 8] }, ...sc]);
           const tag = await p.evaluate(() => window.__world.state.stage);
-          if (process.env.PLAYCLOSE) { await fit(CW, CW); const hc = await headCams(CLOSE.filter(c => c[2] === 'face' && c[1] !== 45)); const u2 = await render(hc.map(c => ({ ...c, hide: [0, 1, 2, 3, 4, 5, 6, 7, 8] }))); hc.forEach((c, k) => save(`d${id}_play_t${at.toFixed(1).replace('.', '_')}_${c.name}`, u2[k])); await fit(SW, SH); }
+          if (process.env.PLAYCLOSE) { await fit(CW, CW); const hc = await headCams(CLOSE.filter(c => c[2] === 'face' && c[1] !== 45)); const u2 = await render(hc.map(c => ({ ...c, hide: [0, 1, 2, 3, 4, 5, 6, 7, 8] }))); hc.forEach((c, k) => save(`d${id}_play_t${at.toFixed(1).replace('.', '_')}_${c.name}`, u2[k])); await fit(TW, TH); }
           save(`d${id}_play_t${at.toFixed(1).replace('.', '_')}_front`, urls[0]);
           sc.forEach((c, k) => save(`d${id}_play_t${at.toFixed(1).replace('.', '_')}_seat${c.i + 1}`, urls[k + 1]));
           log('play', at, tag);
