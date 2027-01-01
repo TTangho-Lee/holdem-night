@@ -181,7 +181,7 @@ function strandHair(m, gloss) {
           float nl = dot(geometryNormal, directLight.direction); vec3 h = normalize(directLight.direction + geometryViewDir), L = directLight.color * hairS;
           reflectedLight.directDiffuse += clamp(nl * 0.7 + 0.3, 0.0, 1.0) * L * BRDF_Lambert(diffuseHair);
           float j = clamp(hairJ, -0.06, 0.12), a = clamp(nl * 1.3 + 0.15, 0.0, 1.0) * uGloss;
-          reflectedLight.directSpecular += L * a * (0.016 * strandLobe(geometryNormal, h, -0.09 + j, 70.0) + (0.004 + 1.4 * diffuseHair) * 0.45 * strandLobe(geometryNormal, h, 0.13 + j, 14.0));
+          reflectedLight.directSpecular += L * a * (0.011 * strandLobe(geometryNormal, h, -0.09 + j, 46.0) + (0.004 + 1.4 * diffuseHair) * 0.36 * strandLobe(geometryNormal, h, 0.13 + j, 9.0)); // 젖은 듯한 좁고 센 윤기 대신 넓고 은은하게 (3차 검수)
         }
         #undef RE_Direct
         #define RE_Direct RE_Direct_Hair`)
@@ -195,6 +195,12 @@ function strandHair(m, gloss) {
   return m;
 }
 // 실사풍 피부: 빛이 살짝 속으로 번지는 느낌(그림자 쪽 경계를 붉게 감쌈)과 피부 결 광택. fab(옷감 지도)이 있으면 옷 칸은 옷감마다 다른 재질
+let zoneTex = null; // 피부 부위 지도 (딜러 10명 같은 UV, 한 장을 같이 씀)
+function skinZone() {
+  if (zoneTex) return zoneTex;
+  zoneTex = new THREE.TextureLoader().load(asset('avatars/dealers/skinzone.png')); zoneTex.colorSpace = THREE.NoColorSpace; zoneTex.flipY = true;
+  return zoneTex;
+}
 function realSkin(map, fab, g, det) {
   if (LITE) { // 휴대폰·화질 낮음: 셰이더를 가볍게. 휴대폰 화질 높음은 장면 반사광(초록 펠트가 비쳐 얼굴 그늘이 초록빛) 대신 딜러용 주변광
     const l = new THREE.MeshStandardMaterial({ map, roughness: 0.6, metalness: 0, ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.42 } : {}) });
@@ -214,12 +220,17 @@ function realSkin(map, fab, g, det) {
   }
   const m = new THREE.MeshPhysicalMaterial({ map, roughness: 0.52, metalness: 0, specularIntensity: 0.35, sheen: fab ? 1 : 0.25, sheenRoughness: 0.55, sheenColor: '#ffd8c8',
     ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.35 } : {}) });
+  const zone = skinZone();
   m.onBeforeCompile = sh => {
-    sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
-      { // 그림자 경계의 붉은 번짐 (간단한 피부 속 산란 흉내, 옷 칸은 뺌)
+    sh.uniforms.uZone = { value: zone };
+    sh.fragmentShader = 'uniform sampler2D uZone;\n' + sh.fragmentShader.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      vec2 skZ = texture2D(uZone, vMapUv).rg; // 피부 부위 지도(skinzone.png): r T존·입술(매끈), g 귀·콧방울·입술(얇아 비침)
+      roughnessFactor *= 1.0 - 0.28 * skZ.r;`).replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+      { // 그림자 경계의 붉은 번짐 (간단한 피부 속 산란 흉내, 옷 칸은 뺌). 귀·콧방울·입술처럼 얇은 곳은 그늘 쪽에도 따뜻한 빛이 비침
         vec3 a = diffuseColor.rgb;
         float l = dot(reflectedLight.directDiffuse, vec3(0.333)), sk = ${fab ? '1.0 - fabCloth' : '1.0'};
         reflectedLight.directDiffuse += a * vec3(0.20, 0.05, 0.03) * smoothstep(0.0, 0.25, l) * (1.0 - smoothstep(0.25, 0.9, l)) * sk;
+        reflectedLight.directDiffuse += a * vec3(0.30, 0.07, 0.035) * skZ.g * (1.0 - smoothstep(0.1, 0.8, l)) * sk;
         reflectedLight.indirectDiffuse *= mix(vec3(1.05, 1.0, 0.92), vec3(1.04, 0.98, 0.96), sk); // 옷: 흰 옷 아래쪽 그늘이 푸르스름하게 뜨지 않게
       }`);
     sh.fragmentShader = toe(sh.fragmentShader);
@@ -436,12 +447,29 @@ function materials(tex) {
     hair: rim(new THREE.MeshStandardMaterial({ map: tex.hair, roughness: 0.8, alphaTest: 0.35, side: THREE.DoubleSide, alphaToCoverage: true, ...(QUALITY === 'mid' && dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.3 } : {}) }), 1.25),
     skirt: tex.skirt && rim(mk(tex.skirt, 'shell')), hat: tex.hat && rim(mk(tex.hat, 'shell')),
     // 눈알(원래 모델의 따로 있는 3D 안구): 화질 높음에서만 따로 매끈한 재질 (각막 광택, 작은 반사점)
-    eye: QUALITY === 'mid' ? new THREE.MeshPhysicalMaterial({ map: tex.head, roughness: 0.3, metalness: 0, specularIntensity: 0.6, clearcoat: 1, clearcoatRoughness: 0.05,
-      ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.22 } : {}) })
+    eye: QUALITY === 'mid' ? catchlight(new THREE.MeshPhysicalMaterial({ map: tex.head, roughness: 0.3, metalness: 0, specularIntensity: 0.6, clearcoat: 1, clearcoatRoughness: 0.05,
+      ...(dealerEnv ? { envMap: dealerEnv, envMapIntensity: 0.22 } : {}) }))
       : new THREE.MeshLambertMaterial({ map: tex.head }), // 화질 낮음: 얼굴 재질을 같이 쓰면 조명이 넓게 번져 눈동자가 뿌옇게 보임 (반짝임은 그림에 있음)
   };
 }
 
+// 눈 반사점(각막에 비친 테이블 등): 그림에 박아 둔 흰 점 대신, 보는 쪽에서 왼쪽 위 앞에 둔 작은 빛이 젖은 눈알 표면에 비친 것을 계산 (어느 각도에서 봐도 눈동자 근처에 맺히고 시선 따라 자리가 바뀜)
+// 둘째 점은 아주 작고 흐리게(반대쪽 아래 테이블 반사). 흰자·홍채 경계의 젖은 광택은 clearcoat. 픽셀마다 몇 줄
+function catchlight(m) {
+  const prev = m.onBeforeCompile, prevKey = m.customProgramCacheKey?.bind(m);
+  m.onBeforeCompile = (sh, r) => {
+    if (prev && prev !== THREE.Material.prototype.onBeforeCompile) prev(sh, r);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', `{
+        vec3 cn = normalize(normal), cv = normalize(vViewPosition), cr = reflect(-cv, cn);
+        float c1 = smoothstep(0.986, 0.993, dot(cr, normalize(vec3(-0.24, 0.17, 0.95)))), c2 = smoothstep(0.9975, 0.9990, dot(cr, normalize(vec3(0.26, -0.16, 0.95))));
+        float fr = pow(1.0 - clamp(dot(cn, cv), 0.0, 1.0), 4.0);
+        outgoingLight += vec3(1.0, 0.97, 0.92) * (c1 * 0.9 + c2 * 0.18) + vec3(0.05, 0.05, 0.055) * fr;
+      }
+      #include <opaque_fragment>`);
+  };
+  m.customProgramCacheKey = () => 'dealerEye' + (prevKey ? prevKey() : '');
+  return m;
+}
 // 윤곽광: 머리·어깨·팔 가장자리(카메라에서 비스듬히 보이는 면)에 위쪽 뒤에서 오는 은은한 빛을 더해 어두운 벽돌·선반 배경과 떼어 냄
 // 실제 빛을 하나 더 두면 테이블·손님까지 밝아져서, 딜러 재질에만 넣는 계산(가장자리 정도 × 위를 향한 정도)으로 함. 픽셀마다 몇 줄이라 저사양도 부담 없음
 // 그림자 쪽(빛을 덜 받는 쪽)에서 더 보이도록 밝은 곳은 덜 더함. k: 재질별 세기 배율 (머리카락은 조금 더)
@@ -464,6 +492,7 @@ function rim(mat, k = 1, lo = RIM.lo) {
         float lum = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
         outgoingLight += uRim * edge * upw * (mix(0.10, 0.45, smoothstep(0.004, 0.10, dot(diffuseColor.rgb, vec3(0.333)))) + 0.55 * diffuseColor.rgb) * (1.0 - 0.6 * clamp(lum, 0.0, 1.0));
         outgoingLight += uNeon * edge * smoothstep(0.15, 0.85, -rw.x) * smoothstep(0.75, 0.1, rw.z) * (0.10 + 0.6 * diffuseColor.rgb);
+        outgoingLight += diffuseColor.rgb * vec3(0.045, 0.062, 0.040) * smoothstep(0.05, -0.65, rw.y); // 테이블 초록 펠트에서 올라오는 은은한 반사광 (턱 밑·팔 아래쪽)
       }
       #include <opaque_fragment>`);
   };
@@ -633,6 +662,8 @@ function clipUnderTable(mat, clip, low = null, lap = null) {
 
 // AvatarBody를 만든 직후(바인드 자세일 때) 부름: 딜러 재질을 입히고 치마·모자 모양을 뼈에 붙임
 export function dressDealer(body, assets) {
+  // 제미나이 검수(3차): 입꼬리만 당겨진 '입만 웃는' 얼굴 → 입꼬리 당김 20% 줄이고 광대·볼 올림과 아래 눈꺼풀 조임을 더함
+  body.faceK = { ...(body.faceK || {}), mouth: 0.8, cheek: 1.7, lidUp: 2.0 };
   const M = materials(assets.tex), model = body.model;
   let base = null;
   model.traverse(m => {
@@ -647,6 +678,7 @@ export function dressDealer(body, assets) {
   if (assets.real) {
     // 실사 몸에서 원래 머리 재질은 머리 모양 껍데기·입안만 그림: 번들거리지 않게 광택을 줄이고, 머리카락 카드는 반투명 회색 테두리가 덜 보이게 더 잘라 냄
     if (M.head.isMeshPhysicalMaterial) Object.assign(M.head, { specularIntensity: 0.12, sheen: 0, envMapIntensity: 0.12 });
+    if (QUALITY === 'mid') catchlight(M.head); // 실사 몸에서 원래 머리 재질은 눈알(+입안)만 그림 (원래 모델은 인덱스가 없어 splitEyes 가 눈을 따로 못 떼어 냄) → 여기에 눈 반사점
     if (M.hair) M.hair.alphaTest = 0.5;
     const RH = assets.real.hair;
     hideOldSkin(base, M, RH ? new Set() : assets.real.keep, !!assets.meta.sealedMouth); // 새 머리카락이 있으면 원래 머리 덩어리 껍데기도 숨김

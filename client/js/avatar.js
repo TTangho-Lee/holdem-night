@@ -462,10 +462,11 @@ export class AvatarBody {
       const k = FX.mouth ?? 1, sm = sm0 * (1 + sx * lop);
       mv(S + 'MouthCorner', k * sx * (0.0085 * sm - 0.012 * pk), k * (0.0075 * sm - 0.0055 * fr * (1 - 0.5 * sx * lop) - 0.006 * jaw), k * (-0.0045 * sm + 0.007 * pk));
       mv(S + 'MouthBottom', k * sx * (0.003 * sm - 0.006 * pk), k * 0.0015 * sm, k * 0.005 * pk);
-      mv(S + 'Cheek', sx * 0.001 * sm, 0.0045 * sm, 0.002 * sm);
-      mv(S + 'Caninus', sx * 0.002 * sm, 0.002 * sm, 0);
+      const ck = FX.cheek ?? 1; // 딜러: 입꼬리만 당기지 않고 광대·볼이 함께 올라가게 (dealers.js dressDealer)
+      mv(S + 'Cheek', sx * 0.001 * sm * ck, 0.0045 * sm * ck, 0.002 * sm * ck);
+      mv(S + 'Caninus', sx * 0.002 * sm, 0.002 * sm * ck, 0.0006 * sm * (ck - 1));
       // 웃을 때 아래 눈꺼풀이 살짝 올라감 (눈웃음)
-      mv(S + 'EyeBlinkBottom', 0, 0.0012 * sm, 0);
+      mv(S + 'EyeBlinkBottom', 0, 0.0012 * sm * (FX.lidUp ?? 1), 0);
     }
     mv('MUpperLip', 0, 0.001 * sm, 0.0065 * pk);
     mv('MBottomLip', 0, 0.001 * pk, 0.0065 * pk);

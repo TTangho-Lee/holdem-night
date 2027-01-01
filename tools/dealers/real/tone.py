@@ -80,6 +80,7 @@ def run(n, cfg):
         if r.get('op') == 'even':  # 칸 안에서 둘레보다 어두운 큰 얼룩(눈 밑 그늘 등)만 둘레 밝기(칸 안 흐린 밝기의 pct 번째 %) 쪽으로 밝힘, 잔결은 그대로
             f = r.get('feather', 6); ww = cv2.GaussianBlur(w, (0, 0), f) if f else w
             low = cv2.GaussianBlur(out[..., 0], (0, 0), r.get('sigma', 8)); sel = ww > 0.3
+            if not sel.any(): print(f'd{n} {r.get("name", "")}: 칸 없음 (건너뜀)'); continue
             ref = np.percentile(low[sel], r.get('pct', 70)); k = np.clip(ref - low, 0, None) * r.get('amount', 0.7) * ww
             k *= np.clip((low - ref * r.get('minL', 0.55)) / (ref * 0.1), 0, 1); k = np.minimum(k, r.get('maxk', 14))  # 눈썹·속눈썹·머리카락·입안처럼 아주 어두운 칸은 빼고, 한 번에 너무 밝히지 않음
             out[..., 0] += k
@@ -97,6 +98,12 @@ def run(n, cfg):
             ww = cv2.GaussianBlur(dk.astype(np.float32) / 255, (0, 0), 1.5)[..., None]
             out = lab(np.clip(cur * (1 - ww) + cv2.cvtColor(fill, cv2.COLOR_BGR2RGB) * ww, 0, 255).astype(np.uint8))
             print(f'd{n} {r.get("name", "")}: 점 {int(keepc.sum())}개 메움'); continue
+        if r.get('op') == 'median':  # 칸 안의 가는 선·자국(텍스처 이음새 등)을 중간값 흐림으로 지움. 잔결은 noise 만큼 다시 얹음
+            f = r.get('feather', 6); ww = cv2.GaussianBlur(w, (0, 0), f) if f else w; k = int(r.get('k', 9)) | 1
+            src8 = rgb(out); med = lab(cv2.medianBlur(src8, k)); hi = out[..., 0] - cv2.GaussianBlur(out[..., 0], (0, 0), 1.2)
+            med[..., 0] += hi * r.get('noise', 0.6)
+            out = out * (1 - ww[..., None]) + med * ww[..., None]
+            print(f'd{n} {r.get("name", "")}: 텍셀 {int((ww > 0.3).sum())}'); continue
         if r.get('op') == 'skin':  # 칸 안의 어두운 텍셀(머리카락 색)을 둘레 피부색으로 메움 (머리카락이 너무 내려온 곳)
             dk = ((w > 0.5) & (L[..., 0] < r.get('below', 40))).astype(np.uint8) * 255
             dk = cv2.dilate(dk, np.ones((5, 5), np.uint8))

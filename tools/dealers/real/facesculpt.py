@@ -56,6 +56,76 @@ for n in map(int, sys.argv[1:]):
     if c.get('chin'):  # 턱 밑: 턱끝 뒤 ~ 목 앞, 가운데일수록
         wc = ss(-14.5, -12.0, y) * ss(-8.5, -10.5, y) * ss(-6.0, -2.5, z) * ss(1.5, -1.0, z) * ss(6.5, 3.0, np.abs(x))
         D[:, 1] += c['chin'] * wc
+    if c.get('band'):  # 1번 머리띠: 머리카락을 두피 쪽으로 당긴 뒤(hairfit) 띠가 옆에서 떠 보임 → 지금 머리카락 겉면 + gap 에 붙이고, 끝은 귀 뒤 머리카락 속으로 살짝 넣음. 토끼귀는 띠 꼭대기와 같이 옮김
+        from scipy.sparse import coo_matrix as _coo
+        from scipy.sparse.csgraph import connected_components as _cc
+        bd = c['band']; nv = len(P)
+        _, lab = _cc(_coo((np.ones(len(I) * 2), (np.r_[I[:, 0], I[:, 1]], np.r_[I[:, 1], I[:, 2]])), shape=(nv, nv)), directed=False)
+        top = lab[np.argmin(np.linalg.norm(P - np.array([0, 173.3, -5.0]), axis=1))]
+        bv = np.where(lab == top)[0]; ears = np.where(np.isin(lab, [l for l in np.unique(lab) if (P[lab == l, 1].min() > 171) and (P[lab == l, 1].max() > 180)]))[0]
+        sys.path.insert(0, HERE); from tone import load as _tl
+        _, HA = _tl(d, 'hair'); HP = HA['pos']
+        cy0 = 158.0; zr = (P[bv, 2].min() - 1.0, P[bv, 2].max() + 1.0)
+        surf = np.r_[HP[(HP[:, 2] > zr[0]) & (HP[:, 2] < zr[1])], P[(hw > 0.9) & (P[:, 2] > zr[0]) & (P[:, 2] < zr[1]) & ~np.isin(np.arange(nv), np.r_[bv, ears])]]
+        ang = lambda Q: np.degrees(np.arctan2(Q[:, 0], Q[:, 1] - cy0)); rad = lambda Q: np.hypot(Q[:, 0], Q[:, 1] - cy0)
+        sa, sr, ba, br = ang(surf), rad(surf), ang(P[bv]), rad(P[bv])
+        th = np.arange(-120, 121, 2.0)
+        bi = np.array([br[np.abs(ba - t) < 2].min() if (np.abs(ba - t) < 2).any() else np.nan for t in th])
+        hr = np.array([np.percentile(sr[m_], 95) if (m_ := (np.abs(sa - t) < 3) & (sr < (bi[k] if not np.isnan(bi[k]) else 0) + 1.5)).sum() > 5 else np.nan for k, t in enumerate(th)])
+        dl = hr + bd.get('gap', 0.15) + bd.get('gapLow', 0) * ss(45, 75, np.abs(th)) - bi; ok = ~np.isnan(dl)  # gapLow: 귀 쪽 끝은 머리카락 위로 조금 더 띄워 가닥이 띠를 뚫고 나와 끝이 찢어져 보이지 않게
+        if os.environ.get('BANDDBG'): print(np.c_[th, hr, bi, dl][::3].round(2))
+        dl = np.clip(np.interp(th, th[ok], dl[ok]), -0.6, 0.3 + bd.get('gapLow', 0)); dl = np.convolve(np.r_[dl[:2], dl, dl[-2:]], np.ones(5) / 5, 'valid')
+        amax = np.abs(ba).max(); tuck = bd.get('tuck', 1.0) * ss(amax - 14, amax, np.abs(ba))
+        dv = np.interp(ba, th, dl) - tuck
+        u = np.c_[P[bv, 0], P[bv, 1] - cy0, np.zeros(len(bv))]; u /= np.linalg.norm(u, axis=1, keepdims=True)
+        Dv = np.zeros((nv, 3)); Dv[bv] = u * dv[:, None]; Dv[ears, 1] = np.interp(0, th, dl)
+        D += np.array([np.bincount(inv, Dv[:, k], G) / np.bincount(inv, minlength=G) for k in range(3)]).T
+        print(f'  band: 점 {len(bv)}, 귀 {len(ears)}, 옮김 {dl.min():.2f}~{dl.max():.2f}cm, 끝 {amax:.0f}°')
+    if c.get('pin'):  # 4번 비녀: 쪽머리 뒤를 가로로 19cm 지나가 앞에서 보면 머리를 꿰뚫은 꼬챙이처럼 보임 → 조금 짧게, 비스듬히(장식 쪽이 위), 쪽머리 안쪽(뒤)으로
+        from scipy.sparse import coo_matrix as _coo
+        from scipy.sparse.csgraph import connected_components as _cc
+        pn = c['pin']; nv = len(P)
+        _, lab = _cc(_coo((np.ones(len(I) * 2), (np.r_[I[:, 0], I[:, 1]], np.r_[I[:, 1], I[:, 2]])), shape=(nv, nv)), directed=False)
+        sel = np.zeros(nv, bool)
+        for l in np.unique(lab):
+            q = P[lab == l]
+            if len(q) < 400 and q[:, 1].min() > 152.5 and q[:, 1].max() < 158 and q[:, 2].max() < -10 and (np.abs(q[:, 0]).max() > 9): sel |= lab == l
+        ctr = np.array([P[sel, 0].mean() * 0 + pn.get('cx', -0.35), 155.0, -12.4]); Q = P[sel] - ctr
+        Q[:, 0] *= pn.get('len', 0.8); a = pn.get('tilt', -0.3); ca, sa_ = np.cos(a), np.sin(a)
+        Q = np.c_[Q[:, 0] * ca - Q[:, 1] * sa_, Q[:, 0] * sa_ + Q[:, 1] * ca, Q[:, 2] + pn.get('back', -1.2)]
+        Dv = np.zeros((nv, 3)); Dv[sel] = Q + ctr - P[sel]
+        D += np.array([np.bincount(inv, Dv[:, k], G) / np.bincount(inv, minlength=G) for k in range(3)]).T
+        print(f'  pin: 점 {int(sel.sum())}')
+    if c.get('parts'):  # 작은 장식 덩어리 옮기기 (어깨 리본이 살에 파묻힘 등): box 안에 통째로 든 덩어리(점 maxv 개 이하)를 d cm 만큼. absx 면 x 는 |x| 로 보고 d[0] 도 바깥쪽으로
+        from scipy.sparse import coo_matrix as _coo
+        from scipy.sparse.csgraph import connected_components as _cc
+        nv = len(P); _, lab = _cc(_coo((np.ones(len(I) * 2), (np.r_[I[:, 0], I[:, 1]], np.r_[I[:, 1], I[:, 2]])), shape=(nv, nv)), directed=False)
+        cnt = np.bincount(lab); Dv = np.zeros((nv, 3))
+        for pt in c['parts']:
+            lo, hi = np.array(pt['box'][0]), np.array(pt['box'][1]); k = 0
+            for l in np.where(cnt <= pt.get('maxv', 200))[0]:
+                v = np.where(lab == l)[0]; q = P[v].copy(); sx = np.sign(q[:, 0].mean()) or 1
+                if pt.get('absx'): q[:, 0] = np.abs(q[:, 0])
+                if (q >= lo).all() and (q <= hi).all():
+                    dd = np.array(pt['d'], float); dd[0] *= sx if pt.get('absx') else 1; Dv[v] += dd; k += 1
+            print(f"  parts {pt.get('name', '')}: {k}개")
+        D += np.array([np.bincount(inv, Dv[:, k], G) / np.bincount(inv, minlength=G) for k in range(3)]).T
+    SPH = None
+    if c.get('spheres'):  # 진주(목걸이·트림·귀걸이): 점 50~90개짜리 낮은 구라 각져 보임 → 법선을 구 가운데에서 바깥으로(둥글게 보임), 옷에 파묻히지 않게 몸 바깥쪽으로 lift cm
+        from scipy.sparse import coo_matrix as _coo
+        from scipy.sparse.csgraph import connected_components as _cc
+        sp_ = c['spheres']; nv = len(P)
+        _, lab = _cc(_coo((np.ones(len(I) * 2), (np.r_[I[:, 0], I[:, 1]], np.r_[I[:, 1], I[:, 2]])), shape=(nv, nv)), directed=False)
+        cnt = np.bincount(lab); SPH = []
+        Dv = np.zeros((nv, 3))
+        for l in np.where((cnt >= 30) & (cnt <= 100))[0]:
+            v = np.where(lab == l)[0]; q = P[v]; ext = q.max(0) - q.min(0)
+            if ext.max() > 1.6 or ext.min() < 0.5 * ext.max() or q[:, 1].mean() < 100: continue
+            cc = q.mean(0); SPH.append((v, cc))
+            out = np.array([cc[0], 0, cc[2] - (-2.0)]); out[1] = 0; out /= np.linalg.norm(out) + 1e-9  # 목·가슴 가운데 축(x=0, z=-2)에서 바깥으로
+            Dv[v] = out * sp_.get('lift', 0.0)
+        D += np.array([np.bincount(inv, Dv[:, k], G) / np.bincount(inv, minlength=G) for k in range(3)]).T
+        print(f'  spheres: {len(SPH)}개')
     GP2 = GP + D; P2 = GP2[inv]
     def gn(Q):
         f = np.cross(Q[inv[I[:, 1]]] - Q[inv[I[:, 0]]], Q[inv[I[:, 2]]] - Q[inv[I[:, 0]]]); R = np.zeros((G, 3))
@@ -68,6 +138,8 @@ for n in map(int, sys.argv[1:]):
     A = sp.coo_matrix((np.ones(len(E)), (E[:, 0], E[:, 1])), shape=(G, G)).tocsr(); A = A + A.T
     ch = ch | (A @ ch.astype(float) > 0)
     upd = ch[inv]; N2 = N.copy(); N2[upd] = N[upd] + (GN1 - GN0)[inv][upd]; N2[upd] /= np.linalg.norm(N2[upd], axis=1, keepdims=True)
+    if SPH:
+        for v, cc in SPH: q = P2[v] - P2[v].mean(0); N2[v] = q / (np.linalg.norm(q, axis=1, keepdims=True) + 1e-9)
     put('pos', P2); put('nrm', N2)
     open(f'{d}/body.bin', 'wb').write(bytes(buf))
     mv = np.linalg.norm(D, axis=1)

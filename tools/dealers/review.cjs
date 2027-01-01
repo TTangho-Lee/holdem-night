@@ -76,13 +76,14 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
         const hide = (c.hide || []).map(i => W.seats[i]?.char?.root).filter(Boolean);
         hide.forEach(o => (o.userData._v = o.visible, o.visible = false));
         const P = c.local ? r.localToWorld(new V(...c.pos)) : new V(...c.pos), T = c.local ? r.localToWorld(new V(...c.at)) : new V(...c.at);
+        const keepNear = cam.near; if (c.near) cam.near = c.near; // near: 카메라 앞 가까운 물건(맥주잔·칩)이 얼굴을 가리지 않게 그만큼 앞은 안 그림
         cam.position.copy(P); cam.up.set(0, 1, 0); cam.lookAt(T); cam.fov = c.fov || 40; cam.updateProjectionMatrix();
         cam.updateMatrixWorld(true);
         if (W._mqLight) { W._mqLight.position.copy(P).add(new V(0, 0.8, 0)); W._mqLight.target.position.copy(T); W._mqLight.target.updateMatrixWorld(); }
         if (W.fx?.active) { const u = W.fx.mat.uniforms; u.focus.value = c.focus ?? P.distanceTo(T) + 0.4; u.nearFocus.value = 0; W.fx.render(0); }
         else { W.renderer.setRenderTarget(null); W.renderer.render(W.scene, cam); }
         out.push(W.renderer.domElement.toDataURL('image/jpeg', opt.q || 0.9));
-        hide.forEach(o => (o.visible = o.userData._v));
+        hide.forEach(o => (o.visible = o.userData._v)); cam.near = keepNear;
       }
       whole(false);
       cam.fov = keepFov; cam.updateProjectionMatrix();
@@ -121,8 +122,8 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
           if (!best || sc < best.sc) best = { sc, t, g }; }
         const g0 = best.g, c = Math.cos(-g0.yaw), s = Math.sin(-g0.yaw);
         const foot = f => { const x = f.x - g0.x, z = f.z - g0.z; return { ...f, x: x * c + z * s, z: -x * s + z * c, yaw: f.yaw - g0.yaw }; };
-        const L = foot(g0.L), R = foot(g0.R), mz = (L.z + R.z) / 2; L.z -= mz; R.z -= mz; L.yaw = 0.12; R.yaw = -0.12; L.x = 0.1; R.x = -0.1; L.pitch = R.pitch = 0; L.toe = R.toe = 0; L.y = R.y = Math.min(L.y, R.y); // 발을 나란히 바닥에 붙이고, 발끝은 조금 바깥
-        const gs = { ...g0, x: 0, z: 0, yaw: 0, L, R, pYaw: 0, cYaw: 0, roll: 0, rSw: 0.03, lSw: 0.03, headYaw: 0, down: 0, hold: 0, hang: 1, lap: 1, up: 1, lean: 0.01, chair: g0.chair };
+        const L = foot(g0.L), R = foot(g0.R), mz = (L.z + R.z) / 2; L.z -= mz; R.z -= mz; L.yaw = 0.12; R.yaw = -0.3; L.x = 0.1; R.x = -0.085; R.z += 0.05; L.pitch = R.pitch = 0; L.toe = R.toe = 0; L.y = R.y = Math.min(L.y, R.y); // 발을 나란히 바닥에 붙이고, 발끝은 조금 바깥
+        const gs = { ...g0, x: 0, z: 0, yaw: 0, L, R, pYaw: 0.04, cYaw: -0.02, roll: 0.035, rSw: 0.03, lSw: 0.03, headYaw: 0, down: 0, hold: 0, hang: 1, lap: 1, up: 1, lean: 0.01, chair: g0.chair };
         { const m = Gg.leg * 0.997, r = f => f.y + Math.sqrt(Math.max(0.05, m * m - (Math.abs(f.x) - Gg.hw) ** 2 - f.z ** 2)); gs.y = Math.min(r(L), r(R)) - 0.006; } // 무릎을 거의 편 선 키
         W._mqT = best.t;
         const sc = d.body.skirtClip?.value; if (sc) { sc._set = sc.set; sc.set = function () { this.x = 0; this.y = 0; this.z = 0; this.w = 99; return this; }; sc.set(); } // 테이블 밑 누르기 끔 (걷는 중과 같게)
@@ -130,7 +131,7 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
         d.apply = function (C, t, dt) {
           C.walk = gs; C.walkX = 0; C.walkZ = 0; C.walkYaw = 0; C.walkY = gs.y - 0.585; C.stand = 0; C.fwd = 0; C.shiftX = 0; C.shiftZ = 0; C.lean = 0.01;
           C.headYaw = 0; C.headPitch = 0.0; C.headRoll = 0; C.eyeYaw = 0; C.eyePitch = 0; C.side = 0; C.twist = 0; C.rGrab = C.lGrab = null;
-          C.rPose = 'restR'; C.lPose = 'restL'; C.rCurl = C.lCurl = 0.3;
+          C.rPose = 'restR'; C.lPose = 'restL'; C.rCurl = 0.5; C.lCurl = 0.42; // 손가락은 힘을 뺀 채 살짝 말림
           return this._apply0(C, t, dt);
         };
         W._mqRest = d.root.position.clone();
@@ -168,11 +169,15 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
     }, list);
     const fit = async (w, h) => { await p.setViewport({ width: w, height: h }); for (let i = 0; i < 40; i++) { await sleep(120); if (await p.evaluate((w, h) => { const c = window.__world.renderer.domElement; window.dispatchEvent(new Event('resize')); return c.width === Math.round(w * devicePixelRatio) && c.height === Math.round(h * devicePixelRatio); }, w, h)) return true; await stepBy(0.02, 1); } log('!! size', w, h); return false; };
     const CLOSE = [['face_front', 0, 'face'], ['face_045', 45, 'face'], ['face_090', 90, 'face'], ['face_270', 270, 'face'], ['bust_front', 0, 'bust'], ['bust_090', 90, 'bust'], ['bust_270', 270, 'bust']];
+    if (process.env.CLOSEV) { const keep = process.env.CLOSEV.split(','); for (let i = CLOSE.length - 1; i >= 0; i--) if (!keep.includes(CLOSE[i][0])) CLOSE.splice(i, 1); } // 빠른 확인: 고른 근접 보기만
     const CW = +(process.env.CW || 1200);
     for (const id of DEALERS) {
       log('dealer', id);
       await pick(id);
       if (!(await p.evaluate(id => window.__world.dealer.croupierId === id, id))) { log('!! dealer not ready', id); }
+      if (modes.includes('matdbg')) { // 재질 확인: 딜러 메시마다 재질 이름·키·그리는 삼각형 수
+        log(await p.evaluate(() => { const out = []; window.__world.dealer.root.traverse(o => { if (!o.isMesh) return; const ms = [o.material].flat(); const g = o.geometry; out.push(o.name + ' ' + o.type + ' v' + g.attributes.position.count + ' groups:' + (g.groups.length ? g.groups.map(x => x.materialIndex + ':' + x.count + ':' + (ms[x.materialIndex]?.customProgramCacheKey?.() || ms[x.materialIndex]?.type) + (ms[x.materialIndex]?.visible === false ? '(hidden)' : '')).join(',') : (ms[0]?.customProgramCacheKey?.() || ms[0]?.type))); }); return out.join('\n'); }));
+      }
       if (modes.includes('idle')) {
         await stepBy(1.2, 4);
         const urls = await render([
@@ -228,7 +233,7 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
           const sc = (await seatCams()).filter(c => pv.includes(c.i));
           const urls = await render([{ local: true, pos: [0, 1.35, 2.3], at: [0, 1.0, 0.3], fov: 34, hide: [0, 1, 2, 3, 4, 5, 6, 7, 8] }, ...sc]);
           const tag = await p.evaluate(() => window.__world.state.stage);
-          if (process.env.PLAYCLOSE) { await fit(CW, CW); const hc = await headCams(CLOSE.filter(c => c[2] === 'face' && c[1] !== 45)); const u2 = await render(hc.map(c => ({ ...c, hide: [0, 1, 2, 3, 4, 5, 6, 7, 8] }))); hc.forEach((c, k) => save(`d${id}_play_t${at.toFixed(1).replace('.', '_')}_${c.name}`, u2[k])); await fit(TW, TH); }
+          if (process.env.PLAYCLOSE) { await fit(CW, CW); const hc = await headCams(CLOSE.filter(c => c[2] === 'face' && c[1] !== 45)); const u2 = await render(hc.map(c => ({ ...c, near: 0.45, hide: [0, 1, 2, 3, 4, 5, 6, 7, 8] }))); hc.forEach((c, k) => save(`d${id}_play_t${at.toFixed(1).replace('.', '_')}_${c.name}`, u2[k])); await fit(TW, TH); }
           save(`d${id}_play_t${at.toFixed(1).replace('.', '_')}_front`, urls[0]);
           sc.forEach((c, k) => save(`d${id}_play_t${at.toFixed(1).replace('.', '_')}_seat${c.i + 1}`, urls[k + 1]));
           log('play', at, tag);
