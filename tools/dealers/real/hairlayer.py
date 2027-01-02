@@ -73,6 +73,10 @@ for n in sys.argv[1:]:
             dlt = (cen - cen0) * np.minimum(1, t * 3)[:, None]
             P[Lf] += dlt; P[Rt] += dlt; side = P[Rt] - P[Lf]
         Sc = int(np.clip(np.median(wdt) / c.get('minW', 0.3), 1, S))  # 이미 가는 카드는 안 쪼갬: 화면 한 점보다 가늘어지면 그려지지 않아 머리가 비어 보임
+        if 'frontZ' in c and P[Lf[-1], 2] > c['frontZ'] and P[Lf[-1], 1] > c.get('frontY', 152):
+            Sc = 1  # 얼굴 앞으로 내려오는 앞머리는 안 쪼갬: 가늘게 나누면 사이로 이마가 비쳐 보임
+        if 'splitTipY' in c and P[Lf[-1], 1] < c['splitTipY']:
+            Sc = 1  # 목까지 내려오는 긴 카드는 안 쪼갬: 끝이 셋으로 갈라진 사이로 뒷목이 띠처럼 비침
         if c.get('wvar', 0) and not (Sc > 1 and lenc >= c.get('minLen', 5)):  # 안 쪼갠 카드도 카드마다 밝기 조금씩 달리
             ST[np.r_[Lf, Rt], 3] *= rng.uniform(1 - c['wvar'] * 0.6, 1 + c['wvar'] * 0.25)
         # 1) 쪼개기
