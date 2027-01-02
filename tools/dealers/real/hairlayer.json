@@ -58,7 +58,8 @@
   "under": 0.4,
   "underDark": 0.7,
   "minW": 0.15,
-  "underMin": 0.5
+  "underMin": 0.5,
+  "splitTipY": 158
  },
  "6": {
   "split": 3,
@@ -119,6 +120,7 @@
   "under": 0.4,
   "underDark": 0.7,
   "minW": 0.15,
-  "underMin": 0.5
+  "underMin": 0.5,
+  "splitTipY": 158
  }
 }
