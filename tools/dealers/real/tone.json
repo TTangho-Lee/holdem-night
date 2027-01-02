@@ -1321,6 +1321,30 @@
    ],
    "feather": 4,
    "nosmall": true
+  },
+  {
+   "name": "3차c 턱 모서리~목 옆 어두운 얼룩",
+   "op": "even",
+   "y": [
+    143,
+    153
+   ],
+   "x": [
+    3.5,
+    8.5
+   ],
+   "z": [
+    -5,
+    4
+   ],
+   "amount": 0.85,
+   "pct": 70,
+   "sigma": 9,
+   "feather": 10,
+   "tint": 0.6,
+   "maxk": 14,
+   "minL": 0.45,
+   "skinonly": true
   }
  ],
  "6": [

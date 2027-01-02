@@ -9,6 +9,7 @@ from PIL import Image
 from scipy.ndimage import gaussian_filter
 HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.abspath(os.path.join(HERE, '../../..'))
 ROOT = {'7': 0.3}
+HLK = {}  # 헤어라인 술 끝 흐림 세기 (6번은 빗어 넘긴 머리라 이마 가장자리 카드가 사라지면 두피 칠 경계가 톱니처럼 드러나 약하게)
 for n in sys.argv[1:]:
     d = f'{REPO}/client/avatars/dealers/d{n}/real'; keep = os.path.expanduser(f'~/.cache/hn-tone/d{n}'); os.makedirs(keep, exist_ok=True)
     for f in ('hair.webp', 'hair_s.webp'):
@@ -19,7 +20,7 @@ for n in sys.argv[1:]:
     # 1) 헤어라인 카드 술 끝 (x 0~300, y 975~1170): 아래로 갈수록 투명도 곱 1 → 0 (끝은 아주 가늘게)
     x1, y0, y1 = int(300 * s), int(975 * s), int(1170 * s)
     t = np.clip((np.arange(H) - y0) / (y1 - y0), 0, 1) ** 0.8
-    fade = (1 - t) ** 1.6
+    fade = 1 - HLK.get(n, 1.0) * (1 - (1 - t) ** 1.6)
     a[:, :x1] *= fade[:, None]
     # 2) 가닥 묶음 (x 300~, y 0~1170): 가장자리만 흐리게. 속(0.9 이상)은 그대로
     reg = (slice(0, y1), slice(x1, W))
