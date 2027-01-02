@@ -130,7 +130,8 @@ function hairSides(g) {
 }
 function loadRealHair(u) {
   if (hasFile(u + 'hair.json') === false) return Promise.resolve(null);
-  return realGeo(u, 'hair').then(r => r && texS(u, r[0].tex).then(tex => ({ g: hairSides(r[1]), bones: r[0].bones, tex, rough: r[0].rough ?? 0.5, gloss: r[0].gloss ?? 1 }))).catch(e => { console.warn('real hair', e); return null; });
+  const nm = LITE && hasFile(u + 'hair_lite.json') ? 'hair_lite' : 'hair'; // 휴대폰·화질 낮음: 층 나누기 전 가벼운 머리 (PC 는 가닥을 쪼개고 밑머리를 깐 머리, 점이 약 3배)
+  return realGeo(u, nm).then(r => r && texS(u, r[0].tex).then(tex => ({ g: hairSides(r[1]), bones: r[0].bones, tex, rough: r[0].rough ?? 0.5, gloss: r[0].gloss ?? 1 }))).catch(e => { console.warn('real hair', e); return null; });
 }
 // 모양 파일: 줄인 것(<이름>.slim)이 있으면 그것, 없으면 <이름>.json + .bin → [적힌 정보, 모양]
 function realGeo(u, name) {

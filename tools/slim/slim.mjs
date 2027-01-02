@@ -1,5 +1,5 @@
 // 딜러·플레이어 모양 파일 줄이기:  node tools/slim/slim.mjs [폴더 또는 파일 ...]      (안 적으면 client/avatars 전체)
-//   real/body.json+body.bin → real/body.slim,  real/hair.json+hair.bin → real/hair.slim,  model.fbx → model.slim (딜러 뼈대 몸은 model.raw.slim)
+//   real/body.json+body.bin → real/body.slim,  real/hair.json+hair.bin → real/hair.slim (hair_lite 도 같게),  model.fbx → model.slim (딜러 뼈대 몸은 model.raw.slim)
 //   원래 파일은 그대로 두고 옆에 만듦. 줄인 파일에는 원래 파일의 지문이 들어 있어, 원래 파일이 바뀌면 서버가 옛 줄인 파일을 쓰지 않음 → 다시 돌리면 됨
 //   바뀐 것만 다시 만듦(--all 이면 전부). --check 는 만들지 않고 낡은 것만 알려 줌
 // 쓰는 도구: meshoptimizer (MIT, https://github.com/zeux/meshoptimizer), three.js FBXLoader (MIT)
@@ -98,7 +98,7 @@ function real(json) {
   if (!j.layout || !fs.existsSync(path.join(dir, bin)) || !todo(out, names)) return;
   const raw = fs.readFileSync(path.join(dir, bin)), buf = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length), at = (k, T) => { const [o, n, c] = j.layout[k]; if (!c) return new T(buf, o, n / T.BYTES_PER_ELEMENT); const S = { u8: Uint8Array, u16: Uint16Array, i8: Int8Array }[c.t]; return T.from(new S(buf, o, n / S.BYTES_PER_ELEMENT), (x, i) => x * c.k[i % c.k.length] + c.b[i % c.k.length]); }; // c: 눌러 담은 형식(값 = 정수 × k + b, dealers.js unpackAttr)
   const A = { position: at('pos', Float32Array), normal: at('nrm', Float32Array), uv: at('uv', Float32Array), skinWeight: at('sw', Float32Array), skinIndex: at('si', Uint16Array) }; if (j.layout.str) A.strand = at('str', Float32Array);
-  const o = new Out(), ix = at('ind', Uint32Array), s0 = j.sheer ? j.sheer[0] * 3 : 0, M = encode(o, A, ix, A.position.length / 3, null, { order: nm === 'hair' ? 'hair' : (j.sheer ? s0 || true : false) }), { layout, ...info } = j; void layout;
+  const o = new Out(), ix = at('ind', Uint32Array), s0 = j.sheer ? j.sheer[0] * 3 : 0, M = encode(o, A, ix, A.position.length / 3, null, { order: nm.startsWith('hair') ? 'hair' : (j.sheer ? s0 || true : false) }), { layout, ...info } = j; void layout;
   report(out, names, o.save(out, { v: VER, from: from(out, names), info, meshes: [M] }), `점 ${A.position.length / 3}→${M.count}, 점 계산/삼각형 ${misses(ix).toFixed(2)}`);
 }
 // 사람 모델 (FBX)
@@ -124,6 +124,6 @@ async function model(fbx) {
     report(out, names, o.save(out, { v: VER, from: from(out, names), expand: raw || undefined, nodes, meshes }), `점 ${meshes.map(m => m.count)}`);
   }
 }
-const visit = async f => { const s = fs.statSync(f); if (s.isDirectory()) { for (const x of fs.readdirSync(f).sort()) await visit(path.join(f, x)); return; } if (/real[\\/](body|hair)\.json$/.test(f)) real(f); else if (/model\.fbx$/.test(f)) await model(f); };
+const visit = async f => { const s = fs.statSync(f); if (s.isDirectory()) { for (const x of fs.readdirSync(f).sort()) await visit(path.join(f, x)); return; } if (/real[\\/](body|hair|hair_lite)\.json$/.test(f)) real(f); else if (/model\.fbx$/.test(f)) await model(f); };
 const list = args.filter(a => !a.startsWith('--')); for (const f of list.length ? list : [path.join(ROOT, 'client/avatars')]) await visit(path.resolve(f));
 if (opt('--check')) { console.log(stale ? `낡은 파일 ${stale}개. node tools/slim/slim.mjs 를 돌려 주세요` : '모두 최신'); process.exitCode = stale ? 1 : 0; } else console.log(made ? `${made}개 만듦. 받는 양(압축해서 보낼 때) ${MB(before)} → ${MB(after)}MB` : '모두 최신이라 만든 것이 없음');
