@@ -497,8 +497,9 @@ export class Character {
         if ((D.next -= dt) < 0) { D.next = 5 + Math.random() * 8; D.ts = (Math.random() * 2 - 1) * 0.12; D.tb = (Math.random() * 2 - 1) * 0.07; } // 몇 초마다 표정이 아주 조금 풀렸다 살아남
         const q = 1 - Math.exp(-dt * 1.2); D.s += (D.ts + 0.1 * (this.attendW || 0) - D.s) * q; D.b += (D.tb - D.b) * q; // 누군가를 볼 때는 조금 더 웃음
         o.jaw = 0; o.frown = Math.max(0, (M.frown || 0) - D.s); o.pucker = 0; o.brow = M.brow + D.b; o.smile = Math.max(0, M.smile + (M.frown ? 0 : D.s)); o.lop = M.lop;
-        const gz = Math.min(0.36, Math.max(0, ((this.cur?.eyePitch || 0) - 0.04) * 1.6)); // 아래(카드·손)를 보면 윗눈꺼풀이 눈알을 따라 내려옴 (예전엔 눈을 크게 뜬 채 눈알만 내려가 눈이 검게 보였음). 너무 감겨 보이지 않게 최대 0.36
-        o.smile *= 1 - 1.2 * gz; // 고개 숙여 카드를 볼 때 입꼬리만 올라간 미소는 어색함 → 볼 때는 차분하게
+        const dn = Math.min(1, Math.max(0, ((this.cur?.eyePitch || 0) - 0.04) * 2.5)); // 아래(카드·손)를 보는 정도 0~1
+        const gz = 0.22 * dn; // 아래를 보면 윗눈꺼풀이 눈알을 따라 조금 내려옴 (예전엔 눈을 크게 뜬 채 눈알만 내려가 눈이 검게 보였음). 정면에서 눈이 감겨 보이지 않게 최대 0.22
+        o.smile *= 1 - 0.8 * dn; // 고개 숙여 카드를 볼 때 입꼬리만 올라간 미소는 어색함 → 볼 때는 차분하게
         o.blinkL = Math.max(b, M.lid + gz * (1 - M.lid)); o.blinkR = Math.max(b, M.lid * 0.85 + gz * (1 - M.lid * 0.85));
         this.face = o; return;
       }

@@ -6,10 +6,10 @@ import os, sys, numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); import tone
 d = f'{tone.REPO}/client/avatars/dealers/d1/real'; j, A = tone.load(d); S = 512
 def m(r): return tone.region_mask(j, A, r, S, S)[0].astype(np.float32) / 255
-R = np.maximum.reduce([m({'y': [163, 171], 'x': [0, 4.2], 'z': [2, 20]}), m({'y': [153.5, 161.5], 'x': [0, 1.7], 'z': [7, 20]}),
-                       m({'y': [146.5, 150.2], 'x': [0, 2.2], 'z': [4, 20]}) * 0.7, m({'y': [150.8, 154.2], 'x': [0, 2.6], 'z': [7, 20]})])
-G = np.maximum.reduce([m({'y': [154, 163], 'x': [7.3, 12], 'z': [-4, 0.8]}), m({'y': [153.5, 157.2], 'x': [0.7, 2.3], 'z': [5.5, 20]}) * 0.8,
-                       m({'y': [150.8, 154.2], 'x': [0, 2.6], 'z': [7, 20]}) * 0.6, m({'y': [154, 160], 'x': [0, 0.9], 'z': [9, 20]}) * 0.5])
+R = np.maximum.reduce([m({'y': [163, 171], 'x': [0, 4.2], 'z': [2, 20]}), m({'y': [153.5, 161.5], 'x': [0, 1.7], 'z': [5.0, 20]}),
+                       m({'y': [146.0, 150.0], 'x': [0, 2.2], 'z': [2.5, 20]}) * 0.7, m({'y': [150.3, 154.8], 'x': [0, 2.7], 'z': [4.0, 20]})])
+G = np.maximum.reduce([m({'y': [154, 163], 'x': [7.3, 12], 'z': [-4, 0.8]}), m({'y': [153.5, 157.5], 'x': [0.7, 2.4], 'z': [3.8, 20]}) * 0.8,
+                       m({'y': [150.3, 154.8], 'x': [0, 2.7], 'z': [4.0, 20]}) * 0.6, m({'y': [154, 160], 'x': [0, 0.9], 'z': [6.0, 20]}) * 0.5])
 R = cv2.GaussianBlur(R, (0, 0), 3); G = cv2.GaussianBlur(G, (0, 0), 2.5)
 img = np.zeros((S, S, 3), np.uint8); img[..., 2] = np.clip(R * 255, 0, 255); img[..., 1] = np.clip(G * 255, 0, 255)
 cv2.imwrite(f'{tone.REPO}/client/avatars/dealers/skinzone.png', img); print('ok', R.max(), G.max())

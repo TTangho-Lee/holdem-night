@@ -43,6 +43,11 @@ def region_mask(j, A, r, W, H):
         B = j['bones']; si = A['si'].astype(int); sw = A['sw']; dom = si[np.arange(len(si)), sw.argmax(1)]
         bad = np.array([any(s in B[k] for s in r['bones_not']) for k in range(len(B))])
         sel &= ~bad[dom[I]].any(1)
+    if r.get('nosmall'):  # 작은 덩어리(눈알·장식·진주 등, 점 1000개 미만)는 빼고 고름
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        nv = len(P); _, lab = connected_components(coo_matrix((np.ones(len(I) * 2), (np.r_[I[:, 0], I[:, 1]], np.r_[I[:, 1], I[:, 2]])), shape=(nv, nv)), directed=False)
+        sel &= np.bincount(lab)[lab[I[:, 0]]] >= 1000
     m = np.zeros((H, W), np.uint8)
     pts = np.stack([U[I[sel]][..., 0] * W, (1 - U[I[sel]][..., 1]) * H], -1)
     for t in pts: cv2.fillConvexPoly(m, np.round(t * 4).astype(np.int32), 255, lineType=cv2.LINE_8, shift=2)
@@ -60,8 +65,13 @@ def run(n, cfg):
     src = cv2.cvtColor(cv2.imread(f'{keep}/skin.jpg'), cv2.COLOR_BGR2RGB); H, W = src.shape[:2]
     j, A = load(d)
     L = lab(src); out = L.copy()
+    refgeo = {}
     for r in cfg:
-        m, nt = region_mask(j, A, r, W, H)
+        if r.get('uvfrom'):  # 얼굴 모양은 딜러마다 달라 좌표 칸이 어긋남 → 이 딜러 몸으로 고른 칸을 UV(10명 같음) 그대로 씀
+            u = str(r['uvfrom'])
+            if u not in refgeo: refgeo[u] = load(f'{REPO}/client/avatars/dealers/d{u}/real')
+            m, nt = region_mask(*refgeo[u], r, W, H)
+        else: m, nt = region_mask(j, A, r, W, H)
         w = m.astype(np.float32) / 255
         if 'key' in r:
             k = hexlab(r['key']); dist = np.sqrt(((L[..., 1:] - k[1:]) ** 2).sum(-1) + (r.get('keyL', 0.5) * (L[..., 0] - k[0])) ** 2)
@@ -98,6 +108,10 @@ def run(n, cfg):
             ww = cv2.GaussianBlur(dk.astype(np.float32) / 255, (0, 0), 1.5)[..., None]
             out = lab(np.clip(cur * (1 - ww) + cv2.cvtColor(fill, cv2.COLOR_BGR2RGB) * ww, 0, 255).astype(np.uint8))
             print(f'd{n} {r.get("name", "")}: 점 {int(keepc.sum())}개 메움'); continue
+        if r.get('op') == 'tint':  # 칸 안 색을 Lab 으로 조금 옮김 (d: [dL, da, db]) — 피부 밝기와 상관없이 붉은기만 더할 때
+            f = r.get('feather', 4); ww = cv2.GaussianBlur(w, (0, 0), f) if f else w
+            out += ww[..., None] * np.array(r['d'], np.float32)
+            print(f'd{n} {r.get("name", "")}: 텍셀 {int((ww > 0.3).sum())}'); continue
         if r.get('op') == 'median':  # 칸 안의 가는 선·자국(텍스처 이음새 등)을 중간값 흐림으로 지움. 잔결은 noise 만큼 다시 얹음
             f = r.get('feather', 6); ww = cv2.GaussianBlur(w, (0, 0), f) if f else w; k = int(r.get('k', 9)) | 1
             src8 = rgb(out); med = lab(cv2.medianBlur(src8, k)); hi = out[..., 0] - cv2.GaussianBlur(out[..., 0], (0, 0), 1.2)

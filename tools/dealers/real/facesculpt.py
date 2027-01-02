@@ -110,6 +110,19 @@ for n in map(int, sys.argv[1:]):
                     dd = np.array(pt['d'], float); dd[0] *= sx if pt.get('absx') else 1; Dv[v] += dd; k += 1
             print(f"  parts {pt.get('name', '')}: {k}개")
         D += np.array([np.bincount(inv, Dv[:, k], G) / np.bincount(inv, minlength=G) for k in range(3)]).T
+    if c.get('torso'):  # 체형 과장 완화(마네킹 평가): bust 가슴 앞 돌출(z0 앞부분)을 배수로, waist 허리 폭을 배수로, hip 엉덩이 뒤 돌출을 배수로. 팔·머리는 빼고 몸통 가운데만
+        tz = c['torso']; Yc = GP[:, 1]; Xc = GP[:, 0]; Zc = GP[:, 2]
+        trunk = ss(21, 17, np.abs(Xc))
+        if tz.get('bust'):
+            wy = ss(114, 120, Yc) * ss(138, 131, Yc); z0 = 4.0
+            D[:, 2] += (tz['bust'] - 1) * np.maximum(Zc - z0, 0) * wy * trunk
+        if tz.get('waist'):
+            wy = ss(100, 107, Yc) * ss(122, 115, Yc)
+            D[:, 0] += (tz['waist'] - 1) * Xc * wy * ss(18, 14, np.abs(Xc))
+        if tz.get('hip'):
+            wy = ss(80, 86, Yc) * ss(104, 98, Yc); z0 = -8.0
+            D[:, 2] += (tz['hip'] - 1) * np.minimum(Zc - z0, 0) * wy * ss(20, 16, np.abs(Xc))
+        print(f"  torso {tz}")
     SPH = None
     if c.get('spheres'):  # 진주(목걸이·트림·귀걸이): 점 50~90개짜리 낮은 구라 각져 보임 → 법선을 구 가운데에서 바깥으로(둥글게 보임), 옷에 파묻히지 않게 몸 바깥쪽으로 lift cm
         from scipy.sparse import coo_matrix as _coo
